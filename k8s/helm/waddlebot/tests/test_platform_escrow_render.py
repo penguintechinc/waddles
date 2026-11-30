@@ -256,9 +256,9 @@ def test_bucket_init_creates_and_versions_the_escrow_bucket(
     ]
     assert len(scripts) == 1, "expected exactly one bucket-init initContainer on hub-api"
     assert f'"{_BUCKET}"' in scripts[0]
-    assert "put-bucket-versioning" in scripts[0] and "Status=Enabled" in scripts[0]
+    assert "put_bucket_versioning" in scripts[0] and '"Status": "Enabled"' in scripts[0]
     off = _render("infrastructure.seaweedfs.escrow.versioning=false")
-    assert "put-bucket-versioning" not in next(
+    assert "put_bucket_versioning" not in next(
         c["command"][-1]
         for d in off
         if d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("hub-api-v3")

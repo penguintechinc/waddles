@@ -1017,31 +1017,23 @@ infrastructure:
     # linux/arm64, linux/arm/v7, linux/386), digest verified against an
     # anonymous `docker manifest inspect` pull on 2026-09-29.
     image: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
-    # amazon/aws-cli (Apache-2.0) used for idempotent bucket + default-encryption
-    # initialization -- SeaweedFS's S3 API is AWS-S3-compatible so the stock
-    # aws-cli works unmodified (no SeaweedFS-specific client needed).
-    bucketInitImage: docker.io/amazon/aws-cli:2.37.6@sha256:82905aa8fdab6e2403b40dceec12dc33aea2535a4c2a6f13d596d98501951105
-    # seaweedfs-bucket-init post-install/post-upgrade hook Job tunables. Invariant (enforced by
-    # a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60, and activeDeadlineSeconds
-    # must stay below the deploy timeout (scripts/ci/check-helm-hook-job-timeouts.py).
+    # seaweedfs-bucket-init post-install/post-upgrade hook Job / hub-api initContainer
+    # tunables. Uses hub-api's Python + boto3 image so Tetragon's exec allowlist needs
+    # only python3 (no shell, no aws-cli lsb_release/uname PATH probes). Invariant
+    # (enforced by a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60,
+    # and activeDeadlineSeconds must stay below the deploy timeout
+    # (scripts/ci/check-helm-hook-job-timeouts.py).
     bucketInitJob:
-      callTimeoutSeconds: 30      # per aws call, readiness probe included (aws-cli v2 python cold start is slow on a small CPU limit)
+      callTimeoutSeconds: 30      # per S3 call, readiness probe included
       waitMaxSeconds: 180         # wall-clock retry window for the S3 readiness probe
       totalBudgetSeconds: 480     # whole-script budget; script exits itself before the Job deadline
       activeDeadlineSeconds: 600  # Job-wide deadline (only when rendered as the hub-api-disabled hook Job)
       # Tetragon execve allowlist for the bucket-init container when it runs as hub-api's
-      # initContainer (default). Scoped by containerSelector to THAT container only -- hub-api's
-      # own allowlist never gains a shell. Paths as resolved in bucketInitImage (Amazon Linux,
-      # /bin -> usr/bin; the script calls aws by absolute path). Re-verify on an image bump.
+      # initContainer (default). Scoped by containerSelector to THAT container only.
       execBinaries:
-        - /bin/sh
-        - /usr/bin/sh
-        - /usr/bin/date
-        - /usr/bin/timeout
-        - /usr/bin/grep
-        - /usr/bin/tail
-        - /usr/bin/sleep
-        - /usr/local/bin/aws
+        - /usr/local/bin/python
+        - /usr/local/bin/python3
+        - /usr/local/bin/python3.13
       resources:
         requests:
           memory: "128Mi"

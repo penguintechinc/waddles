@@ -55,26 +55,13 @@ def _script(job: dict[str, Any]) -> str:
 def test_script_is_bounded_and_counts_buckets(values: str | None) -> None:
     extra = () if values else ("infrastructure.seaweedfs.encryption.secretName=seaweedfs-sse-kek",)
     script = _script(_job(values, *extra))
-    assert "set -eu" in script and "pipefail" in script
-    assert 'timeout "$(capped_timeout "${CALL_TIMEOUT}")" "${AWS_BIN}"' in script
-    assert "AWS_BIN=$(command -v aws)" in script
-    # No bare aws invocation outside the timeout wrapper / bounded wait loop.
-    bare = [
-        ln.strip()
-        for ln in script.splitlines()
-        if re.match(r"\s*aws\s", ln) or re.search(r"\|\|\s*aws\s", ln)
-    ]
-    assert not bare, f"unwrapped aws calls: {bare}"
-    # Readiness wait is capped by CALL_TIMEOUT (not a hardcoded 10s) and logs rc + per-attempt time.
-    assert 'timeout "${call_to}" "${AWS_BIN}"' in script and "WAIT_MAX" in script
-    assert "capped_timeout 10" not in script
-    assert "rc=${rc}" in script and "took=${took}s" in script and "124)" in script
-    assert "not ready after" in script and "${ENDPOINT}" in script
-    assert "buckets verified" in script and "${VERIFIED}" in script
-    # Configured bucket count must equal the number of names in the for-loop.
-    expected = int(re.search(r"^\s*EXPECTED=(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
-    loop = re.search(r"for bucket in (.*?); do", script).group(1)  # type: ignore[union-attr]
-    names = re.findall(r'"([^"]+)"', loop)
+    assert "connect_timeout=to" in script and "read_timeout=to" in script
+    assert "WAIT_MAX" in script and "not ready after" in script
+    assert "buckets verified" in script and "{verified}/{EXPECTED}" in script
+    # Configured bucket count must equal the number of names in BUCKETS.
+    expected = int(re.search(r"^\s*EXPECTED\s*=\s*(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
+    block = re.search(r"BUCKETS\s*=\s*\[(.*?)\]", script, re.S).group(1)  # type: ignore[union-attr]
+    names = re.findall(r'"([^"]+)"', block)
     assert expected >= 1 and len(names) == expected, (expected, names)
 
 
@@ -95,18 +82,17 @@ def test_total_budget_is_strictly_below_job_deadline(values: str | None) -> None
     job = _job(values, *extra)
     script = _script(job)
     deadline = job["spec"]["activeDeadlineSeconds"]
-    m = re.search(r"^\s*TOTAL_BUDGET=(\d+)", script, re.M)
+    m = re.search(r"^\s*TOTAL_BUDGET\s*=\s*(\d+)", script, re.M)
     assert m, "TOTAL_BUDGET not rendered"
     budget = int(m.group(1))
     assert 0 < budget <= deadline - 60, (budget, deadline)
-    call_timeout = int(re.search(r"^\s*CALL_TIMEOUT=(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
-    wait_max = int(re.search(r"^\s*WAIT_MAX=(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
-    assert call_timeout >= 30, "per-call timeout must be >= 30s (aws-cli cold start)"
+    call_timeout = int(re.search(r"^\s*CALL_TIMEOUT\s*=\s*(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
+    wait_max = int(re.search(r"^\s*WAIT_MAX\s*=\s*(\d+)", script, re.M).group(1))  # type: ignore[union-attr]
+    assert call_timeout >= 30, "per-call timeout must be >= 30s"
     assert call_timeout < budget and wait_max < budget
-    assert "budget_check()" in script and "capped_timeout()" in script
-    assert 'budget_check "bucket ${bucket}"' in script
-    assert "total budget exhausted elapsed=" in script and "/budget=${TOTAL_BUDGET}s" in script
-    assert "trap " in script and " EXIT" in script
+    assert "def budget_check(" in script
+    assert 'budget_check(f"bucket {bucket}")' in script
+    assert "total budget exhausted elapsed=" in script and "budget={TOTAL_BUDGET}s" in script
 
 
 def test_image_pull_secrets_omitted_when_empty() -> None:
@@ -126,7 +112,7 @@ def test_cpu_resources_raised_for_aws_cli_cold_start() -> None:
 
 def test_budget_overrides_render_and_invariant_is_enforced() -> None:
     script = _script(_job("values-alpha.yaml", "infrastructure.seaweedfs.bucketInitJob.callTimeoutSeconds=45"))
-    assert re.search(r"^\s*CALL_TIMEOUT=45$", script, re.M)
+    assert re.search(r"^\s*CALL_TIMEOUT\s*=\s*45$", script, re.M)
     if not _HELM:
         pytest.skip("helm CLI not available")
     bad = subprocess.run(

@@ -100,7 +100,7 @@ def test_bundled_is_default_in_every_env(values):
     init = _init_script(docs)
     assert f'"{_BUCKET}"' in init
     # SSE-S3 default bucket encryption is applied to every bucket in the loop, incl. ours
-    assert "put-bucket-encryption" in init
+    assert "put_bucket_encryption" in init
     script = _seaweed_script(docs)
     m = re.search(r'"name": "bundle-storage".*?"actions": \[(.*?)\]', script, re.S)
     assert m, "bundle-storage identity missing"
