@@ -922,6 +922,7 @@ infrastructure:
           keys:
             - "~waddles:t:*:app:*:action"
             - "~waddles:dlq:action"
+            - "%R~keys:tenant-dek:invalidate"
             - "~waddles:transport:*"
             - "~waddles:ratelimit:*"
             - "~waddles:event-sync:*"
@@ -2027,6 +2028,8 @@ pipeline:
       rtmpPort: 31935
       srtPort: 30900
       httpPort: 31208
+      # CNP ingress entities for RTMP/TCP + SRT/UDP (only rendered when enabled).
+      fromEntities: [world, host, remote-node]
     # Probes. HTTP (not native gRPC): the RoomsService listener demands a client certificate and
     # the kubelet's gRPC probe cannot present one, so `grpc.health.v1` probes cannot work. The
     # probes hit the plaintext HTTP port 8208 (/health, /readyz) -- owner-approved exception to
