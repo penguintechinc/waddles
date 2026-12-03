@@ -121,6 +121,9 @@ class PoolResolution:
     size: int
     source_code: int
     licensed_value: int | None = None
+    #: An AUTHORITATIVE "no licensed pool" (4xx refusal, bad payload, no key, no tokens value):
+    #: the cached licensed size is cleared so a later outage cannot resurrect it.
+    invalidate_cache: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -193,6 +196,8 @@ def _apply_week(
             dal(t.id == row.id).update(
                 licensed_pool_size=resolution.licensed_value, licensed_observed_at=now
             )
+        elif resolution is not None and resolution.invalidate_cache:
+            dal(t.id == row.id).update(licensed_pool_size=None, licensed_observed_at=now)
         return row, False
     if resolution is None:
         raise RuntimeError("token pool needs a reset but no pool size was resolved")
@@ -206,6 +211,9 @@ def _apply_week(
     }
     if resolution.licensed_value is not None:
         fields["licensed_pool_size"] = resolution.licensed_value
+        fields["licensed_observed_at"] = now
+    elif resolution.invalidate_cache:
+        fields["licensed_pool_size"] = None
         fields["licensed_observed_at"] = now
     if row is None:
         t.insert(
@@ -249,10 +257,15 @@ def _aware(value: datetime | None) -> datetime | None:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def _free_fallback(reason: str) -> PoolResolution:
-    """The Free pool (10,000) used whenever no licensed size may be trusted; always counted."""
+def _free_fallback(reason: str, *, authoritative: bool = False) -> PoolResolution:
+    """The Free pool (10,000) used whenever no licensed size may be trusted; always counted.
+
+    `authoritative` (the server itself said "no") also clears the cached licensed size.
+    """
     telemetry.license_fallbacks.add(1, {"reason": reason})
-    return PoolResolution(DEFAULT_POOL_FALLBACK, SOURCE_FALLBACK_DEFAULT)
+    return PoolResolution(
+        DEFAULT_POOL_FALLBACK, SOURCE_FALLBACK_DEFAULT, invalidate_cache=authoritative
+    )
 
 
 async def resolve_pool_size(
@@ -294,10 +307,10 @@ async def resolve_pool_size(
                 resolution = PoolResolution(last_known, SOURCE_LICENSE_CACHED)
         except Exception as exc:  # noqa: BLE001 - authoritative refusal / bad payload -> Free
             logger.warning("token_pool.license_refused error_type=%s", type(exc).__name__)
-            resolution = _free_fallback("refused")
+            resolution = _free_fallback("refused", authoritative=True)
         else:
             if licensed is None:
-                resolution = _free_fallback("no_value")
+                resolution = _free_fallback("no_value", authoritative=True)
             else:
                 resolution = PoolResolution(
                     licensed, SOURCE_LICENSE_SERVER, licensed_value=licensed

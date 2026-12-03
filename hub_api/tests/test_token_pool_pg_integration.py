@@ -496,3 +496,36 @@ async def test_license_resolution_branches(
     assert (row["pool_size"], row["granted"], row["source"]) == (expected, expected, source)
     if source == pool.SOURCE_LICENSE_SERVER:
         assert row["licensed"] == expected  # fresh value persisted as the next last-known
+
+
+@pytest.mark.parametrize(
+    "authoritative_no",
+    [_raising(pool.TokenPoolUnavailable("http_403")), _fixed(None)],
+    ids=["refused-4xx", "no-key-or-value"],
+)
+async def test_authoritative_no_clears_cache_so_outage_stays_free(
+    pg: PgTestDatabase,
+    adal: AsyncDAL,
+    tiers: dict[str, str],
+    authoritative_no: pool.TokenPoolFetcher,
+) -> None:
+    """Cached 50k -> server says no -> Free + cache cleared -> later outage stays 10k, not 50k."""
+    tenant_id, _, slug = _seed(pg)
+    tiers[slug] = "professional"
+    await pool.ensure_current_pool(adal, adal.dal, tenant_id, fetcher=_fixed(50_000))
+    assert _pool_row(pg, tenant_id)["licensed"] == 50_000
+
+    _stale_week(pg, tenant_id, licensed=50_000, age_days=1)
+    assert await pool.ensure_current_pool(adal, adal.dal, tenant_id, fetcher=authoritative_no)
+    row = _pool_row(pg, tenant_id)
+    assert (row["pool_size"], row["licensed"]) == (10_000, None)
+
+    _sql(pg, "UPDATE tenant_token_pools SET week_id = 200001 WHERE tenant_id = %s", (tenant_id,))
+    outage = _raising(pool.LicenseUnreachable("http_503"))
+    assert await pool.ensure_current_pool(adal, adal.dal, tenant_id, fetcher=outage)
+    row = _pool_row(pg, tenant_id)
+    assert (row["pool_size"], row["source"], row["licensed"]) == (
+        10_000,
+        pool.SOURCE_FALLBACK_DEFAULT,
+        None,
+    )
