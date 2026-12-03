@@ -14,6 +14,12 @@ no PII:
   (`community_tier_code` 1 Free, 2 Premium). `weekly_cap` NULL = unlimited. No row = default.
 - `community_token_weekly_spend`: tokens a community drew from its tenant pool in one week.
 
+Pool debits write the COMMUNITY's own remaining weekly allowance (cap minus spent) into the
+community-scoped `token_transactions.balance_after` -- never the tenant-wide pool balance -- and
+NULL when the community's cap is unlimited, so `balance_after` becomes nullable (guarded on the
+table existing; minimal CI bootstraps have no ledger). Downgrade backfills NULL -> 0 and restores
+NOT NULL.
+
 Downgrade drops the three tables (data loss is limited to the weekly counters / pool state;
 the `token_transactions` ledger rows written by pool debits are untouched).
 
@@ -76,9 +82,28 @@ CREATE TABLE IF NOT EXISTS community_token_weekly_spend (
 """,
     "CREATE INDEX IF NOT EXISTS ix_community_token_weekly_spend_tenant_week "
     "ON community_token_weekly_spend (tenant_id, week_id)",
+    """
+DO $$
+BEGIN
+    IF to_regclass('token_transactions') IS NOT NULL THEN
+        ALTER TABLE token_transactions ALTER COLUMN balance_after DROP NOT NULL;
+    END IF;
+END
+$$
+""",
 )
 
 DOWNGRADE_SQL: tuple[str, ...] = (
+    """
+DO $$
+BEGIN
+    IF to_regclass('token_transactions') IS NOT NULL THEN
+        UPDATE token_transactions SET balance_after = 0 WHERE balance_after IS NULL;
+        ALTER TABLE token_transactions ALTER COLUMN balance_after SET NOT NULL;
+    END IF;
+END
+$$
+""",
     "DROP TABLE IF EXISTS community_token_weekly_spend",
     "DROP TABLE IF EXISTS tenant_token_caps",
     "DROP TABLE IF EXISTS tenant_token_pools",

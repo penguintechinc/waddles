@@ -174,7 +174,9 @@ class TokenLedgerResponse:
     """
 
     success: bool
-    balance_after: int
+    #: Community-scoped position after the call. Tenant-pool debits report the community's own
+    #: remaining weekly allowance (null = unlimited cap), never the tenant-wide pool balance.
+    balance_after: int | None
     transaction_id: int
 
 
@@ -189,7 +191,7 @@ class TokenTransactionDTO:
     delta: int
     reason: str
     ref: str | None
-    balance_after: int
+    balance_after: int | None
     created_at: str | None
 
 
@@ -501,7 +503,7 @@ async def service_debit_tokens(
         return _err(exc)
     if not result.ok:
         return _blocked_response(result)
-    assert result.balance_after is not None and result.transaction_id is not None  # noqa: S101
+    assert result.transaction_id is not None  # noqa: S101
     return TokenLedgerResponse(
         success=True, balance_after=result.balance_after, transaction_id=result.transaction_id
     )

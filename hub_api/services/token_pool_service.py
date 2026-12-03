@@ -37,7 +37,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Final
 
@@ -58,6 +58,7 @@ from services.token_pool_config import (
     DEFAULT_POOL_FALLBACK,
     FREE_TENANT_WEEKLY_POOL,
     default_cap,
+    license_cache_max_age,
     next_reset_at,
     week_id,
 )
@@ -83,8 +84,12 @@ SOURCE_NAMES: Final[dict[int, str]] = {
 #: Ledger `ref`-free outcome sentinel for a successful debit (mirrors token_billing_service).
 _OUTCOME_OK: Final[str] = "ok"
 
-#: Async `tenant_id -> licensed weekly pool | None` (None = license server gave no value).
-#: Raising = license server unreachable/refused; both fall back to the cached value.
+#: Async `tenant_id -> licensed weekly pool | None`. Contract:
+#: - int: the licensed weekly pool (authoritative).
+#: - None: no license key configured, or the server answered with no tokens axis -> Free pool.
+#: - raises `LicenseUnreachable`: transport error / timeout / HTTP 5xx (or 429) -> last-known
+#:   cached value if younger than `license_cache_max_age()`, else the Free pool.
+#: - raises anything else (4xx refused/revoked/not entitled, malformed payload) -> Free pool.
 TokenPoolFetcher = Callable[[int], Awaitable[int | None]]
 
 #: App-config seam: tests (or an operator) inject a fetcher here.
@@ -98,7 +103,11 @@ TOKENS_WEEKLY_POOL_KEY: Final[str] = "weekly_pool"
 
 
 class TokenPoolUnavailable(Exception):  # noqa: N818 - domain name, caught internally
-    """The license server could not provide the tenant's licensed token pool."""
+    """The license server answered authoritatively without a usable pool (4xx / bad payload)."""
+
+
+class LicenseUnreachable(Exception):  # noqa: N818 - domain name, caught internally
+    """The license server could not be reached (transport, timeout, 5xx): cache-eligible."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -174,11 +183,12 @@ def _apply_week(
 ) -> tuple[Any, bool]:
     """Create the pool row or reset it into week `wk` (caller holds the tenant lock).
 
-    Returns `(fresh_row, did_reset)`. A row already in `wk` is left as is (idempotent); a stale
-    row gets `granted_balance = pool_size` (NO carryover) and keeps `purchased_balance`.
+    Returns `(fresh_row, did_reset)`. Weeks only move FORWARD: a row already in `wk` or a later
+    week is left as is (idempotent; an older `wk` never re-grants); a row in an earlier week gets
+    `granted_balance = pool_size` (NO carryover) and keeps `purchased_balance`.
     """
     t = dal.tenant_token_pools
-    if row is not None and int(row.week_id) == wk:
+    if row is not None and int(row.week_id) >= wk:
         if resolution is not None and resolution.licensed_value is not None:
             dal(t.id == row.id).update(
                 licensed_pool_size=resolution.licensed_value, licensed_observed_at=now
@@ -233,6 +243,18 @@ async def _tenant_slug(async_dal: Any, dal: Any, tenant_id: int) -> str | None:
     return result
 
 
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _free_fallback(reason: str) -> PoolResolution:
+    """The Free pool (10,000) used whenever no licensed size may be trusted; always counted."""
+    telemetry.license_fallbacks.add(1, {"reason": reason})
+    return PoolResolution(DEFAULT_POOL_FALLBACK, SOURCE_FALLBACK_DEFAULT)
+
+
 async def resolve_pool_size(
     async_dal: Any,
     dal: Any,
@@ -240,60 +262,97 @@ async def resolve_pool_size(
     *,
     fetcher: TokenPoolFetcher,
     last_known: int | None,
+    last_observed_at: datetime | None = None,
+    now: datetime | None = None,
 ) -> PoolResolution:
     """Weekly pool size: Free tenant 10,000; licensed tiers from the license server.
 
-    Never raises and never blocks on the license server: an error or missing value falls back
-    to `last_known` (the persisted last licensed value), else 10,000.
+    Never raises and never blocks on the license server. Only an UNREACHABLE server
+    (`LicenseUnreachable`) earns the last-known licensed value, and only while it is younger than
+    `license_cache_max_age()`; no key / no value / a refusal (4xx) / a stale cache all give the
+    Free pool (10,000) -- the cache never outlives an authoritative "no".
     """
+    now = now or datetime.now(UTC)
     slug = await _tenant_slug(async_dal, dal, tenant_id)
     tier = await get_tier(tenant=slug or "", tenant_id=tenant_id) if slug else TIER_FREE
     if tier == TIER_FREE:
         resolution = PoolResolution(FREE_TENANT_WEEKLY_POOL, SOURCE_FREE_FIXED)
     else:
-        licensed: int | None
         try:
             licensed = await fetcher(tenant_id)
-        except Exception as exc:  # noqa: BLE001 - outage degrades to last-known, never blocks
-            logger.warning("token_pool.license_unavailable error_type=%s", type(exc).__name__)
-            licensed = None
-        if licensed is not None and licensed >= 0:
-            resolution = PoolResolution(licensed, SOURCE_LICENSE_SERVER, licensed_value=licensed)
-        elif last_known is not None:
-            resolution = PoolResolution(last_known, SOURCE_LICENSE_CACHED)
+        except LicenseUnreachable as exc:
+            observed = _aware(last_observed_at)
+            if last_known is None or observed is None:
+                logger.warning("token_pool.license_unreachable_no_cache detail=%s", exc)
+                resolution = _free_fallback("unreachable_no_cache")
+            elif now - observed > license_cache_max_age():
+                logger.warning("token_pool.license_cache_stale detail=%s", exc)
+                resolution = _free_fallback("cache_stale")
+            else:
+                logger.warning("token_pool.license_unreachable_using_cache detail=%s", exc)
+                telemetry.license_fallbacks.add(1, {"reason": "unreachable_cached"})
+                resolution = PoolResolution(last_known, SOURCE_LICENSE_CACHED)
+        except Exception as exc:  # noqa: BLE001 - authoritative refusal / bad payload -> Free
+            logger.warning("token_pool.license_refused error_type=%s", type(exc).__name__)
+            resolution = _free_fallback("refused")
         else:
-            resolution = PoolResolution(DEFAULT_POOL_FALLBACK, SOURCE_FALLBACK_DEFAULT)
+            if licensed is None:
+                resolution = _free_fallback("no_value")
+            else:
+                resolution = PoolResolution(
+                    licensed, SOURCE_LICENSE_SERVER, licensed_value=licensed
+                )
     telemetry.pool_size_resolutions.add(1, {"source": SOURCE_NAMES[resolution.source_code]})
     return resolution
 
 
-async def _pool_snapshot(async_dal: Any, dal: Any, tenant_id: int) -> tuple[int | None, int | None]:
-    """`(week_id, licensed_pool_size)` of the tenant's pool row, `(None, None)` when absent."""
+@dataclass(slots=True, frozen=True)
+class _Snapshot:
+    """Pool-row fields the hot path needs before taking the lock."""
 
-    def _job() -> tuple[int | None, int | None]:
+    week_id: int | None
+    licensed: int | None
+    observed_at: datetime | None
+
+
+async def _pool_snapshot(async_dal: Any, dal: Any, tenant_id: int) -> _Snapshot:
+    """Week id + last-known licensed size/observation of the pool row (all None when absent)."""
+
+    def _job() -> _Snapshot:
         try:
             row = _select_pool(dal, tenant_id, lock=False)
             if row is None:
-                return None, None
+                return _Snapshot(None, None, None)
             licensed = None if row.licensed_pool_size is None else int(row.licensed_pool_size)
-            return int(row.week_id), licensed
+            return _Snapshot(int(row.week_id), licensed, row.licensed_observed_at)
         finally:
             dal.commit()
 
-    snapshot: tuple[int | None, int | None] = await _run(async_dal, _job)
+    snapshot: _Snapshot = await _run(async_dal, _job)
     return snapshot
 
 
 async def _resolution_if_needed(
-    async_dal: Any, dal: Any, tenant_id: int, wk: int, fetcher: TokenPoolFetcher
+    async_dal: Any, dal: Any, tenant_id: int, wk: int, fetcher: TokenPoolFetcher, now: datetime
 ) -> PoolResolution | None:
-    """Resolve the pool size only when the row is missing or in an older week (cheap hot path)."""
-    current_week, last_known = await _pool_snapshot(async_dal, dal, tenant_id)
-    if current_week == wk:
+    """Resolve the pool size only when the row is missing or in an OLDER week (cheap hot path)."""
+    snap = await _pool_snapshot(async_dal, dal, tenant_id)
+    if snap.week_id is not None and snap.week_id >= wk:
         return None
     return await resolve_pool_size(
-        async_dal, dal, tenant_id, fetcher=fetcher, last_known=last_known
+        async_dal,
+        dal,
+        tenant_id,
+        fetcher=fetcher,
+        last_known=snap.licensed,
+        last_observed_at=snap.observed_at,
+        now=now,
     )
+
+
+def _locked_week(wk: int) -> int:
+    """Week to apply under the lock: never behind the wall clock, never behind `wk`."""
+    return max(wk, week_id(datetime.now(UTC)))
 
 
 async def ensure_current_pool(
@@ -312,7 +371,7 @@ async def ensure_current_pool(
     bind_token_pool_tables(dal)
     now = now or datetime.now(UTC)
     wk = week_id(now)
-    resolution = await _resolution_if_needed(async_dal, dal, tenant_id, wk, fetcher)
+    resolution = await _resolution_if_needed(async_dal, dal, tenant_id, wk, fetcher, now)
     if resolution is None:
         return False
 
@@ -321,7 +380,7 @@ async def ensure_current_pool(
             _take_lock(dal, f"token_pool:{tenant_id}")
             row = _select_pool(dal, tenant_id, lock=True)
             _, did_reset = _apply_week(
-                dal, row, tenant_id=tenant_id, wk=wk, resolution=resolution, now=now
+                dal, row, tenant_id=tenant_id, wk=_locked_week(wk), resolution=resolution, now=now
             )
             dal.commit()
             return did_reset
@@ -331,6 +390,29 @@ async def ensure_current_pool(
 
     did_reset: bool = await _run(async_dal, _job)
     return did_reset
+
+
+def _replay_sync(
+    dal: Any, scoped_key: str, *, actor_user_id: int | None, amount: int
+) -> tuple[str, int | None, int | None] | None:
+    """Alembic 0135 replay semantics, tolerating a NULL (unlimited-cap) `balance_after`.
+
+    Same rules as `token_billing_service._replay_sync`: replay only inside the window, for the
+    same actor and amount; otherwise `idempotency_key_conflict` (never a free debit).
+    """
+    row = dal(dal.token_transactions.idempotency_key == scoped_key).select().first()
+    dal.commit()
+    if row is None:
+        return None
+    created = _aware(row.created_at)
+    expired = created is None or datetime.now(UTC) - created > timedelta(
+        seconds=billing.idempotency_ttl_seconds()
+    )
+    stored_actor = None if row.actor_user_id is None else int(row.actor_user_id)
+    if expired or stored_actor != actor_user_id or -int(row.delta) != amount:
+        return billing.REASON_IDEMPOTENCY_CONFLICT, None, None
+    balance = None if row.balance_after is None else int(row.balance_after)
+    return _OUTCOME_OK, balance, int(row.id)
 
 
 def _debit_job(
@@ -351,7 +433,7 @@ def _debit_job(
 ) -> tuple[str, int | None, int | None, int, int]:
     """The atomic pool debit -> `(outcome, balance_after, txn_id, from_grant, from_bought)`."""
     if scoped_key is not None:
-        replayed = billing._replay_sync(dal, scoped_key, actor_user_id=actor_user_id, amount=amount)
+        replayed = _replay_sync(dal, scoped_key, actor_user_id=actor_user_id, amount=amount)
         if replayed is not None:
             return replayed[0], replayed[1], replayed[2], 0, 0
     try:
@@ -360,14 +442,15 @@ def _debit_job(
             dal,
             _select_pool(dal, tenant_id, lock=True),
             tenant_id=tenant_id,
-            wk=wk,
+            wk=_locked_week(wk),
             resolution=resolution,
             now=now,
         )
         granted, purchased = int(row.granted_balance), int(row.purchased_balance)
+        row_week = int(row.week_id)
 
         s = dal.community_token_weekly_spend
-        spend_q = (s.community_id == community_id) & (s.week_id == wk)
+        spend_q = (s.community_id == community_id) & (s.week_id == row_week)
         spend = (
             dal(spend_q).select(for_update=True).first()
             if _is_postgres(dal)
@@ -402,13 +485,16 @@ def _debit_job(
                 public_id=str(uuid.uuid4()),
                 tenant_id=tenant_id,
                 community_id=community_id,
-                week_id=wk,
+                week_id=row_week,
                 spent=amount,
                 updated_at=now,
             )
         else:
             dal(s.id == spend.id).update(spent=s.spent + amount, updated_at=now)
-        balance_after = granted + purchased - amount
+        # Community-scoped ledger row: the COMMUNITY's own remaining weekly allowance (cap minus
+        # spent), NULL when its cap is unlimited -- never the tenant-wide pool balance, which is
+        # tenant-scoped (`tenant_token_pools`, readable only with `tokens:pool.read`).
+        balance_after = None if cap is None else cap - (spent + amount)
         txn_id = dal.token_transactions.insert(
             community_id=community_id,
             product_id=product_id,
@@ -426,9 +512,7 @@ def _debit_job(
         dal.rollback()
         if scoped_key is not None:
             # A concurrent same-key debit committed first (UNIQUE idempotency_key): replay it.
-            replayed = billing._replay_sync(
-                dal, scoped_key, actor_user_id=actor_user_id, amount=amount
-            )
+            replayed = _replay_sync(dal, scoped_key, actor_user_id=actor_user_id, amount=amount)
             if replayed is not None:
                 return replayed[0], replayed[1], replayed[2], 0, 0
         raise
@@ -507,7 +591,7 @@ async def debit_from_tenant_pool(
             tier_code = (
                 COMMUNITY_TIER_PREMIUM if tier_name == TIER_NAME_PREMIUM else COMMUNITY_TIER_FREE
             )
-            resolution = await _resolution_if_needed(async_dal, dal, tenant_id, wk, fetcher)
+            resolution = await _resolution_if_needed(async_dal, dal, tenant_id, wk, fetcher, now)
             result = await _run(
                 async_dal,
                 partial(
@@ -710,7 +794,6 @@ async def reset_all_pools(
     `failed > 0` or `examined == 0` (a sweep over nothing is a broken sweep, not a pass).
     """
     bind_token_pool_tables(dal)
-    now = now or datetime.now(UTC)
 
     def _ids() -> list[int]:
         try:
@@ -723,7 +806,11 @@ async def reset_all_pools(
     with telemetry.span("token_pool.reset_all", tenants=len(tenant_ids)) as current:
         for tenant_id in tenant_ids:
             try:
-                did = await ensure_current_pool(async_dal, dal, tenant_id, fetcher=fetcher, now=now)
+                # Clock re-read per tenant: a sweep spanning the reset boundary still lands
+                # every tenant in the right week.
+                did = await ensure_current_pool(
+                    async_dal, dal, tenant_id, fetcher=fetcher, now=now or datetime.now(UTC)
+                )
             except Exception as exc:  # noqa: BLE001 - counted + logged, run exits non-zero
                 failed += 1
                 telemetry.resets.add(1, {"outcome": "failed"})
@@ -746,7 +833,7 @@ async def reset_all_pools(
         summary.reset,
         summary.skipped,
         summary.failed,
-        week_id(now),
+        week_id(now or datetime.now(UTC)),
     )
     return summary
 
@@ -788,13 +875,22 @@ class LicenseServerTokenPoolFetcher:
 
     async def __call__(self, tenant_id: int) -> int | None:
         """POST the entitlements lookup; None when the tenant has no key or no tokens axis."""
-        key = await self._resolve_key(tenant_id)
+        try:
+            key = await self._resolve_key(tenant_id)
+        except Exception as exc:  # stored key present but unreadable: local outage, not a "no"
+            raise LicenseUnreachable(f"key_unreadable:{type(exc).__name__}") from None
         if not key:
             return None
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            resp = await client.post(self._url, json={"license_key": key, "product": "waddles"})
-        if resp.status_code != 200:
-            raise TokenPoolUnavailable(f"http_{resp.status_code}")
+        try:
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                resp = await client.post(self._url, json={"license_key": key, "product": "waddles"})
+        except httpx.HTTPError as exc:  # transport errors + timeouts
+            raise LicenseUnreachable(f"transport:{type(exc).__name__}") from None
+        status = resp.status_code
+        if status >= 500 or status == 429:  # 429: rate limited = transient, not a refusal
+            raise LicenseUnreachable(f"http_{status}")
+        if status != 200:  # 4xx: refused / revoked / not entitled -- authoritative
+            raise TokenPoolUnavailable(f"http_{status}")
         try:
             payload = resp.json()
         except ValueError:

@@ -14,6 +14,7 @@ hub-api and svc-streaming load via `envFrom`), never hardcoded at a call site:
 | `TOKEN_CAP_PREMIUM_MULTIPLIER` | 10 | Premium default cap = base x multiplier |
 | `TOKEN_POOL_RESET_WEEKDAY` | 6 | reset weekday, 0=Mon .. 6=Sun |
 | `TOKEN_POOL_RESET_HOUR_UTC` | 0 | reset hour (UTC) |
+| `TOKEN_POOL_LICENSE_CACHE_MAX_AGE_DAYS` | 14 | max age of a cached licensed pool size |
 
 The Free-tenant weekly pool (10,000) is fixed by the owner and doubles as the fallback when a
 licensed tenant's pool size was never observed; it is a constant, not an env knob.
@@ -98,6 +99,15 @@ def cap_multiplier(tier_code: int) -> int:
 def default_cap(tier_code: int) -> int:
     """Default weekly cap for a community tier -- ONE base value x the tier multiplier."""
     return cap_base_free() * cap_multiplier(tier_code)
+
+
+def license_cache_max_age() -> timedelta:
+    """Max age of a cached licensed pool size (`TOKEN_POOL_LICENSE_CACHE_MAX_AGE_DAYS`, 14).
+
+    Older than this, an unreachable license server no longer earns the cached licensed size:
+    the tenant drops to the Free pool until the server answers again (2 token weeks default).
+    """
+    return timedelta(days=_int_env("TOKEN_POOL_LICENSE_CACHE_MAX_AGE_DAYS", 14, minimum=1))
 
 
 def _reset_shift() -> timedelta:

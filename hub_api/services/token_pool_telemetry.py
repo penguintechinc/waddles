@@ -39,6 +39,11 @@ pool_size_resolutions = _meter.create_counter(
     description="Weekly pool size resolutions by source (free_fixed, license_server, ...).",
 )
 
+license_fallbacks = _meter.create_counter(
+    "waddles_token_pool_license_fallback_total",
+    description="Licensed pool size not taken from a fresh license read, by reason.",
+)
+
 
 @contextmanager
 def span(name: str, **attrs: Any) -> Iterator[Any]:
