@@ -31,12 +31,14 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
+from flask_core.feature_flags import feature_enabled
 from flask_core.service_jwt import SCOPE_TOKEN_DEBIT
 from flask_core.tenancy import tenant_middleware
 from quart import Blueprint, current_app, g, request
 from quart_schema import validate_request, validate_response
 
 from services import token_billing_service as svc
+from services import token_pool_service as pool_svc
 from services.community_authz import authorize_community, get_caller_community_role
 from services.community_public_id import lookup_public_id
 from services.errors import ApiError, bad_request, forbidden
@@ -59,7 +61,12 @@ tokens_internal_bp = Blueprint(
 
 BLUEPRINTS = [token_products_bp, tokens_bp, tokens_internal_bp]
 
+#: Opt-out kill-switch for the tenant token pool debit (core mechanism, see critical-rules).
+FLAG_DISABLE_TENANT_TOKEN_POOL = "waddles.disable-tenant-token-pool"  # noqa: S105  # nosec B105
+_SYSTEM_TENANT = "system"
+
 #: The only service identity allowed to debit on a member's behalf (SPIFFE id, any environment).
+
 _DEBIT_CALLER_RE = re.compile(r"spiffe://penguintech\.io/[a-z0-9-]+/svc-streaming")
 
 
@@ -206,6 +213,8 @@ _BLOCKED_STATUS: dict[str, int] = {
     svc.REASON_NO_BALANCE: 402,
     svc.REASON_LEDGER_UNAVAILABLE: 503,
     svc.REASON_IDEMPOTENCY_CONFLICT: 409,
+    pool_svc.REASON_CAP_REACHED: 402,
+    pool_svc.REASON_POOL_EMPTY: 402,
 }
 _BLOCKED_MESSAGES: dict[str, str] = {
     svc.REASON_UNKNOWN_PRODUCT: "Unknown or inactive token product.",
@@ -217,6 +226,20 @@ _BLOCKED_MESSAGES: dict[str, str] = {
     svc.REASON_IDEMPOTENCY_CONFLICT: (
         "Idempotency key already used by another request or its replay window has closed."
     ),
+    pool_svc.REASON_CAP_REACHED: (
+        "This community has reached its weekly token cap. A tenant admin can raise the cap "
+        "or upgrade the community to Premium."
+    ),
+    pool_svc.REASON_POOL_EMPTY: (
+        "Your organization's weekly token pool is used up. Buy more tokens or wait for the "
+        "weekly reset."
+    ),
+}
+
+#: Upsell targets (402 bodies, never an error page) and their stable upper-case codes.
+_POOL_REFUSALS: dict[str, tuple[str, str]] = {
+    pool_svc.REASON_CAP_REACHED: ("CAP_REACHED", "/api/v1/tenant/{tenant}/tokens/caps"),
+    pool_svc.REASON_POOL_EMPTY: ("POOL_EMPTY", "/api/v1/marketplace/token-products"),
 }
 
 
@@ -237,6 +260,11 @@ def _blocked_response(result: svc.TokenLedgerResult) -> tuple[dict[str, object],
     }
     if reason in (svc.REASON_INSUFFICIENT_BALANCE, svc.REASON_NO_BALANCE):
         body["upgrade_path"] = "/api/v1/marketplace/token-products"
+    if reason in _POOL_REFUSALS:
+        code, path = _POOL_REFUSALS[reason]
+        body["code"] = code
+        body["upgrade_path"] = path
+        body["upsell"] = True
     return body, status
 
 
@@ -413,7 +441,11 @@ _service_debit_auth = machine_authenticated(
 async def service_debit_tokens(
     data: ServiceDebitRequest, community_id: int
 ) -> TokenLedgerResponse | tuple[dict[str, object], int]:
-    """Debit a community's balance on behalf of an ACTIVE member -- machine identity only.
+    """Debit the community's TENANT token pool on behalf of an ACTIVE member -- machine only.
+
+    Draws grant then purchased tokens from the tenant's weekly pool, capped by the community's
+    weekly tier cap (`token_pool_service`). Refusals: 402 `CAP_REACHED` / `POOL_EMPTY` (upsell
+    bodies), 409 idempotency conflict, 503 ledger unavailable.
 
     Auth: community-bound machine JWT (`token.billing:debit`, `system` tenant, `community`
     claim == the numeric id of the community whose public UUID is `<id>`; see
@@ -435,17 +467,35 @@ async def service_debit_tokens(
         )
         return _err(forbidden("actor is not an active member of this community"))
     try:
-        result = await svc.debit_tokens(
-            async_dal,
-            dal,
-            community_id=community_id,
-            product_key=data.product_key,
-            amount=data.amount,
-            reason=data.reason,
-            ref=data.ref,
-            idempotency_key=data.idempotency_key,
-            actor_user_id=data.actor_user_id,
-        )
+        # Token model (alembic 0147): spend from the community's TENANT weekly pool, limited by
+        # the community's tier cap -- `cap_reached` / `pool_empty` are distinct 402 upsells.
+        # Core-mechanism opt-out kill-switch (unseen/OFF = tenant pool ON; ON = legacy
+        # per-community balance debit).
+        if await feature_enabled(FLAG_DISABLE_TENANT_TOKEN_POOL, tenant=_SYSTEM_TENANT):
+            result = await svc.debit_tokens(
+                async_dal,
+                dal,
+                community_id=community_id,
+                product_key=data.product_key,
+                amount=data.amount,
+                reason=data.reason,
+                ref=data.ref,
+                idempotency_key=data.idempotency_key,
+                actor_user_id=data.actor_user_id,
+            )
+        else:
+            result = await pool_svc.debit_from_tenant_pool(
+                async_dal,
+                dal,
+                community_id=community_id,
+                product_key=data.product_key,
+                amount=data.amount,
+                reason=data.reason,
+                ref=data.ref,
+                idempotency_key=data.idempotency_key,
+                actor_user_id=data.actor_user_id,
+                fetcher=pool_svc.get_token_pool_fetcher(current_app),
+            )
     except ApiError as exc:
         logger.debug("handled %s in token_billing: %s", type(exc).__name__, exc.code)
         return _err(exc)
