@@ -111,7 +111,7 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 # does not touch the dependency-set security assertion `tests/
 # dependency_policy.rs` enforces (verification only -- no signing key ever
 # lives in this binary, only public keys).
-ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 base64 = "=0.22.1"
 # Parses the stage's server certificate's SAN/Subject (gh security review
 # CRITICAL finding on PR #406, item 1: pin the host-API TLS peer to an
