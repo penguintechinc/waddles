@@ -21,17 +21,20 @@ Security model (see alembic 0077):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
 import secrets
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
 from services.errors import bad_request, conflict, not_found
+from services.free_tier_caps import _take_lock
 from services.stream_destination_crypto import (
     FIELD_SERVER_URL,
     FIELD_STREAM_KEY,
@@ -43,7 +46,12 @@ from services.stream_destination_crypto import (
     StreamRelayCryptoError,
     open_legacy_secret,
 )
-from services.stream_relay_policy import enforce_destination_cap
+from services.stream_relay_policy import (
+    DestinationLimits,
+    check_enabled,
+    check_total,
+    resolve_destination_limits,
+)
 
 log = logging.getLogger(__name__)
 
@@ -499,15 +507,47 @@ async def list_destinations(
     return [_destination_dto(r) for r in rows]
 
 
-async def _enabled_count(
-    async_dal: Any, dal: Any, config_id: int, *, exclude_row_id: int | None = None
-) -> int:
-    """Enabled destinations under a config (optionally excluding one row) -- the cap input."""
+def _count_sync(dal: Any, config_id: int, *, enabled_only: bool, exclude_row_id: int = 0) -> int:
+    """Rows under a config (optionally enabled-only, excluding one row) -- runs inside the lock."""
     t = dal.streaming_destinations
-    query = (t.config_id == config_id) & (t.enabled == True)  # noqa: E712 - pydal comparison
-    if exclude_row_id is not None:
-        query &= t.id != exclude_row_id
-    return len(await async_dal.select_async(dal(query), t.id))
+    query = (t.config_id == config_id) & (t.id != exclude_row_id)
+    if enabled_only:
+        query &= t.enabled == True  # noqa: E712 - pydal comparison
+    return int(dal(query).count())
+
+
+async def _locked_write[T](async_dal: Any, dal: Any, config_id: int, job: Callable[[], T]) -> T:
+    """Run `job` as ONE executor transaction holding the per-config lock, then commit.
+
+    Lock -> count -> write -> commit with no `await` in between, so two concurrent creates or
+    enables cannot both pass the cap (same pattern as `free_tier_caps.capped_write`). Postgres
+    serializes on `pg_advisory_xact_lock`; sqlite already serializes writers. Any raise rolls back.
+    """
+
+    def _run() -> T:
+        try:
+            _take_lock(dal, f"stream_destinations:{config_id}")
+            result = job()
+            dal.commit()
+            return result
+        except Exception:
+            dal.rollback()
+            raise
+
+    return await asyncio.get_running_loop().run_in_executor(async_dal.executor, _run)
+
+
+async def _limits(
+    async_dal: Any, dal: Any, *, community_id: int, binding: SealBinding
+) -> DestinationLimits:
+    """Resolve the community's caps (async tier lookup) before entering the locked job."""
+    return await resolve_destination_limits(
+        async_dal,
+        dal,
+        tenant_id=binding.tenant_id,
+        community_id=community_id,
+        community_uuid=binding.community_uuid,
+    )
 
 
 async def add_destination(
@@ -520,44 +560,43 @@ async def add_destination(
 ) -> StreamDestinationDTO:
     """Seal (tenant `stream-relay` key, format 2) and store a destination.
 
-    404 without a config; an enabled create past the community's tier cap is a 402 upsell
-    (`stream_relay_policy`); an unavailable tenant key raises (nothing is stored, never a
-    platform-key fallback).
+    404 without a config; past the absolute row ceiling 409; an enabled create past the
+    community's tier cap is a 402 upsell (`stream_relay_policy`). Caps are checked and the row
+    inserted in one locked transaction. An unavailable tenant key raises (nothing is stored,
+    never a platform-key fallback).
     """
     config = await _require_config(async_dal, dal, community_id)
     public_id = str(uuid.uuid4())
     binding = await _seal_binding(
         async_dal, dal, community_id=community_id, destination_uuid=public_id
     )
-    if data.enabled:
-        await enforce_destination_cap(
-            async_dal,
-            dal,
-            tenant_id=binding.tenant_id,
-            community_id=community_id,
-            community_uuid=binding.community_uuid,
-            enabled_count=await _enabled_count(async_dal, dal, config.id),
-        )
+    limits = await _limits(async_dal, dal, community_id=community_id, binding=binding)
     sealed = await relay.seal(binding, server_url=data.rtmp_url, stream_key=data.stream_key)
     now = _now()
-    await async_dal.insert_async(
-        dal.streaming_destinations,
-        public_id=public_id,
-        config_id=config.id,
-        platform=data.platform,
-        platform_code=PLATFORM_CODES[data.platform],
-        display_url=redact_rtmp_url(data.rtmp_url),
-        rtmp_url_enc=sealed.server_url_enc,
-        stream_key_enc=sealed.stream_key_enc,
-        seal_format=SEAL_FORMAT_TENANT,
-        dek_version=sealed.dek_version,
-        max_resolution=data.max_resolution,
-        video_codec="h264",
-        enabled=data.enabled,
-        force_cut=data.force_cut,
-        created_at=now,
-        updated_at=now,
-    )
+
+    def _job() -> None:
+        check_total(limits, _count_sync(dal, config.id, enabled_only=False))
+        if data.enabled:
+            check_enabled(limits, _count_sync(dal, config.id, enabled_only=True))
+        dal.streaming_destinations.insert(
+            public_id=public_id,
+            config_id=config.id,
+            platform=data.platform,
+            platform_code=PLATFORM_CODES[data.platform],
+            display_url=redact_rtmp_url(data.rtmp_url),
+            rtmp_url_enc=sealed.server_url_enc,
+            stream_key_enc=sealed.stream_key_enc,
+            seal_format=SEAL_FORMAT_TENANT,
+            dek_version=sealed.dek_version,
+            max_resolution=data.max_resolution,
+            video_codec="h264",
+            enabled=data.enabled,
+            force_cut=data.force_cut,
+            created_at=now,
+            updated_at=now,
+        )
+
+    await _locked_write(async_dal, dal, config.id, _job)
     row = await _destination_row(async_dal, dal, config.id, public_id)
     log.info(
         "stream_destination_added community_uuid=%s destination_uuid=%s platform=%s",
@@ -625,15 +664,11 @@ async def update_destination(
     binding = await _seal_binding(
         async_dal, dal, community_id=community_id, destination_uuid=public_id
     )
-    if patch.enabled is True and not bool(row.enabled):
-        await enforce_destination_cap(
-            async_dal,
-            dal,
-            tenant_id=binding.tenant_id,
-            community_id=community_id,
-            community_uuid=binding.community_uuid,
-            enabled_count=await _enabled_count(async_dal, dal, config.id, exclude_row_id=row.id),
-        )
+    limits = (
+        await _limits(async_dal, dal, community_id=community_id, binding=binding)
+        if patch.enabled is True
+        else None
+    )
     fields: dict[str, Any] = {}
     if patch.enabled is not None:
         fields["enabled"] = patch.enabled
@@ -666,7 +701,22 @@ async def update_destination(
             last_checked_at=None,
         )
     fields["updated_at"] = _now()
-    await async_dal.update_async(dal.streaming_destinations.id == row.id, **fields)
+
+    def _job() -> None:
+        t = dal.streaming_destinations
+        if limits is not None:
+            # Re-read under the lock: only a false -> true flip consumes a cap slot.
+            current = dal(t.id == row.id).select(t.enabled).first()
+            if current is None:
+                raise not_found("Destination not found")
+            if not bool(current.enabled):
+                check_enabled(
+                    limits,
+                    _count_sync(dal, config.id, enabled_only=True, exclude_row_id=row.id),
+                )
+        dal(t.id == row.id).update(**fields)
+
+    await _locked_write(async_dal, dal, config.id, _job)
     log.info(
         "stream_destination_updated community_uuid=%s destination_uuid=%s rotated=%s",
         binding.community_uuid,
