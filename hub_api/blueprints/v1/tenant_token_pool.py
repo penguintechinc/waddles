@@ -182,7 +182,8 @@ async def get_caps(tenant_slug: str) -> CapsResponse | tuple[dict[str, object], 
     return CapsResponse(success=True, caps=_caps(views))
 
 
-@tenant_token_pool_bp.route("/<tenant_slug>/tokens/caps/<int:tier>", methods=["PUT"])
+# `string:` is explicit so the OpenAPI exporter cannot merge the two converters into one.
+@tenant_token_pool_bp.route("/<string:tenant_slug>/tokens/caps/<int:tier>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
 @require_scope("tenant:admin", SCOPE_TOKENS_CAPS_MANAGE)  # type: ignore[misc]
 @validate_request(SetCapRequest)
