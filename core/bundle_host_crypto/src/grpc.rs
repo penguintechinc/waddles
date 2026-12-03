@@ -15,8 +15,10 @@
 
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use hub_client::pb::TenantDekPurpose;
-use hub_client::HubClient;
+use hub_client::{HubClient, DEFAULT_RPC_DEADLINE};
 use tokio::sync::OnceCell;
 
 use crate::provider::{
@@ -28,6 +30,22 @@ use crate::TenantCrypto;
 /// Machine-JWT scope requested for key fetches (hub-api
 /// `KeyService/GetTenantDek`; the token's tenant claim must be `system`).
 pub const KEY_SERVICE_SCOPE: &str = "keys:tenant-dek:read";
+
+/// Purpose label for owner-entered relay destination secrets (svc-streaming only;
+/// `TENANT_DEK_PURPOSE_STREAM_RELAY`). The issued key opens `streaming_destinations`
+/// columns directly -- callers must NOT derive a further subkey from it.
+pub const STREAM_RELAY_PURPOSE: &str = "stream-relay";
+
+/// hub_client retries a transient key fetch up to this many times.
+const HUB_CLIENT_MAX_RETRIES: u32 = 2;
+
+/// Outer bound on one whole broker fetch (lazy connect + every retry attempt + backoff).
+/// It must exceed the longest blocking call underneath it -- `(retries + 1)` per-RPC
+/// deadlines plus a connect -- so the inner deadline always fires first and reports the
+/// precise cause; this bound only catches a wedged connect or a hung token mint.
+pub const DEK_FETCH_TIMEOUT: Duration = Duration::from_secs(
+    DEFAULT_RPC_DEADLINE.as_secs() * (HUB_CLIENT_MAX_RETRIES as u64 + 1) + 8,
+);
 
 /// Length of the server's one-time X25519 public key prefix in `sealed_dek`.
 const ENC_LEN: usize = 32;
@@ -102,11 +120,15 @@ impl DekBroker for GrpcDekBroker {
                 .parse()
                 .map_err(|_| format!("tenant id {tenant_id:?} is not a numeric id"))?;
             let purpose = purpose_enum(purpose)?;
-            let client = self.client().await?;
-            let resp = client
-                .get_tenant_dek(tenant, purpose, version, client_public_key.to_vec())
-                .await
-                .map_err(|e| format!("key service call failed: {e}"))?;
+            let resp = tokio::time::timeout(DEK_FETCH_TIMEOUT, async {
+                let client = self.client().await?;
+                client
+                    .get_tenant_dek(tenant, purpose, version, client_public_key.to_vec())
+                    .await
+                    .map_err(|e| format!("key service call failed: {e}"))
+            })
+            .await
+            .map_err(|_| format!("key service call timed out after {DEK_FETCH_TIMEOUT:?}"))??;
             sealed_from_response(
                 &resp.enc,
                 &resp.ciphertext,
@@ -122,6 +144,7 @@ fn purpose_enum(label: &str) -> Result<TenantDekPurpose, String> {
     match label {
         "at-rest" => Ok(TenantDekPurpose::AtRest),
         "ingest-stream" => Ok(TenantDekPurpose::IngestStream),
+        STREAM_RELAY_PURPOSE => Ok(TenantDekPurpose::StreamRelay),
         other => Err(format!("unknown tenant DEK purpose label {other:?}")),
     }
 }
@@ -156,14 +179,28 @@ pub type GrpcDekProvider = TtlCachedDekProvider<HubApiDekProvider<GrpcDekBroker>
 
 /// Builds the stage's [`TenantCrypto`] over a lazy gRPC broker, returning
 /// the shared cache handle too so a rotation/revocation listener can
-/// invalidate it. `service_id` is `"svc-process"` / `"svc-action"`.
+/// invalidate it. `service_id` is `"svc-process"` / `"svc-action"`. Always the bundle-data
+/// (`at-rest`) lineage; see [`tenant_crypto_over_grpc_for`] for other purposes.
 #[must_use]
 pub fn tenant_crypto_over_grpc(
     cfg: Option<HubKeyEndpoint>,
     service_id: &'static str,
 ) -> (TenantCrypto, GrpcDekProvider) {
+    tenant_crypto_over_grpc_for(cfg, service_id, BUNDLE_DATA_PURPOSE)
+}
+
+/// [`tenant_crypto_over_grpc`] for an explicit broker `purpose` label (`"at-rest"`,
+/// `"stream-relay"`). For [`STREAM_RELAY_PURPOSE`] use the returned provider's
+/// `get_dek_version` directly: that key opens columns as-is, while [`TenantCrypto`] would
+/// derive a bundle-data subkey from it.
+#[must_use]
+pub fn tenant_crypto_over_grpc_for(
+    cfg: Option<HubKeyEndpoint>,
+    service_id: &'static str,
+    purpose: &'static str,
+) -> (TenantCrypto, GrpcDekProvider) {
     let provider = TtlCachedDekProvider::new(
-        HubApiDekProvider::new(GrpcDekBroker::new(cfg), service_id, BUNDLE_DATA_PURPOSE),
+        HubApiDekProvider::new(GrpcDekBroker::new(cfg), service_id, purpose),
         DEFAULT_DEK_CACHE_TTL,
     );
     (TenantCrypto::new(provider.clone()), provider)
@@ -190,7 +227,24 @@ mod tests {
             purpose_enum("ingest-stream"),
             Ok(TenantDekPurpose::IngestStream)
         );
+        assert_eq!(
+            purpose_enum("stream-relay"),
+            Ok(TenantDekPurpose::StreamRelay)
+        );
+        assert_eq!(TenantDekPurpose::StreamRelay as i32, 3);
         assert!(purpose_enum("bundle-data").is_err());
+    }
+
+    #[test]
+    fn fetch_timeout_exceeds_every_inner_blocking_call() {
+        let inner = DEFAULT_RPC_DEADLINE * (HUB_CLIENT_MAX_RETRIES + 1);
+        assert!(DEK_FETCH_TIMEOUT > inner, "{DEK_FETCH_TIMEOUT:?} <= {inner:?}");
+    }
+
+    #[test]
+    fn purpose_specific_constructor_builds_for_stream_relay() {
+        let (_c, _p) = tenant_crypto_over_grpc(None, "svc-process");
+        let (_c, _p) = tenant_crypto_over_grpc_for(None, "svc-streaming", STREAM_RELAY_PURPOSE);
     }
 
     #[tokio::test]
