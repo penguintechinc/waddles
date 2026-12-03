@@ -117,10 +117,39 @@ async def enforce_destination_cap(
     )
 
 
+_NAT64_NETS: Final[tuple[ipaddress.IPv6Network, ...]] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),  # RFC 6052 well-known prefix
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # RFC 8215 local-use prefix
+)
+_IPV4_COMPAT_NET: Final[ipaddress.IPv6Network] = ipaddress.IPv6Network("::/96")
+
+
+def _ipv4_global(ip: ipaddress.IPv4Address) -> bool:
+    """A globally routable, non-multicast IPv4 address."""
+    return ip.is_global and not ip.is_multicast
+
+
 def _ip_allowed(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """Only globally routable unicast addresses (IPv4-mapped IPv6 judged by its IPv4)."""
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    """Only globally routable unicast addresses, including any IPv4 embedded in an IPv6 form.
+
+    Python's `is_global` is True for NAT64 (`64:ff9b::/96`), so `64:ff9b::a9fe:a9fe` (=
+    169.254.169.254) would pass a naive check. Every IPv4-carrying IPv6 form is unwrapped and the
+    embedded IPv4 judged: IPv4-mapped, NAT64 (both prefixes, last 32 bits), Teredo (server AND
+    client), 6to4. IPv4-compatible `::/96` (incl. `::`) is refused outright.
+    """
+    if isinstance(ip, ipaddress.IPv4Address):
+        return _ipv4_global(ip)
+    if ip in _IPV4_COMPAT_NET:
+        return False
+    if ip.ipv4_mapped is not None:
+        return _ipv4_global(ip.ipv4_mapped)
+    if any(ip in net for net in _NAT64_NETS):
+        return _ipv4_global(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip.teredo is not None:
+        server, client = ip.teredo
+        return _ipv4_global(server) and _ipv4_global(client)
+    if ip.sixtofour is not None:
+        return _ipv4_global(ip.sixtofour)
     return ip.is_global and not ip.is_multicast
 
 
