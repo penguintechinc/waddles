@@ -173,10 +173,16 @@ class TestAuthChain:
         pc_db.dal.hub_users.insert(username="comm-admin")
         pc_db.dal.commit()
         user = pc_db.dal(pc_db.dal.hub_users.username == "comm-admin").select().first().id
+        mod_role = pc_db.dal.community_roles.insert(
+            community_id=pc_db.seed.community_id,
+            name="moderator",
+            base_claims={"scopes": ["community:manage_channels", "provider.connections:manage"]},
+        )
         pc_db.dal.community_members.insert(
             community_id=pc_db.seed.community_id,
             user_id=str(user),
             role="moderator",
+            community_role_id=mod_role,
             is_active=True,
             claims_cache={"scopes": ["community:manage_channels", "provider.connections:manage"]},
         )
