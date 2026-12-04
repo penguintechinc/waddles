@@ -13,8 +13,14 @@ Contract highlights:
   and `POST .../streams/key/regenerate` responses, with `Cache-Control: no-store`; no GET ever
   returns it (the config DTO carries `stream_key_set` + a non-secret `stream_key_fingerprint`).
 - Auth: community admin via `services.community_authz.authorize_community(admin=True)` (tenant
-  middleware first). Config read and destination management are gated on the Professional-tier
-  `streaming.broadcast` feature, as before (create/regenerate stay ungated).
+  middleware first). Config/key routes need `stream:config.manage`; relay destinations use one
+  scope per action: `stream:destinations.read` (list/get), `stream:destinations.manage`
+  (create/patch/delete/force-cut), `stream:destinations.test` (`POST .../test`).
+- Relay destinations are NOT tier-gated (paywall gates scale, not features): they sit behind the
+  `waddles.streaming.relay` kill-switch flag (OFF -> 403) and the per-community-tier cap of
+  ENABLED destinations (Free 3, Premium unlimited; over cap -> 402 upsell), both in
+  `services.stream_relay_policy`. Server URL + stream key are write-only, sealed under the tenant
+  `stream-relay` key (seal_format 2); responses carry `key_set` + a `scheme://host` only.
 - Every response is an explicit dataclass DTO (`@validate_response`), never a raw row.
 """
 
@@ -33,9 +39,14 @@ from quart_schema import validate_response
 from services import stream_keys_service as svc
 from services.community_authz import authorize_community
 from services.community_public_id import UNKNOWN_COMMUNITY_ID
-from services.errors import ApiError, bad_request, not_found, payment_required
+from services.errors import ApiError, bad_request, not_found
 from services.schema import bind_stream_keys_tables
-from services.scope_registry import SCOPE_STREAM_CONFIG
+from services.scope_registry import (
+    SCOPE_STREAM_CONFIG,
+    SCOPE_STREAM_DESTINATIONS_MANAGE,
+    SCOPE_STREAM_DESTINATIONS_READ,
+    SCOPE_STREAM_DESTINATIONS_TEST,
+)
 from services.stream_destination_crypto import (
     StreamRelayKeyUnavailableError,
     relay_crypto_from_config,
@@ -45,13 +56,19 @@ from services.stream_keys_service import (
     StreamDestinationDTO,
     StreamStatusDTO,
 )
-from services.url_guard import validate_outbound_url
+from services.stream_relay_client import RelayClient, RelayUnavailableError
+from services.stream_relay_policy import (
+    FEATURE_DISABLED_CODE,
+    FLAG_STREAMING_RELAY,
+    validate_relay_url,
+)
 
 streaming_bp = Blueprint("v1_streaming", __name__, url_prefix="/api/v1/admin")
 
-#: Two-gate Feature flag -- `libs/streaming_module/features.py`'s `streaming.broadcast`
-#: Feature contract, Professional tier (forward/record/transcode destination management).
-FEATURE_STREAMING_BROADCAST = "waddles.streaming.broadcast"
+_relay_client = RelayClient(
+    issuer_provider=lambda: current_app.config.get("SERVICE_JWT_ISSUER"),
+    deployment_env=lambda: str(current_app.config.get("DEPLOYMENT_ENV", "alpha")),
+)
 
 #: Never let a browser/proxy cache a response that carries a one-time secret.
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -91,6 +108,23 @@ class DestinationResponse:
 
 
 @dataclass(slots=True, frozen=True)
+class DestinationTestDTO:
+    """Outcome of `POST .../destinations/<id>/test` -- int enum code + closed message only."""
+
+    destination_id: str
+    result_code: int
+    message: str
+
+
+@dataclass(slots=True, frozen=True)
+class DestinationTestResponse:
+    """Response DTO for the destination test route."""
+
+    success: bool
+    result: DestinationTestDTO
+
+
+@dataclass(slots=True, frozen=True)
 class MessageResponse:
     """Response DTO for destination delete."""
 
@@ -109,7 +143,8 @@ class StatusResponse:
 def _err(exc: ApiError) -> tuple[dict[str, object], int]:
     """Convert an `ApiError` into the flask_core `error_response()` JSON envelope."""
     return cast(
-        tuple[dict[str, object], int], error_response(exc.message, exc.status_code, exc.code)
+        tuple[dict[str, object], int],
+        error_response(exc.message, exc.status_code, exc.code, exc.details),
     )
 
 
@@ -126,11 +161,13 @@ def _dal() -> tuple[Any, Any]:
     return async_dal, dal
 
 
-async def _authorize(community_id: int, *, require_broadcast: bool = False) -> tuple[Any, Any]:
-    """Tenant + community-admin gate (and optionally the broadcast flag); returns the DAL pair."""
+async def _authorize(
+    community_id: int, *, scope: str = SCOPE_STREAM_CONFIG, relay: bool = False
+) -> tuple[Any, Any]:
+    """Tenant + per-action-scope community-admin gate (and, for relay routes, the relay flag)."""
     async_dal, dal = _dal()
     await authorize_community(
-        request, async_dal, dal, community_id=community_id, admin=True, scope=SCOPE_STREAM_CONFIG
+        request, async_dal, dal, community_id=community_id, admin=True, scope=scope
     )
     # An unknown community UUID resolves to the -1 sentinel and a platform/system admin passes
     # the authz helper for ANY id; without this the create path inserted community_id=-1 and hit
@@ -138,12 +175,26 @@ async def _authorize(community_id: int, *, require_broadcast: bool = False) -> t
     # same response they always did (no existence oracle).
     if community_id == UNKNOWN_COMMUNITY_ID:
         raise not_found("Community not found")
-    if require_broadcast:
+    if relay:
         ctx = get_tenant_context(request)
         assert ctx is not None  # nosec B101 -- tenant_middleware guarantees this
-        if not await feature_enabled(FEATURE_STREAMING_BROADCAST, tenant=ctx.tenant_slug):
-            raise payment_required("Broadcast forwarding requires a Professional plan or higher")
+        # Kill-switch, not a tier gate: OFF (or never seen) -> 403, never a 402 upsell.
+        if not await feature_enabled(FLAG_STREAMING_RELAY, tenant=ctx.tenant_slug):
+            raise ApiError("Stream relay destinations are not enabled", 403, FEATURE_DISABLED_CODE)
     return async_dal, dal
+
+
+def _relay_crypto() -> Any:
+    """The tenant stream-relay sealer, or 503 (fail loud: never a platform-key seal)."""
+    relay = relay_crypto_from_config(current_app.config)
+    if relay is None:
+        raise ApiError("Stream relay key service unavailable", 503, "SERVICE_UNAVAILABLE")
+    return relay
+
+
+def _key_unavailable(exc: StreamRelayKeyUnavailableError) -> ApiError:
+    """503 for a tenant-key outage (logged by the sealer; constant, key-free message)."""
+    return ApiError("Stream relay key temporarily unavailable", 503, "SERVICE_UNAVAILABLE")
 
 
 def _ingest_url() -> str | None:
@@ -166,8 +217,8 @@ async def _json_body() -> dict[str, Any]:
 async def get_stream_config(
     community_id: int,
 ) -> ConfigResponse | tuple[dict[str, object], int]:
-    """Get the stream configuration (never the key); Professional-tier gated as before."""
-    async_dal, dal = await _authorize(community_id, require_broadcast=True)
+    """Get the stream configuration (never the key). Not tier-gated."""
+    async_dal, dal = await _authorize(community_id)
     config = await svc.get_config(
         async_dal, dal, community_id=community_id, ingest_url=_ingest_url()
     )
@@ -213,10 +264,28 @@ async def regenerate_stream_key(
 async def get_destinations(
     community_id: int,
 ) -> DestinationsResponse | tuple[dict[str, object], int]:
-    """List restream destinations (URL redacted to scheme://host, key never returned)."""
-    async_dal, dal = await _authorize(community_id, require_broadcast=True)
+    """List relay destinations (URL redacted to scheme://host, key never returned)."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_READ, relay=True
+    )
     destinations = await svc.list_destinations(async_dal, dal, community_id=community_id)
     return DestinationsResponse(success=True, destinations=destinations)
+
+
+@streaming_bp.route("/<cuuid:community_id>/streams/destinations/<destination_id>", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(DestinationResponse)
+async def get_destination(
+    community_id: int, destination_id: str
+) -> DestinationResponse | tuple[dict[str, object], int]:
+    """Get one relay destination (masked); 404 if it is not this community's."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_READ, relay=True
+    )
+    destination = await svc.get_destination(
+        async_dal, dal, community_id=community_id, destination_id=destination_id
+    )
+    return DestinationResponse(success=True, destination=destination)
 
 
 @streaming_bp.route("/<cuuid:community_id>/streams/destinations", methods=["POST"])
@@ -225,25 +294,84 @@ async def get_destinations(
 async def add_destination(
     community_id: int,
 ) -> tuple[DestinationResponse, int] | tuple[dict[str, object], int]:
-    """Add a restream destination; its URL and key are sealed at rest."""
-    async_dal, dal = await _authorize(community_id, require_broadcast=True)
+    """Add a relay destination; its URL and key are sealed at rest (Free cap -> 402)."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
     data = svc.validate_destination_input(await _json_body())
     # SSRF guard: runs in this frame, before anything is stored for svc-streaming to dial.
-    await validate_outbound_url(data.rtmp_url, allowed_schemes=("rtmp", "rtmps"))
-    relay = relay_crypto_from_config(current_app.config)
-    if relay is None:
-        # Fail loud: without the tenant stream-relay key nothing is stored (no platform-key seal).
-        raise ApiError("Stream relay key service unavailable", 503, "SERVICE_UNAVAILABLE")
+    await validate_relay_url(data.rtmp_url)
+    relay = _relay_crypto()
     try:
         destination = await svc.add_destination(
             async_dal, dal, community_id=community_id, data=data, relay=relay
         )
     except StreamRelayKeyUnavailableError as exc:
-        # Logged by the sealer (destination UUID + error type); constant, key-free message.
-        raise ApiError(
-            "Stream relay key temporarily unavailable", 503, "SERVICE_UNAVAILABLE"
-        ) from exc
+        raise _key_unavailable(exc) from exc
     return DestinationResponse(success=True, destination=destination), 201
+
+
+@streaming_bp.route(
+    "/<cuuid:community_id>/streams/destinations/<destination_id>", methods=["PATCH"]
+)
+@tenant_middleware  # type: ignore[misc]
+@validate_response(DestinationResponse)
+async def update_destination(
+    community_id: int, destination_id: str
+) -> DestinationResponse | tuple[dict[str, object], int]:
+    """Patch enabled/force_cut/max_resolution, or rotate server_url/stream_key (write-only)."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
+    patch = svc.validate_destination_patch(await _json_body())
+    if patch.rtmp_url is not None:
+        await validate_relay_url(patch.rtmp_url)
+    relay = _relay_crypto()
+    try:
+        destination = await svc.update_destination(
+            async_dal,
+            dal,
+            community_id=community_id,
+            destination_id=destination_id,
+            patch=patch,
+            relay=relay,
+        )
+    except StreamRelayKeyUnavailableError as exc:
+        raise _key_unavailable(exc) from exc
+    return DestinationResponse(success=True, destination=destination)
+
+
+@streaming_bp.route(
+    "/<cuuid:community_id>/streams/destinations/<destination_id>/test", methods=["POST"]
+)
+@tenant_middleware  # type: ignore[misc]
+@validate_response(DestinationTestResponse)
+async def test_destination(
+    community_id: int, destination_id: str
+) -> DestinationTestResponse | tuple[dict[str, object], int]:
+    """Ask svc-streaming (gRPC `RelayService.TestDestination`) to test-connect; 503 if down."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_TEST, relay=True
+    )
+    # Ownership first: a foreign/unknown destination is 404 and never reaches svc-streaming.
+    destination = await svc.get_destination(
+        async_dal, dal, community_id=community_id, destination_id=destination_id
+    )
+    community_uuid = await svc.community_uuid(async_dal, dal, community_id)
+    try:
+        outcome = await _relay_client.test_destination(
+            community_uuid=community_uuid, destination_uuid=destination.id
+        )
+    except RelayUnavailableError as exc:
+        raise ApiError("Stream relay service unavailable", 503, "SERVICE_UNAVAILABLE") from exc
+    return DestinationTestResponse(
+        success=True,
+        result=DestinationTestDTO(
+            destination_id=destination.id,
+            result_code=outcome.result_code,
+            message=outcome.message,
+        ),
+    )
 
 
 @streaming_bp.route(
@@ -254,8 +382,10 @@ async def add_destination(
 async def remove_destination(
     community_id: int, destination_id: str
 ) -> MessageResponse | tuple[dict[str, object], int]:
-    """Remove a restream destination (404 if it is not this community's)."""
-    async_dal, dal = await _authorize(community_id, require_broadcast=True)
+    """Remove a relay destination (404 if it is not this community's)."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
     await svc.remove_destination(
         async_dal, dal, community_id=community_id, destination_id=destination_id
     )
@@ -271,7 +401,9 @@ async def toggle_force_cut(
     community_id: int, destination_id: str
 ) -> DestinationResponse | tuple[dict[str, object], int]:
     """Set force-cut from a boolean body field, or toggle it when the body omits one."""
-    async_dal, dal = await _authorize(community_id, require_broadcast=True)
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
     body = await _json_body()
     raw = body.get("force_cut", body.get("forceCut"))
     if raw is not None and not isinstance(raw, bool):

@@ -103,8 +103,8 @@ class TestStreamFeatureGate:
         assert gate.await_args.args[0] == "waddles.streaming.stream"
 
 
-class TestBroadcastFeatureGateIsProfessionalTier:
-    """`streaming.broadcast` is the Streaming module's one Professional-tier capability."""
+class TestRelayDestinationsGateIsAFlagNotATier:
+    """Relay destinations: `waddles.streaming.relay` kill-switch (403), never a tier 402."""
 
     @pytest.fixture
     def app(self, overlay_db: Any) -> Quart:
@@ -120,12 +120,12 @@ class TestBroadcastFeatureGateIsProfessionalTier:
     def client(self, app: Quart) -> Any:
         return app.test_client()
 
-    async def test_broadcast_config_blocked_below_professional_tier(
+    async def test_destinations_disabled_when_relay_flag_off(
         self, client: Any, overlay_db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from tests.conftest import TENANT_SLUG, make_user_token
 
-        gate = AsyncMock(return_value=False)  # free tier does not entitle streaming.broadcast
+        gate = AsyncMock(return_value=False)  # relay flag OFF (default / never seen)
         monkeypatch.setattr(streaming_module, "feature_enabled", gate)
         monkeypatch.setattr(
             streaming_module,
@@ -134,13 +134,15 @@ class TestBroadcastFeatureGateIsProfessionalTier:
         )
         token = make_user_token(user_id=1, tenant=TENANT_SLUG, scope="*:read")
 
+        cuuid = public_id(overlay_db, seed_community(overlay_db))
         response = await client.get(
-            f"/api/v1/admin/{public_id(overlay_db, seed_community(overlay_db))}/streams",
+            f"/api/v1/admin/{cuuid}/streams/destinations",
             headers={"Authorization": f"Bearer {token}"},
         )
 
-        assert response.status_code == 402
-        assert gate.await_args.args[0] == "waddles.streaming.broadcast"
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
+        assert gate.await_args.args[0] == "waddles.streaming.relay"
 
 
 class TestRtcFeatureGate:
