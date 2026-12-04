@@ -94,8 +94,9 @@ def _community(db: Any, *, tenant_id: int | None, name: str = "c") -> int:
     return int(community_id)
 
 
-def _ban(db: Any, member_id: int, *, role: str = "banned") -> None:
-    db.dal(db.dal.community_members.id == member_id).update(role=role, is_active=False)
+def _ban(db: Any, member_id: int) -> None:
+    """Ban a member the way production does: BANNED membership_state + inactive; role untouched."""
+    db.dal(db.dal.community_members.id == member_id).update(membership_state=2, is_active=False)
     db.dal.commit()
 
 
@@ -117,6 +118,26 @@ def _banned_member(
     )
     _ban(db, member_id)
     return member_id
+
+
+def _member_role(db: Any, community_id: int) -> int:
+    """The community's seeded system `member` role row (the link a ban must never rewrite)."""
+    role_id = db.dal.community_roles.insert(
+        community_id=community_id,
+        name="member",
+        is_system=True,
+        role_kind=3,
+        base_claims={"scopes": ["community:read"]},
+    )
+    db.dal.commit()
+    return int(role_id)
+
+
+def _linked_member(db: Any, *, community_id: int, user_id: int) -> tuple[int, int]:
+    """An active member LINKED to the community's `member` role; returns (member id, role id)."""
+    role_id = _member_role(db, community_id)
+    member_id = _member(db, community_id=community_id, user_id=user_id, community_role_id=role_id)
+    return member_id, role_id
 
 
 def _rows(db: Any) -> list[Any]:
@@ -393,14 +414,21 @@ class TestErasureBranching:
         assert set(rows) == {acme, beta}
         assert rows[acme].hmac != rows[beta].hmac  # same platform id, per-tenant key
 
-    async def test_only_the_role_banned_counts_as_an_active_restriction(self, db: Any) -> None:
+    async def test_only_the_banned_state_counts_as_an_active_restriction(self, db: Any) -> None:
         tenant = _tenant(db, "acme")
         user = _user(db, name="mod")
         _link_identity(db, user_id=user, platform="discord", platform_user_id=PUID)
         community = _community(db, tenant_id=tenant)
         for role in ("moderator", "member", "community-admin", "vip"):
+            role_id = db.dal.community_roles.insert(
+                community_id=community, name=role, is_system=True, base_claims={"scopes": []}
+            )
             _member(
-                db, community_id=community, user_id=user, platform_user_id=f"id-{role}", role=role
+                db,
+                community_id=community,
+                user_id=user,
+                platform_user_id=f"id-{role}",
+                community_role_id=int(role_id),
             )
 
         await _erase(db, user)
@@ -634,7 +662,9 @@ class TestReturnRecatch:
             .first()
         )
         db.dal.commit()
-        assert (row.role, row.is_active) == ("banned", False)  # the restriction is re-applied
+        # the restriction is re-applied as STATE; the role link is never rewritten
+        assert (row.membership_state, row.is_active) == (2, False)
+        assert row.community_role_id is None  # a ban never mints a role link
 
     async def test_recatch_upgrades_an_existing_membership_instead_of_adding_a_second(
         self, db: Any
@@ -644,12 +674,12 @@ class TestReturnRecatch:
         target = _community(db, tenant_id=tenant, name="existing")
         returning = _user(db, name="existing-member")
         _link_identity(db, user_id=returning, platform="discord", platform_user_id=PUID)
-        _member(db, community_id=target, user_id=returning, role="member")
+        _linked_member(db, community_id=target, user_id=returning)
 
         assert await _check(db, community_id=target, user_id=returning) is not None
 
         assert _count(db, db.dal.community_members.user_id == str(returning)) == 1
-        assert _count(db, db.dal.community_members.role == "banned") >= 1
+        assert _count(db, db.dal.community_members.membership_state == 2) >= 1
 
     async def test_a_returning_benign_user_gets_a_fresh_start(self, db: Any) -> None:
         tenant = _tenant(db, "acme")
@@ -922,22 +952,21 @@ class TestReapplyAfterIdentityLink:
         beta = _tenant(db, "beta")
         _insert_row(db, tenant_id=acme)
         user = _user(db, name="joiner")
-        acme_member = _member(
-            db, community_id=_community(db, tenant_id=acme), user_id=user, role="member"
+        acme_member, acme_role = _linked_member(
+            db, community_id=_community(db, tenant_id=acme), user_id=user
         )
-        beta_member = _member(
-            db, community_id=_community(db, tenant_id=beta), user_id=user, role="member"
+        beta_member, _ = _linked_member(
+            db, community_id=_community(db, tenant_id=beta), user_id=user
         )
         _link_identity(db, user_id=user, platform="discord", platform_user_id=PUID)
 
         banned = await bs.reapply_for_hub_user_async(db, db.dal, hub_user_id=user, keys=_source())
 
         assert banned == 1
-        assert (_member_row(db, acme_member).role, _member_row(db, acme_member).is_active) == (
-            "banned",
-            False,
-        )
-        assert _member_row(db, beta_member).role == "member"  # per tenant only
+        acme_row = _member_row(db, acme_member)
+        assert (acme_row.membership_state, acme_row.is_active) == (2, False)
+        assert acme_row.community_role_id == acme_role  # the role link is untouched by a ban
+        assert _member_row(db, beta_member).membership_state == 1  # per tenant only
 
     async def test_an_already_banned_membership_is_not_recounted(self, db: Any) -> None:
         tenant = _tenant(db, "acme")
@@ -951,7 +980,7 @@ class TestReapplyAfterIdentityLink:
         assert (
             await bs.reapply_for_hub_user_async(db, db.dal, hub_user_id=user, keys=_source()) == 0
         )
-        assert _member_row(db, member).role == "banned"
+        assert _member_row(db, member).membership_state == 2
 
     async def test_no_identity_or_no_membership_is_a_no_op(self, db: Any) -> None:
         tenant = _tenant(db, "acme")
@@ -970,15 +999,15 @@ class TestReapplyAfterIdentityLink:
         tenant = _tenant(db, "acme")
         _insert_row(db, tenant_id=tenant, platform_user_id="someone-else")
         user = _user(db, name="clean")
-        member = _member(
-            db, community_id=_community(db, tenant_id=tenant), user_id=user, role="member"
+        member, role_id = _linked_member(
+            db, community_id=_community(db, tenant_id=tenant), user_id=user
         )
         _link_identity(db, user_id=user, platform="discord", platform_user_id=PUID)
 
         assert (
             await bs.reapply_for_hub_user_async(db, db.dal, hub_user_id=user, keys=_source()) == 0
         )
-        assert _member_row(db, member).role == "member"
+        assert _member_row(db, member).community_role_id == role_id
 
     async def test_a_key_failure_with_live_rows_propagates(
         self, db: Any, monkeypatch: pytest.MonkeyPatch
@@ -1117,10 +1146,41 @@ class TestStoreEdges:
         assert bs._later(now, now + timedelta(1)) == now + timedelta(1)
         assert bs._as_utc(datetime(2030, 1, 1)).tzinfo is UTC
 
-    def test_banned_role_matching_is_exact_and_case_insensitive(self) -> None:
-        assert bs._is_banned_role("banned") and bs._is_banned_role(" Banned ")
-        assert not bs._is_banned_role("ban") and not bs._is_banned_role(None)
-        assert not bs._is_banned_role("unbanned")
+    def test_ban_is_membership_state_never_a_role_name(self) -> None:
+        from types import SimpleNamespace
+
+        assert bs.is_banned(SimpleNamespace(membership_state=2, role="member"))
+        assert not bs.is_banned(SimpleNamespace(membership_state=1, role="banned"))  # NAME spoof
+        assert not bs.is_banned(SimpleNamespace(membership_state=None))
+
+    async def test_lift_membership_ban_restores_active_and_keeps_the_role_link(
+        self, db: Any
+    ) -> None:
+        tenant = _tenant(db, "acme")
+        user = _user(db, name="lifted")
+        community = _community(db, tenant_id=tenant)
+        member = _banned_member(db, community_id=community, user_id=user)
+        role_before = _member_role(db, community)  # linked before the ban
+        db.dal(db.dal.community_members.id == member).update(community_role_id=role_before)
+        db.dal.commit()
+        other = _member(db, community_id=_community(db, tenant_id=tenant), user_id=user)
+
+        restored = bs.lift_membership_ban(
+            db.dal, community_id=community, hub_user_id=user, now=datetime.now(UTC)
+        )
+        db.dal.commit()
+
+        row = _member_row(db, member)
+        assert restored == 1
+        assert (row.membership_state, row.is_active) == (1, True)
+        assert row.community_role_id == role_before  # the role link was never touched
+        assert _member_row(db, other).membership_state == 1  # an ACTIVE row is left alone
+        assert (
+            bs.lift_membership_ban(
+                db.dal, community_id=community, hub_user_id=user, now=datetime.now(UTC)
+            )
+            == 0
+        )
 
     def test_lookups_validate_their_inputs(self, db: Any) -> None:
         with pytest.raises(keys.SuppressionInputError):
