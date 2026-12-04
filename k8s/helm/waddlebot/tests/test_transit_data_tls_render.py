@@ -308,7 +308,7 @@ def test_seaweedfs_serves_s3_over_tls_and_probes_verify(values):
     hub = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("hub-api-v3"))
     hub_pod = hub["spec"]["template"]["spec"]
     jc = next(c for c in hub_pod["initContainers"] if c["name"] == "seaweedfs-bucket-init")
-    assert 'ENDPOINT="https://' in jc["command"][-1]
+    assert 'ENDPOINT = "https://' in jc["command"][-1]
     assert _mounts_ca(jc, hub_pod)
 
 

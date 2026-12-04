@@ -88,8 +88,8 @@ def test_bucket_init_is_hub_api_first_init_container(docs: list[dict[str, Any]])
     script = c["command"][-1]
     escrow = re.search(r'"(waddles-platform-escrow[^"]*|[^"]*escrow[^"]*)"', script)
     assert escrow, "escrow bucket not in the bucket-init loop"
-    assert "head-bucket" in script and "create-bucket" in script  # create-if-absent
-    assert "buckets verified" in script and "exit 1" in script     # fails loud -> kubelet retries
+    assert "head_bucket" in script and "create_bucket" in script  # create-if-absent
+    assert "buckets verified" in script and "sys.exit(1)" in script  # fails loud -> kubelet retries
     sc = c["securityContext"]
     assert sc["runAsNonRoot"] is True and sc["readOnlyRootFilesystem"] is True
     assert sc["allowPrivilegeEscalation"] is False and sc["capabilities"]["drop"] == ["ALL"]
@@ -154,9 +154,9 @@ def test_tetragon_scopes_bucket_init_allowlist_to_its_container() -> None:
     assert "/bin/sh" not in main_vals and "/usr/local/bin/aws" not in main_vals
     init_args = init["kprobes"][0]["selectors"][0]["matchArgs"]
     allowed = {v for m in init_args if m["operator"] == "NotEqual" for v in m["values"]}
-    for b in ("/bin/sh", "/usr/local/bin/aws", "/usr/bin/timeout", "/usr/bin/date",
-              "/usr/bin/grep", "/usr/bin/tail", "/usr/bin/sleep"):
+    for b in ("/usr/local/bin/python", "/usr/local/bin/python3", "/usr/local/bin/python3.13"):
         assert b in allowed, f"{b} missing from bucket-init allowlist"
+    assert "/bin/sh" not in allowed and "/usr/local/bin/aws" not in allowed
 
 
 def test_cnp_allows_hub_api_to_seaweedfs_s3() -> None:

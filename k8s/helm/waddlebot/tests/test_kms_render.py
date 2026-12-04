@@ -159,10 +159,10 @@ def s3_config(script: str, env: dict[str, str], tmp_path: Path) -> dict[str, Any
 
 
 def default_encryption(docs: list[dict[str, Any]]) -> dict[str, Any]:
-    """The JSON passed to `put-bucket-encryption` by the bucket-init hook."""
+    """The JSON passed to `put_bucket_encryption` by the bucket-init hook."""
     script = bucket_init_script(docs)
-    match = re.search(r"--server-side-encryption-configuration '(\{.*?\})'", script)
-    assert match, "bucket-init hook has no put-bucket-encryption call"
+    match = re.search(r"ServerSideEncryptionConfiguration=json\.loads\('(\{.*?\})'\)", script)
+    assert match, "bucket-init hook has no put_bucket_encryption call"
     return json.loads(match.group(1))["Rules"][0]["ApplyServerSideEncryptionByDefault"]
 
 
