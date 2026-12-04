@@ -58,8 +58,6 @@ per-container, so the long-running hub-api container keeps its own least-privile
     value: {{ .Values.pipeline.migrationsJob.dbWaitSeconds | quote }}
   - name: MIGRATE_LOCK_TIMEOUT_SECONDS
     value: {{ .Values.pipeline.migrationsJob.lockTimeoutSeconds | quote }}
-  - name: PYTHONDONTWRITEBYTECODE
-    value: "1"
   {{- include "waddlebot.transitTls.pgClientEnv" . | nindent 2 }}
   resources:
     {{- toYaml .Values.pipeline.migrationsJob.resources | nindent 4 }}
