@@ -59,7 +59,7 @@ unavailable the change still happens and the miss is logged.
 
 | Property | Implementation |
 |---|---|
-| Secret at rest | Envelope encryption (`services/envelope`) under the `system` tenant DEK, AAD = table/column/user UUID |
+| Secret at rest | Envelope encryption (`hub_api/services/envelope`) under the `system` tenant DEK, AAD = table/column/user UUID |
 | Drift / replay | +/-1 30 s step; accepted step persisted by conditional UPDATE |
 | Recovery codes | 10, single use, HMAC-SHA256 under a pepper derived from the `system` tenant's envelope data key (`key_version` per row survives DEK rotation); never in the DB; 503 `MFA_UNAVAILABLE` when the key service cannot answer |
 | Attempt cap | 5 per challenge, reserved atomically BEFORE the check: `UPDATE ... SET attempts = attempts + 1 WHERE id = ? AND attempts < 5 AND consumed_at IS NULL` (0 rows = locked / burned) -- concurrent guesses cannot exceed it |

@@ -51,6 +51,12 @@ logger = logging.getLogger(__name__)
 
 mfa_bp = Blueprint("v1_mfa", __name__, url_prefix="/api/v1/auth/mfa")
 
+
+@mfa_bp.errorhandler(ApiError)
+async def _mfa_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
+    """Render any service-layer `ApiError` as the standard error envelope."""
+    return _err(exc)
+
 #: Per-client-IP budgets for the pre-auth routes: (hits, window seconds).
 IP_VERIFY_LIMIT: tuple[int, int] = (30, 900)
 IP_EMAIL_LIMIT: tuple[int, int] = (10, 900)
@@ -218,10 +224,7 @@ async def _reauth_fields() -> tuple[str | None, str | None]:
 async def mfa_status() -> MfaStatusResponse | tuple[dict[str, object], int]:
     """The caller's MFA methods and their states."""
     async_dal, dal = _dal()
-    try:
-        state = await mfa_service.get_status(async_dal, dal, user_id=get_current_user_id(request))
-    except ApiError as exc:
-        return _err(exc)
+    state = await mfa_service.get_status(async_dal, dal, user_id=get_current_user_id(request))
     return MfaStatusResponse(
         success=True,
         enabled=state.mechanism_enabled,

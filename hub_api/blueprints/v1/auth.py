@@ -62,6 +62,12 @@ from services.session_cookie import (
 auth_bp = Blueprint("v1_auth", __name__, url_prefix="/api/v1/auth")
 captcha_bp = Blueprint("v1_captcha", __name__, url_prefix="/api/v1/captcha")
 
+
+@auth_bp.errorhandler(ApiError)
+async def _auth_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
+    """Render any service-layer `ApiError` as the standard error envelope."""
+    return _err(exc)
+
 #: ``__Host-`` cookie binding an account-link `state` to the initiating browser.
 LINK_BINDING_COOKIE = binding.cookie_name("oauth_link")
 LINK_STATE_TTL_S = binding.LINK_STATE_TTL_S
@@ -530,8 +536,6 @@ async def verify_email() -> tuple[Any, int]:
         logger.info("verify-email: address verified, second factor required for a session")
         body, status = _mfa_required(mfa)
         return jsonify_dto(body, status)
-    except ApiError as exc:
-        return _err(exc)
     response, status = jsonify_dto(
         RegisterSuccessResponse(
             success=True,
@@ -623,9 +627,8 @@ async def admin_login(
             async_dal, dal, _cfg(), username=data.username, password=data.password
         )
     except auth_service.MfaRequiredError as mfa:
+        logger.info("admin-login: second factor required")
         return _mfa_required(mfa)
-    except ApiError as exc:
-        return _err(exc)
     issue_session_cookie(result.token)
     return AdminLoginResponse(
         success=True,
@@ -657,8 +660,6 @@ async def temp_password_login(
     except auth_service.MfaRequiredError as mfa:
         logger.info("temp-password: accepted, second factor required")
         return _mfa_required(mfa)
-    except ApiError as exc:
-        return _err(exc)
     issue_session_cookie(result.token)
     return TempPasswordLoginResponse(
         success=True, token=result.token, requiresOAuthLink=result.requires_oauth_link

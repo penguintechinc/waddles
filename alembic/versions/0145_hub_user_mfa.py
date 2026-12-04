@@ -15,7 +15,7 @@ explicit DELETE rules in `services/erasure_registry.py`):
   and the shared failed-attempt counter.
 
 Revision ID: 0145_hub_user_mfa
-Revises: 0144_ingest_owner_public_ids
+Revises: 0145_radio_station_default
 Create Date: 2026-11-27
 """
 
@@ -24,7 +24,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "0145_hub_user_mfa"
-down_revision = "0144_ingest_owner_public_ids"
+down_revision = "0145_radio_station_default"
 branch_labels = None
 depends_on = None
 

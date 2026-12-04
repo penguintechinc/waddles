@@ -104,7 +104,7 @@ def provisioning_uri(secret_b32: str, *, account_label: str) -> str:
 
 
 def new_recovery_codes(count: int = RECOVERY_CODE_COUNT) -> list[str]:
-    """`count` random recovery codes, formatted `XXXXX-XXXXX` for readability."""
+    """`count` random recovery codes, formatted as two 5-char groups (`ABCDE-12345`) for readability."""
     codes = []
     for _ in range(count):
         raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(_RECOVERY_LENGTH))

@@ -524,6 +524,7 @@ async def _complete_and_redirect(
         return await _finish_redirect(public_id, outcome.token, outcome.protocol)
     except MfaRequiredError as mfa:
         # Enrolled account: no session, no exchange code -- hand off to the webui MFA step.
+        logger.info("sso.callback.mfa_required connection=%s", public_id)
         return _mfa_step_redirect(public_id, mfa)
     except SsoError as exc:
         # Already logged (type, code, frames) and counted by services.sso_service.complete_*.

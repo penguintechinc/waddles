@@ -18,7 +18,7 @@ export default function CodeInput({ id, label, value, onChange, recovery = false
         inputMode={recovery ? 'text' : 'numeric'}
         autoComplete="one-time-code"
         maxLength={recovery ? 16 : 6}
-        placeholder={recovery ? 'XXXXX-XXXXX' : '123456'}
+        placeholder={recovery ? 'ABCDE-12345' : '123456'}
         className="w-full px-3 py-2 bg-navy-900 border border-navy-600 rounded-lg text-sky-100 font-mono tracking-widest focus:ring-2 focus:ring-sky-400"
       />
     </div>
