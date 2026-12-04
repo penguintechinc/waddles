@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
+import secrets
 import logging
 import os
 import re
@@ -603,7 +603,7 @@ async def _verify_desktop_pkce(
     if row is None:
         raise ApiError("Invalid or expired exchange code", 400, ERR_STATE)
     stored = getattr(row, "code_challenge", None)
-    if not stored or not hmac.compare_digest(str(stored), pkce_s256(code_verifier)):
+    if not stored or not secrets.compare_digest(str(stored), pkce_s256(code_verifier)):
         logger.warning("auth.exchange.pkce_mismatch")
         raise ApiError("code_verifier does not match", 400, ERR_PKCE_MISMATCH)
 

@@ -104,6 +104,7 @@ async def adal(pg_db: PgTestDatabase) -> AsyncIterator[AsyncDAL]:
         "state VARCHAR(255) UNIQUE NOT NULL, mode VARCHAR(50) NOT NULL DEFAULT 'login', "
         "platform VARCHAR(50) NOT NULL, "
         "user_id INTEGER REFERENCES hub_users(id) ON DELETE CASCADE, redirect_uri TEXT, "
+        "code_challenge VARCHAR(64), "
         "expires_at TIMESTAMP NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
     )
     await async_dal.executesql_async(
