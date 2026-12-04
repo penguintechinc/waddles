@@ -26,7 +26,7 @@ Revision id <= 32 chars; `down_revision` is the release head at authoring time (
 if another revision lands first -- single-head CI gate).
 
 Revision ID: 0145_community_role_backfill
-Revises: 0144_ingest_owner_public_ids
+Revises: 0145_radio_station_default
 Create Date: 2026-11-27
 """
 
@@ -37,7 +37,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0145_community_role_backfill"
-down_revision = "0144_ingest_owner_public_ids"
+down_revision = "0145_radio_station_default"
 branch_labels = None
 depends_on = None
 

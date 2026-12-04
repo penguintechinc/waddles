@@ -119,8 +119,13 @@ def seaweedfs_script(docs: list[dict[str, Any]]) -> str:
 
 
 def bucket_init_script(docs: list[dict[str, Any]]) -> str:
-    job = find(docs, "Job", "seaweedfs-bucket-init")
-    return str(job["spec"]["template"]["spec"]["containers"][0]["command"][-1])
+    # Bucket init is hub-api's initContainer (fix/escrow-bucket-init-ordering), not a hook Job.
+    for d in docs:
+        if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("hub-api-v3"):
+            for c in d["spec"]["template"]["spec"].get("initContainers", []):
+                if c["name"] == "seaweedfs-bucket-init":
+                    return str(c["command"][-1])
+    pytest.fail("seaweedfs-bucket-init initContainer not found on hub-api")
 
 
 def s3_config(script: str, env: dict[str, str], tmp_path: Path) -> dict[str, Any]:
@@ -154,10 +159,10 @@ def s3_config(script: str, env: dict[str, str], tmp_path: Path) -> dict[str, Any
 
 
 def default_encryption(docs: list[dict[str, Any]]) -> dict[str, Any]:
-    """The JSON passed to `put-bucket-encryption` by the bucket-init hook."""
+    """The JSON passed to `put_bucket_encryption` by the bucket-init hook."""
     script = bucket_init_script(docs)
-    match = re.search(r"--server-side-encryption-configuration '(\{.*?\})'", script)
-    assert match, "bucket-init hook has no put-bucket-encryption call"
+    match = re.search(r"ServerSideEncryptionConfiguration=json\.loads\('(\{.*?\})'\)", script)
+    assert match, "bucket-init hook has no put_bucket_encryption call"
     return json.loads(match.group(1))["Rules"][0]["ApplyServerSideEncryptionByDefault"]
 
 

@@ -922,6 +922,7 @@ infrastructure:
           keys:
             - "~waddles:t:*:app:*:action"
             - "~waddles:dlq:action"
+            - "%R~keys:tenant-dek:invalidate"
             - "~waddles:transport:*"
             - "~waddles:ratelimit:*"
             - "~waddles:event-sync:*"
@@ -1017,18 +1018,23 @@ infrastructure:
     # linux/arm64, linux/arm/v7, linux/386), digest verified against an
     # anonymous `docker manifest inspect` pull on 2026-09-29.
     image: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
-    # amazon/aws-cli (Apache-2.0) used for idempotent bucket + default-encryption
-    # initialization -- SeaweedFS's S3 API is AWS-S3-compatible so the stock
-    # aws-cli works unmodified (no SeaweedFS-specific client needed).
-    bucketInitImage: docker.io/amazon/aws-cli:2.37.6@sha256:82905aa8fdab6e2403b40dceec12dc33aea2535a4c2a6f13d596d98501951105
-    # seaweedfs-bucket-init post-install/post-upgrade hook Job tunables. Invariant (enforced by
-    # a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60, and activeDeadlineSeconds
-    # must stay below the deploy timeout (scripts/ci/check-helm-hook-job-timeouts.py).
+    # seaweedfs-bucket-init post-install/post-upgrade hook Job / hub-api initContainer
+    # tunables. Uses hub-api's Python + boto3 image so Tetragon's exec allowlist needs
+    # only python3 (no shell, no aws-cli lsb_release/uname PATH probes). Invariant
+    # (enforced by a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60,
+    # and activeDeadlineSeconds must stay below the deploy timeout
+    # (scripts/ci/check-helm-hook-job-timeouts.py).
     bucketInitJob:
-      callTimeoutSeconds: 30      # per aws call, readiness probe included (aws-cli v2 python cold start is slow on a small CPU limit)
+      callTimeoutSeconds: 30      # per S3 call, readiness probe included
       waitMaxSeconds: 180         # wall-clock retry window for the S3 readiness probe
       totalBudgetSeconds: 480     # whole-script budget; script exits itself before the Job deadline
-      activeDeadlineSeconds: 600  # Job-wide deadline (scheduling + pull + script + termination)
+      activeDeadlineSeconds: 600  # Job-wide deadline (only when rendered as the hub-api-disabled hook Job)
+      # Tetragon execve allowlist for the bucket-init container when it runs as hub-api's
+      # initContainer (default). Scoped by containerSelector to THAT container only.
+      execBinaries:
+        - /usr/local/bin/python
+        - /usr/local/bin/python3
+        - /usr/local/bin/python3.13
       resources:
         requests:
           memory: "128Mi"
@@ -1077,10 +1083,10 @@ infrastructure:
       dataPlane:
         accessKey: "REPLACE_ME"
         secretKey: "REPLACE_ME"
-      # templates/infrastructure/seaweedfs.yaml's seaweedfs-bucket-init Job
-      # ONLY -- Admin (bucket create/head + PutBucketEncryption), unscoped
-      # since it must be able to create buckets that don't exist yet. Never
-      # mounted by a long-running Deployment.
+      # The seaweedfs-bucket-init container ONLY (templates/_seaweedfs_bucket_init.tpl:
+      # hub-api initContainer, or the hook Job when hub-api is disabled) -- Admin (bucket
+      # create/head + PutBucketEncryption), unscoped since it must be able to create buckets
+      # that don't exist yet. Never in a long-running container's env (env is per-container).
       bucketInit:
         accessKey: "REPLACE_ME"
         secretKey: "REPLACE_ME"
@@ -2022,6 +2028,8 @@ pipeline:
       rtmpPort: 31935
       srtPort: 30900
       httpPort: 31208
+      # CNP ingress entities for RTMP/TCP + SRT/UDP (only rendered when enabled).
+      fromEntities: [world, host, remote-node]
     # Probes. HTTP (not native gRPC): the RoomsService listener demands a client certificate and
     # the kubelet's gRPC probe cannot present one, so `grpc.health.v1` probes cannot work. The
     # probes hit the plaintext HTTP port 8208 (/health, /readyz) -- owner-approved exception to

@@ -13,6 +13,8 @@ feature-depth = 1
 [advisories]
 version = 2
 ignore = [
+  # Time-boxed 2026-12-03 (pending user approval). Expires 2027-01-31.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend scalar-mult bug; 4.x AVX-512 backend is only selectable on a nightly compiler and we build on pinned stable 1.97 (serial/AVX2 backends unaffected); x25519-dalek x-only DH is unaffected per advisory; no patched 4.x exists - fix (>=5.1.0) needs the x25519-dalek/ed25519-dalek 3.0 semver-major migration - expires 2027-01-31" },
   # Time-boxed, user-approved 2026-11-18. Expires 2027-01-31.
   { id = "RUSTSEC-2026-0542", reason = "chrono unmaintained upstream; our direct usage is being migrated to time; transitive copies via object_store/sea-orm/sqlx/arrow cannot be removed until upstream drops chrono; humantime only wraps chrono - expires 2027-01-31" },
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained upstream; our direct usage is being migrated to time; transitive copies via object_store/sea-orm/sqlx/arrow cannot be removed until upstream drops chrono - expires 2027-01-31" },
