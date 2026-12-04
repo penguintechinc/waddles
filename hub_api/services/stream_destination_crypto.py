@@ -37,11 +37,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from opentelemetry import metrics, trace
 
-from services.envelope.errors import EnvelopeError
+from services.envelope.crypto import open_sealed as envelope_open_sealed
+from services.envelope.crypto import seal as envelope_seal
+from services.envelope.errors import EnvelopeError, EnvelopeIntegrityError
 from services.platform_integrations_crypto import stream_destination_aad
 from services.provider_connections.vault import SEAL_AAD, open_secret
 
@@ -175,11 +175,11 @@ def seal_envelope(
         raise StreamRelayKeyUnavailableError("stream-relay key has an unexpected length")
     if isinstance(dek_version, bool) or not 1 <= dek_version <= _MAX_U32:
         raise StreamRelayCryptoError("dek_version out of range")
-    iv = os.urandom(NONCE_LENGTH) if nonce is None else nonce
-    if len(iv) != NONCE_LENGTH:
+    if nonce is not None and len(nonce) != NONCE_LENGTH:
         raise StreamRelayCryptoError("nonce must be 12 bytes")
+    iv, ciphertext = envelope_seal(subkey, plaintext, aad, nonce=nonce)
     header = MAGIC + bytes([ALG_AES256GCM_V1]) + struct.pack(">I", dek_version)
-    return header + iv + AESGCM(subkey).encrypt(iv, plaintext, aad)
+    return header + iv + ciphertext
 
 
 def envelope_dek_version(envelope: bytes) -> int:
@@ -199,8 +199,8 @@ def open_envelope(subkey: bytes, envelope: bytes, aad: bytes) -> bytes:
         raise StreamRelayKeyUnavailableError("stream-relay key has an unexpected length")
     iv = envelope[HEADER_LENGTH : HEADER_LENGTH + NONCE_LENGTH]
     try:
-        return AESGCM(subkey).decrypt(iv, envelope[HEADER_LENGTH + NONCE_LENGTH :], aad)
-    except (InvalidTag, ValueError) as exc:
+        return envelope_open_sealed(subkey, iv, envelope[HEADER_LENGTH + NONCE_LENGTH :], aad)
+    except EnvelopeIntegrityError as exc:
         raise StreamRelayIntegrityError("stream-relay envelope failed authentication") from exc
 
 

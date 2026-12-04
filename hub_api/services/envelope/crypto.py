@@ -130,15 +130,19 @@ def field_aad(
     return f"{validate_tenant_id(tenant_id)}|{table}|{column}|{row}|{dek_version}".encode()
 
 
-def seal(subkey: bytes, plaintext: bytes, aad: bytes) -> tuple[bytes, bytes]:
+def seal(
+    subkey: bytes, plaintext: bytes, aad: bytes, *, nonce: bytes | None = None
+) -> tuple[bytes, bytes]:
     """AES-256-GCM encrypt `plaintext`; return ``(iv, ciphertext_with_tag)``.
 
     The 96-bit nonce is drawn fresh from the OS CSPRNG on every call --
     never a counter (a crash/restart can desynchronize a counter; design
     Sec2). Per-DEK usage is capped by the service, well inside the NIST
-    SP 800-38D random-nonce bound.
+    SP 800-38D random-nonce bound. `nonce` is for deterministic test vectors only.
     """
-    iv = os.urandom(IV_LENGTH)
+    iv = os.urandom(IV_LENGTH) if nonce is None else nonce
+    if len(iv) != IV_LENGTH:
+        raise EnvelopeInputError(f"nonce must be {IV_LENGTH} bytes")
     return iv, AESGCM(subkey).encrypt(iv, plaintext, aad)
 
 
