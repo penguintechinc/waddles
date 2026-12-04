@@ -21,7 +21,7 @@ requires_docker = pytest.mark.skipif(
 _ROOT = Path(__file__).resolve().parents[2]
 _PATH = _ROOT / "alembic" / "versions" / "0145_community_role_backfill.py"
 _REV = "0145_community_role_backfill"
-_PREV = "0144_ingest_owner_public_ids"
+_PREV = "0145_radio_station_default"
 
 
 def _load() -> ModuleType:
