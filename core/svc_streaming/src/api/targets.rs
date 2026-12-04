@@ -26,7 +26,16 @@ use super::extract::{DbConn, ValidatedJson};
 use super::response::ApiSuccess;
 use super::tenancy::assert_tenant_owns_community;
 
-const VALID_PLATFORMS: &[&str] = &["twitch", "youtube", "facebook", "custom"];
+/// Platform labels accepted for a stream target. The label is informational only (the ingest URL
+/// comes from the target's secret ref and may be rtmp/rtmps/srt), so every entry, including
+/// `kick` (rtmps ingest), takes the identical relay path. Mirrors the DB CHECK constraint and
+/// hub-api's `stream_keys_service.VALID_PLATFORMS`.
+const VALID_PLATFORMS: &[&str] = &["twitch", "youtube", "facebook", "kick", "custom"];
+
+/// Whether `platform` is an accepted stream-target platform label.
+fn is_valid_platform(platform: &str) -> bool {
+    VALID_PLATFORMS.contains(&platform)
+}
 
 fn target_dto(model: streaming_target::Model) -> Result<StreamingTargetDto, ApiError> {
     let url_secret_ref: crate::store::SecretRef = serde_json::from_str(&model.forward_url)
@@ -104,7 +113,7 @@ pub async fn add_target(
     assert_tenant_owns_community(&db, &claims.tenant, community_id).await?;
     let config = fetch_config(&db, community_id, config_id).await?;
 
-    if !VALID_PLATFORMS.contains(&body.platform.as_str()) {
+    if !is_valid_platform(&body.platform) {
         return Err(ApiError::BadRequest(format!(
             "platform must be one of {VALID_PLATFORMS:?}"
         )));
@@ -195,4 +204,23 @@ pub async fn remove_target(
         .await
         .map_err(|err| ApiError::Internal(err.into()))?;
     Ok(ApiSuccess::ok(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_kick_and_the_existing_platforms() {
+        for p in ["twitch", "youtube", "facebook", "kick", "custom"] {
+            assert!(is_valid_platform(p), "{p} must be accepted");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_or_miscased_platforms() {
+        for p in ["", "tiktok", "Kick", "kick ", "rumble"] {
+            assert!(!is_valid_platform(p), "{p:?} must be rejected");
+        }
+    }
 }

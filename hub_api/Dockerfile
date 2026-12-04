@@ -59,12 +59,15 @@ FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de
 WORKDIR /app
 
 # OS-package CVE fix: exact pin of Debian bookworm security release for
-# linux-pam (CVE-2025-6020, trivy HIGH gate). Drop once base digest is rebuilt upstream.
+# linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851) and zlib1g (CVE-2026-85091)
+# (trivy HIGH gate). Drop once base digest is rebuilt upstream.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpam-modules=1.5.2-6+deb12u3 \
     libpam-modules-bin=1.5.2-6+deb12u3 \
     libpam-runtime=1.5.2-6+deb12u3 \
     libpam0g=1.5.2-6+deb12u3 \
+    libzstd1=1.5.4+dfsg2-5+deb12u1 \
+    zlib1g=1:1.2.13.dfsg-1+deb12u1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
