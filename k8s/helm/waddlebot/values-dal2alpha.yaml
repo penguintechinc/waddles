@@ -325,11 +325,15 @@ pipeline:
     enabled: true
     replicas: 1
     publicBaseUrl: ""
-    # dal2-alpha: no NodePort media exposure; RTMP/SRT external ingest + public HLS URL need a
-    # dedicated LB/route (chart gap -- see handoff report), so streaming is internal-only for now.
+    # dal2-alpha: OBS ingest (RTMP/SRT) exposed via the `-svc-streaming-media` NodePort Service +
+    # `-svc-streaming-ingest` CNP, mirroring the RTC media NodePort below (alpha-only exemption).
+    # Public HLS URL still needs an explicit publicBaseUrl/route, so no node-IP derivation here.
     publicBaseUrlFromNodeIP: false
     nodePort:
-      enabled: false
+      enabled: true
+      rtmpPort: 31935
+      srtPort: 30900
+      httpPort: 31208
     # Resources follow the base owner policy (requests 250m/512Mi, limits 4 CPU/4Gi).
     #
     # RTC media: NodePort (owner-approved alpha exemption from the no-external-ports rule). The

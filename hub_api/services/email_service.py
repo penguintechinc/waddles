@@ -186,9 +186,12 @@ def is_fqdn(name: str) -> bool:
         return False
     try:
         ipaddress.ip_address(name)
-        return False
     except ValueError:
-        pass
+        is_ip = False
+    else:
+        is_ip = True
+    if is_ip:
+        return False
     labels = name.rstrip(".").lower().split(".")
     if labels[-1] in ("localhost", "local", "localdomain") or "localhost" in labels:
         return False

@@ -43,6 +43,12 @@ from services.user_public_id import lookup_user_id, use_user_public_ids
 logger = logging.getLogger(__name__)
 
 tenant_bp = Blueprint("v1_tenant", __name__, url_prefix="/api/v1/tenant")
+
+
+@tenant_bp.errorhandler(ApiError)  # type: ignore[misc]
+async def _handle_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
+    """Render any service-layer `ApiError` as the flask_core error envelope."""
+    return _err(exc)
 use_user_public_ids(tenant_bp)
 
 
@@ -428,11 +434,8 @@ async def get_signup_domains(
 ) -> SignupDomainsResponse | tuple[dict[str, object], int]:
     """Read the tenant's signup email-domain allowlist and the effective policy."""
     async_dal, dal = _dal()
-    try:
-        tenant_id = _tenant_id(tenant_slug)
-        return await _signup_domains_response(async_dal, dal, tenant_id, tenant_slug)
-    except ApiError as exc:
-        return _err(exc)
+    tenant_id = _tenant_id(tenant_slug)
+    return await _signup_domains_response(async_dal, dal, tenant_id, tenant_slug)
 
 
 @tenant_bp.route("/<tenant_slug>/signup-domains", methods=["PUT"])
@@ -445,14 +448,11 @@ async def put_signup_domains(
 ) -> SignupDomainsResponse | tuple[dict[str, object], int]:
     """Replace the tenant's signup allowlist; non-empty = every signup must verify its email."""
     async_dal, dal = _dal()
-    try:
-        tenant_id = _tenant_id(tenant_slug)
-        domains = ev.normalize_tenant_domains(data.domains)
-        await svc.set_tenant_signup_domains(async_dal, dal, tenant_id=tenant_id, domains=domains)
-        logger.info("tenant.signup_domains.updated tenant_id=%s count=%d", tenant_id, len(domains))
-        return await _signup_domains_response(async_dal, dal, tenant_id, tenant_slug)
-    except ApiError as exc:
-        return _err(exc)
+    tenant_id = _tenant_id(tenant_slug)
+    domains = ev.normalize_tenant_domains(data.domains)
+    await svc.set_tenant_signup_domains(async_dal, dal, tenant_id=tenant_id, domains=domains)
+    logger.info("tenant.signup_domains.updated tenant_id=%s count=%d", tenant_id, len(domains))
+    return await _signup_domains_response(async_dal, dal, tenant_id, tenant_slug)
 
 
 @tenant_bp.route("/<tenant_slug>/communities", methods=["GET"])

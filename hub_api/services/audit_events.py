@@ -671,8 +671,11 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
         _ra(AuditCategory.ADMIN, AuditAction.ADMIN_MUSIC_CONFIG_CHANGED),
         (
             ("PUT", f"{_ADM}/music/settings"),
+            ("PUT", f"{_ADM}/music/providers/<provider>/config"),
             ("POST", f"{_ADM}/music/radio-stations"),
             ("DELETE", f"{_ADM}/music/radio-stations/<puuid:station_id>"),
+            ("POST", f"{_ADM}/music/radio-stations/<puuid:station_id>/test"),
+            ("PUT", f"{_ADM}/music/radio-stations/<puuid:station_id>/default"),
         ),
     ),
     (
@@ -776,7 +779,9 @@ INLINE_AUTHZ_UNAUDITED: Final[Mapping[tuple[str, str], str]] = {
     ),
     ("POST", "/api/v1/auth/step-up/passkey/start"): "issues a challenge only; no state change",
     ("POST", "/api/v1/auth/register"): _R_SESSION,
+    ("POST", "/api/v1/auth/cancel-signup"): _R_SESSION,
     ("POST", "/api/v1/auth/resend-verification"): _R_SESSION,
+    ("POST", "/api/v1/auth/verify-email"): _R_SESSION,
     ("POST", "/api/v1/auth/sso/<public_id>/acs"): _R_SESSION,
     ("POST", "/api/v1/auth/temp-password"): _R_SESSION,
     ("POST", "/api/v1/user/passkey/register/start"): _R_SESSION,

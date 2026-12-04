@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import html
 import logging
 import os
@@ -137,7 +136,7 @@ def token_matches(raw: str, stored_digest: str | None) -> bool:
     """Constant-time compare of a presented token against the stored digest."""
     if not raw or not stored_digest:
         return False
-    return hmac.compare_digest(hash_token(raw), stored_digest)
+    return secrets.compare_digest(hash_token(raw), stored_digest)
 
 
 async def enforced() -> bool:
@@ -160,6 +159,7 @@ def normalize_domain(raw: str) -> str:
     try:
         return d.encode("idna").decode("ascii")
     except UnicodeError:
+        logger.debug("email_verification.normalize_domain: invalid IDNA domain")
         return ""
 
 
