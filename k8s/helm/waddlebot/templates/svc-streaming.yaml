@@ -453,6 +453,32 @@ spec:
   selector:
     {{- include "waddlebot.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: svc-streaming
+---
+# OBS/SRT ingest admission (alpha-only, same gate as the Service above): the generic per-workload
+# CNP admits RTMP/SRT from in-namespace peers only, so default-deny would drop NodePort traffic
+# from the LAN/world. This CNP admits exactly the RTMP/TCP + SRT/UDP ports from the configured entities.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-svc-streaming-ingest
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: svc-streaming
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "waddlebot.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: svc-streaming
+  ingress:
+    - fromEntities:
+        {{- toYaml .Values.pipeline.svcStreaming.nodePort.fromEntities | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.pipeline.svcStreaming.rtmpPort | quote }}
+              protocol: TCP
+            - port: {{ .Values.pipeline.svcStreaming.srtPort | quote }}
+              protocol: UDP
 {{- end }}
 {{- if $rtc.serviceEnabled }}
 ---
