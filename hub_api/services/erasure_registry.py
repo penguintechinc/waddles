@@ -495,6 +495,7 @@ RULES: tuple[Rule, ...] = (
     ref("sso_connections", "created_by_user_id", reason=_ACTOR),
     ref("support_tickets", "assignee_user_id", reason=_ACTOR),
     ref("tenant_platform_apps", "installed_by_user_id", reason=_ACTOR),
+    ref("tenant_token_caps", "updated_by", reason=_ACTOR),
     ref("user_labels", "created_by", reason=_ACTOR),
     ref("vendor_discount_codes", "vendor_id", reason=_ACTOR + "; NOT NULL, redeemed codes"),
     ref("vendor_module_reviews", "reviewer_id", reason=_ACTOR),

@@ -2870,6 +2870,54 @@ def bind_token_billing_tables(dal: Any, *, migrate: bool = False) -> None:
     )
 
 
+def bind_token_pool_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the tenant weekly token pool tables (alembic 0147); idempotent.
+
+    `tenant_token_pools` (one per tenant), `tenant_token_caps` (tier cap overrides; NULL cap =
+    unlimited) and `community_token_weekly_spend` (per-community draw per token week). Called
+    lazily from `services/token_pool_service.py` and the reset CLI, so it guards re-definition.
+    """
+    if "tenant_token_pools" in dal.tables:
+        return
+    dal.define_table(
+        "tenant_token_pools",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True, unique=True),
+        Field("week_id", "integer", notnull=True),
+        Field("pool_size", "integer", notnull=True),
+        Field("granted_balance", "integer", notnull=True),
+        Field("purchased_balance", "integer", notnull=True, default=0),
+        Field("pool_source_code", "integer", notnull=True),
+        Field("licensed_pool_size", "integer"),
+        Field("licensed_observed_at", "datetime"),
+        Field("reset_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "tenant_token_caps",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_tier_code", "integer", notnull=True),
+        Field("weekly_cap", "integer"),
+        Field("updated_by", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "community_token_weekly_spend",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("week_id", "integer", notnull=True),
+        Field("spent", "integer", notnull=True, default=0),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+
 def bind_music_tables(dal: Any, *, migrate: bool = False) -> None:
     """Define every table the Music Station queue feature queries.
 
