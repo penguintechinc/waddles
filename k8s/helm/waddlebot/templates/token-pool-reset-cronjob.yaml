@@ -67,10 +67,12 @@ spec:
               {{- toYaml .Values.pipeline.hubApi.tokenPoolReset.resources | nindent 14 }}
             volumeMounts:
             {{- include "waddlebot.transitTls.caVolumeMount" . | nindent 12 }}
+            {{- include "waddlebot.valkeyTlsCaVolumeMount" . | nindent 12 }}
             - name: tmp
               mountPath: /tmp
           volumes:
           {{- include "waddlebot.transitTls.caVolume" . | nindent 10 }}
+          {{- include "waddlebot.valkeyTlsCaVolume" . | nindent 10 }}
           - name: tmp
             emptyDir: {}
 {{- end }}
