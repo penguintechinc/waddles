@@ -406,6 +406,8 @@ def streaming_db(tmp_path: Any) -> Any:
     dal = async_dal.dal
     dal.define_table(
         "tenants",
+        # alembic 0084 public UUID: relay-destination seals bind it into their AAD (0146).
+        Field("public_id", "string", length=36, default=lambda: str(uuid.uuid4())),
         Field("slug", unique=True),
         Field("display_name"),
         Field("logo_url"),

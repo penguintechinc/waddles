@@ -22,11 +22,30 @@ import blueprints.v1.streaming as streaming_module
 from blueprints.v1.streaming import streaming_bp
 from config import HubAPIConfig
 from services import stream_keys_service as svc
-from services.platform_integrations_crypto import decrypt_value, stream_destination_aad
+from services.stream_destination_crypto import (
+    FIELD_SERVER_URL,
+    FIELD_STREAM_KEY,
+    SEAL_FORMAT_TENANT,
+    StreamRelayCrypto,
+    StreamRelayIntegrityError,
+)
 from tests.community_ids import install_community_ids, public_id
 from tests.conftest import TENANT_SLUG, make_user_token, role_kind_fields
 
 _ENC_KEY = "11" * 32
+
+
+class _FixedRelayKeys:
+    """In-memory `stream-relay` key source (prod: the envelope runtime relay service)."""
+
+    key = bytes(range(32))
+
+    async def data_key(self, tenant_id: int, version: int | None = None) -> tuple[int, bytes]:
+        """Version 1, fixed key -- enough to exercise the real seal/open path."""
+        assert tenant_id >= 1
+        return 1, self.key
+
+
 _DEST = {
     "platform": "twitch",
     "rtmp_url": "rtmp://8.8.8.8/app",
@@ -64,6 +83,7 @@ def app(streaming_db: Any) -> Quart:
     quart_app.config["dal"] = streaming_db.dal
     quart_app.config["async_dal"] = streaming_db
     quart_app.config["HUB_API_CONFIG"] = _test_config()
+    quart_app.config["stream_relay_keys"] = _FixedRelayKeys()
     install_community_ids(quart_app, streaming_db.dal)
     quart_app.register_blueprint(streaming_bp)
     return quart_app
@@ -313,7 +333,9 @@ class TestDestinations:
             "enabled",
             "force_cut",
             "created_at",
+            "key_reentry_required",
         }
+        assert dest["key_reentry_required"] is False
         assert dest["rtmp_url"] == "rtmp://8.8.8.8"
         assert "SUPERSECRET" not in str(body)
         assert dest["force_cut"] is False and dest["video_codec"] == "h264"
@@ -324,12 +346,25 @@ class TestDestinations:
         row = streaming_db.dal(streaming_db.dal.streaming_destinations.id > 0).select().first()
         assert "SUPERSECRET" not in repr(row.as_dict())
         assert "8.8.8.8" not in row.rtmp_url_enc
-        aad = stream_destination_aad(config_id=int(row.config_id), public_id=row.public_id)
-        assert decrypt_value(row.stream_key_enc, aad=aad) == _DEST["stream_key"]
-        assert decrypt_value(row.rtmp_url_enc, aad=aad) == _DEST["rtmp_url"]
-        other = stream_destination_aad(config_id=int(row.config_id) + 1, public_id=row.public_id)
-        with pytest.raises(Exception, match="decrypt"):
-            decrypt_value(row.stream_key_enc, aad=other)
+        assert row.seal_format == SEAL_FORMAT_TENANT and row.dek_version == 1
+        assert row.platform_code == 1
+        relay = StreamRelayCrypto(_FixedRelayKeys())
+        for field, want in ((FIELD_STREAM_KEY, "stream_key"), (FIELD_SERVER_URL, "rtmp_url")):
+            opened = await svc.open_destination_secret(
+                streaming_db, streaming_db.dal, community_id=cid, row=row, field=field, relay=relay
+            )
+            assert opened == _DEST[want]
+        # Bound to the field: the URL ciphertext never opens as the key.
+        swapped = row.as_dict() | {"stream_key_enc": row.rtmp_url_enc}
+        with pytest.raises(StreamRelayIntegrityError):
+            await svc.open_destination_secret(
+                streaming_db,
+                streaming_db.dal,
+                community_id=cid,
+                row=type("Row", (), swapped),
+                field=FIELD_STREAM_KEY,
+                relay=relay,
+            )
 
     async def test_secret_not_in_logs_or_list(
         self, client: Any, streaming_db: Any, caplog: pytest.LogCaptureFixture

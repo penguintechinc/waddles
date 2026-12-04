@@ -3375,6 +3375,12 @@ def bind_stream_keys_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("video_codec", "string", length=8, notnull=True, default="h264"),
         Field("enabled", "boolean", notnull=True, default=True),
         Field("force_cut", "boolean", notnull=True, default=False),
+        # alembic 0146: 1 = legacy platform-key seal, 2 = tenant stream-relay envelope.
+        Field("seal_format", "integer", notnull=True, default=1),
+        Field("dek_version", "integer"),
+        Field("platform_code", "integer"),
+        Field("last_result_code", "integer"),
+        Field("last_checked_at", "datetime"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
         migrate=migrate,

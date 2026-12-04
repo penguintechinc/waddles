@@ -5830,6 +5830,9 @@ components:
         id:
           title: Id
           type: string
+        key_reentry_required:
+          title: Key Reentry Required
+          type: boolean
         max_resolution:
           title: Max Resolution
           type: string
@@ -5851,6 +5854,7 @@ components:
       - enabled
       - force_cut
       - created_at
+      - key_reentry_required
       title: StreamDestinationDTO
       type: object
     StreamDetailDTO:

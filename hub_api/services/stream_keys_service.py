@@ -7,8 +7,12 @@ Security model (see alembic 0077):
   presented key and matches it), and the plaintext is returned exactly once by `create_config` /
   `rotate_key` -- never by a read path, never logged. Rotation overwrites the hash, so the old key
   stops authorizing the instant the UPDATE commits.
-- Third-party destination credentials (the RTMP URL and the platform stream key) are sealed with
-  AES-256-GCM, AAD-bound to `(config_id, public_id)`, and never decrypted by any API read; the
+- Third-party destination credentials (the RTMP URL and the platform stream key) are sealed under
+  the tenant's `stream-relay` subkey (seal_format 2, `services.stream_destination_crypto`; AAD
+  binds tenant/community/destination UUIDs + field) so svc-streaming can open them via
+  `KeyService.GetTenantDek(STREAM_RELAY)` without the platform KEK. Legacy seal_format 1 rows
+  (platform key, AAD `(config_id, public_id)`) stay readable by hub-api only and surface
+  `key_reentry_required=true` until the owner re-enters them. No API read ever decrypts; the
   list/get DTOs expose only a redacted `scheme://host[:port]`.
 - Every lookup is scoped `community_id -> config -> destination`; a destination id belonging to
   another community's config is indistinguishable from a missing one (404). The caller has
@@ -28,8 +32,17 @@ from typing import Any
 from urllib.parse import urlparse
 
 from services.errors import bad_request, conflict, not_found
-from services.platform_integrations_crypto import stream_destination_aad
-from services.provider_connections.vault import seal_secret
+from services.stream_destination_crypto import (
+    FIELD_SERVER_URL,
+    FIELD_STREAM_KEY,
+    PLATFORM_CODES,
+    SEAL_FORMAT_LEGACY,
+    SEAL_FORMAT_TENANT,
+    SealBinding,
+    StreamRelayCrypto,
+    StreamRelayCryptoError,
+    open_legacy_secret,
+)
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +88,9 @@ class StreamDestinationDTO:
     enabled: bool
     force_cut: bool
     created_at: str | None
+    #: True for a legacy (seal_format 1, platform-key) row: svc-streaming cannot open it, so the
+    #: owner must re-enter the key. Never carries key material.
+    key_reentry_required: bool
 
 
 @dataclass(slots=True, frozen=True)
@@ -156,7 +172,66 @@ def _destination_dto(row: Any) -> StreamDestinationDTO:
         enabled=bool(row.enabled),
         force_cut=bool(row.force_cut),
         created_at=_iso(row.created_at),
+        key_reentry_required=int(row.seal_format or SEAL_FORMAT_LEGACY) != SEAL_FORMAT_TENANT,
     )
+
+
+async def _seal_binding(
+    async_dal: Any, dal: Any, *, community_id: int, destination_uuid: str
+) -> SealBinding:
+    """Resolve the tenant id + tenant/community UUIDs a destination seal is bound to.
+
+    Every community has a tenant and every tenant/community a public UUID (alembic 0084); a
+    missing one is a data bug and fails loud rather than sealing under a partial binding.
+    """
+    rows = await async_dal.select_async(
+        dal(dal.communities.id == community_id),
+        dal.communities.tenant_id,
+        dal.communities.public_id,
+    )
+    community = rows.first() if rows else None
+    if community is None or not community.tenant_id or not community.public_id:
+        raise RuntimeError("community has no tenant or public_id; cannot bind a relay seal")
+    tenants = await async_dal.select_async(
+        dal(dal.tenants.id == int(community.tenant_id)), dal.tenants.public_id
+    )
+    tenant = tenants.first() if tenants else None
+    if tenant is None or not tenant.public_id:
+        raise RuntimeError("tenant has no public_id; cannot bind a relay seal")
+    return SealBinding(
+        tenant_id=int(community.tenant_id),
+        tenant_uuid=str(tenant.public_id),
+        community_uuid=str(community.public_id),
+        destination_uuid=destination_uuid,
+    )
+
+
+async def open_destination_secret(
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    row: Any,
+    field: str,
+    relay: StreamRelayCrypto,
+) -> str:
+    """Open one destination secret inside hub-api (both seal formats). Never exposed by a route.
+
+    `field` is `server_url` or `stream_key`. Format 2 opens under the tenant `stream-relay`
+    subkey; format 1 under the platform key (hub-api only). Any failure raises (fail loud).
+    """
+    if field not in (FIELD_SERVER_URL, FIELD_STREAM_KEY):
+        raise StreamRelayCryptoError("unknown destination field")
+    column = row.rtmp_url_enc if field == FIELD_SERVER_URL else row.stream_key_enc
+    seal_format = int(row.seal_format or SEAL_FORMAT_LEGACY)
+    if seal_format == SEAL_FORMAT_TENANT:
+        binding = await _seal_binding(
+            async_dal, dal, community_id=community_id, destination_uuid=str(row.public_id)
+        )
+        return await relay.open(binding, field=field, wire=column)
+    if seal_format == SEAL_FORMAT_LEGACY:
+        return open_legacy_secret(column, config_id=int(row.config_id), public_id=row.public_id)
+    raise StreamRelayCryptoError("unknown seal_format")
 
 
 async def _config_row(async_dal: Any, dal: Any, community_id: int) -> Any | None:
@@ -310,9 +385,18 @@ async def list_destinations(
 
 
 async def add_destination(
-    async_dal: Any, dal: Any, *, community_id: int, data: DestinationInput
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    data: DestinationInput,
+    relay: StreamRelayCrypto,
 ) -> StreamDestinationDTO:
-    """Seal and store a destination; 404 without a config, 409 past the per-config cap."""
+    """Seal (tenant `stream-relay` key, format 2) and store a destination.
+
+    404 without a config, 409 past the per-config cap; an unavailable tenant key raises
+    (nothing is stored, never a platform-key fallback).
+    """
     config = await _require_config(async_dal, dal, community_id)
     existing = await async_dal.select_async(
         dal(dal.streaming_destinations.config_id == config.id), dal.streaming_destinations.id
@@ -320,16 +404,22 @@ async def add_destination(
     if len(existing) >= MAX_DESTINATIONS_PER_CONFIG:
         raise conflict(f"At most {MAX_DESTINATIONS_PER_CONFIG} destinations per community")
     public_id = str(uuid.uuid4())
-    aad = stream_destination_aad(config_id=int(config.id), public_id=public_id)
+    binding = await _seal_binding(
+        async_dal, dal, community_id=community_id, destination_uuid=public_id
+    )
+    sealed = await relay.seal(binding, server_url=data.rtmp_url, stream_key=data.stream_key)
     now = _now()
     await async_dal.insert_async(
         dal.streaming_destinations,
         public_id=public_id,
         config_id=config.id,
         platform=data.platform,
+        platform_code=PLATFORM_CODES[data.platform],
         display_url=redact_rtmp_url(data.rtmp_url),
-        rtmp_url_enc=seal_secret(data.rtmp_url, aad=aad),
-        stream_key_enc=seal_secret(data.stream_key, aad=aad),
+        rtmp_url_enc=sealed.server_url_enc,
+        stream_key_enc=sealed.stream_key_enc,
+        seal_format=SEAL_FORMAT_TENANT,
+        dek_version=sealed.dek_version,
         max_resolution=data.max_resolution,
         video_codec="h264",
         enabled=data.enabled,
@@ -338,7 +428,12 @@ async def add_destination(
         updated_at=now,
     )
     row = await _destination_row(async_dal, dal, config.id, public_id)
-    log.info("stream_destination_added community_id=%s platform=%s", community_id, data.platform)
+    log.info(
+        "stream_destination_added community_uuid=%s destination_uuid=%s platform=%s",
+        binding.community_uuid,
+        public_id,
+        data.platform,
+    )
     return _destination_dto(row)
 
 

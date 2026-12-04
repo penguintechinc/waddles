@@ -36,6 +36,10 @@ from services.community_public_id import UNKNOWN_COMMUNITY_ID
 from services.errors import ApiError, bad_request, not_found, payment_required
 from services.schema import bind_stream_keys_tables
 from services.scope_registry import SCOPE_STREAM_CONFIG
+from services.stream_destination_crypto import (
+    StreamRelayKeyUnavailableError,
+    relay_crypto_from_config,
+)
 from services.stream_keys_service import (
     StreamConfigDTO,
     StreamDestinationDTO,
@@ -226,7 +230,19 @@ async def add_destination(
     data = svc.validate_destination_input(await _json_body())
     # SSRF guard: runs in this frame, before anything is stored for svc-streaming to dial.
     await validate_outbound_url(data.rtmp_url, allowed_schemes=("rtmp", "rtmps"))
-    destination = await svc.add_destination(async_dal, dal, community_id=community_id, data=data)
+    relay = relay_crypto_from_config(current_app.config)
+    if relay is None:
+        # Fail loud: without the tenant stream-relay key nothing is stored (no platform-key seal).
+        raise ApiError("Stream relay key service unavailable", 503, "SERVICE_UNAVAILABLE")
+    try:
+        destination = await svc.add_destination(
+            async_dal, dal, community_id=community_id, data=data, relay=relay
+        )
+    except StreamRelayKeyUnavailableError as exc:
+        # Logged by the sealer (destination UUID + error type); constant, key-free message.
+        raise ApiError(
+            "Stream relay key temporarily unavailable", 503, "SERVICE_UNAVAILABLE"
+        ) from exc
     return DestinationResponse(success=True, destination=destination), 201
 
 
