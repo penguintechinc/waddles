@@ -880,6 +880,26 @@ components:
       - rotated_at
       title: ByokKeyDTO
       type: object
+    CapDTO:
+      description: One community tier's weekly cap. `weeklyCap` null = unlimited.
+      properties:
+        isDefault:
+          title: Isdefault
+          type: boolean
+        tier:
+          title: Tier
+          type: integer
+        weeklyCap:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Weeklycap
+      required:
+      - tier
+      - weeklyCap
+      - isDefault
+      title: CapDTO
+      type: object
     CatalogEntry:
       description: One `marketplace_catalog` row -- camelCase DTO matching `formatCatalogEntry()`.
       properties:
@@ -6345,8 +6365,10 @@ components:
       description: One ledger row.
       properties:
         balance_after:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Balance After
-          type: integer
         community_id:
           title: Community Id
           type: string
@@ -20157,6 +20179,15 @@ paths:
     post:
       description: '
 
+        Draws grant then purchased tokens from the tenant''s weekly pool, capped by
+        the community''s
+
+        weekly tier cap (`token_pool_service`). Refusals: 402 `CAP_REACHED` / `POOL_EMPTY`
+        (upsell
+
+        bodies), 409 idempotency conflict, 503 ledger unavailable.
+
+
         Auth: community-bound machine JWT (`token.billing:debit`, `system` tenant,
         `community`
 
@@ -20241,8 +20272,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -20270,8 +20303,8 @@ paths:
             empirically confirmed safe with normal @validate_response" per that
 
             gotcha''s own writeup).'
-      summary: Debit a community's balance on behalf of an ACTIVE member -- machine
-        identity only.
+      summary: Debit the community's TENANT token pool on behalf of an ACTIVE member
+        -- machine only.
   /api/v1/internal/dataplane/app-commands/desired:
     get:
       description: ''
@@ -21359,8 +21392,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -21463,8 +21498,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -26532,7 +26569,7 @@ paths:
   /api/v1/tenant/{tenant_slug}/license/pool:
     get:
       description: ''
-      operationId: get_get_pool
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_license_pool
       parameters:
       - in: path
         name: tenant_slug
@@ -27349,6 +27386,168 @@ paths:
                 type: object
           description: Response DTO for message-only endpoints.
       summary: Update tenant settings.
+  /api/v1/tenant/{tenant_slug}/tokens/caps:
+    get:
+      description: ''
+      operationId: get_get_caps
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/caps`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: CapsResponse
+                type: object
+          description: Response DTO for `GET /tokens/caps`.
+      summary: Effective Free/Premium weekly community spend caps (override or default).
+  /api/v1/tenant/{tenant_slug}/tokens/caps/{tier}:
+    put:
+      description: ''
+      operationId: put_set_cap
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: tier
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              description: 'Request DTO for `PUT /tokens/caps/<tier>`: a cap (null
+                = unlimited) or `useDefault`.'
+              properties:
+                useDefault:
+                  default: false
+                  title: Usedefault
+                  type: boolean
+                weeklyCap:
+                  anyOf:
+                  - minimum: 0
+                    type: integer
+                  - type: 'null'
+                  default: null
+                  title: Weeklycap
+              title: SetCapRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+                properties:
+                  isDefault:
+                    title: Isdefault
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  tier:
+                    title: Tier
+                    type: integer
+                  weeklyCap:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
+                    title: Weeklycap
+                required:
+                - success
+                - tier
+                - weeklyCap
+                - isDefault
+                title: SetCapResponse
+                type: object
+          description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+      summary: Set one community tier's weekly cap (null = unlimited) or restore the
+        default.
+  /api/v1/tenant/{tenant_slug}/tokens/pool:
+    get:
+      description: ''
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_tokens_pool
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/pool`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  grantedBalance:
+                    title: Grantedbalance
+                    type: integer
+                  nextResetAt:
+                    title: Nextresetat
+                    type: string
+                  poolId:
+                    title: Poolid
+                    type: string
+                  poolSize:
+                    title: Poolsize
+                    type: integer
+                  purchasedBalance:
+                    title: Purchasedbalance
+                    type: integer
+                  source:
+                    title: Source
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                  totalBalance:
+                    title: Totalbalance
+                    type: integer
+                  weekId:
+                    title: Weekid
+                    type: integer
+                required:
+                - success
+                - poolId
+                - weekId
+                - poolSize
+                - grantedBalance
+                - purchasedBalance
+                - totalBalance
+                - source
+                - nextResetAt
+                title: PoolStatusResponse
+                type: object
+          description: Response DTO for `GET /tokens/pool`.
+      summary: This week's tenant token pool (lazily reset into the current week)
+        plus the caps.
   /api/v1/tenant/{tenant_slug}/usage:
     get:
       description: ''
