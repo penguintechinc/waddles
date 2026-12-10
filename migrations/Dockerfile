@@ -3,7 +3,8 @@ FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de
 WORKDIR /app
 
 # OS-package CVE fix: exact pin of Debian bookworm security release for
-# linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851) and zlib1g (CVE-2026-85091)
+# linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851), zlib1g (CVE-2026-85091),
+# glibc (CVE-2026-136270), and util-linux (CVE-2026-53613)
 # (trivy HIGH gate). Drop once base digest is rebuilt upstream.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpam-modules=1.5.2-6+deb12u3 \
@@ -12,6 +13,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpam0g=1.5.2-6+deb12u3 \
     libzstd1=1.5.4+dfsg2-5+deb12u1 \
     zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+    libc-bin=2.36-9+deb12u15 \
+    libc6=2.36-9+deb12u15 \
+    bsdutils=1:2.38.1-5+deb12u4 \
+    libblkid1=2.38.1-5+deb12u4 \
+    libmount1=2.38.1-5+deb12u4 \
+    libsmartcols1=2.38.1-5+deb12u4 \
+    libuuid1=2.38.1-5+deb12u4 \
+    mount=2.38.1-5+deb12u4 \
+    util-linux=2.38.1-5+deb12u4 \
+    util-linux-extra=2.38.1-5+deb12u4 \
     && rm -rf /var/lib/apt/lists/*
 
 # Hash-locked: alembic revisions 0062/0075 import cryptography (AESGCM).
