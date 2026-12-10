@@ -21,7 +21,7 @@ Downgrade drops exactly the added columns and restores the two-lineage audit CHE
 audit rows are never deleted).
 
 Revision ID: 0146_stream_dest_tenant_seal
-Revises: 0145_radio_station_default
+Revises: 0146_oauth_pkce_challenge
 Create Date: 2026-12-03
 """
 
@@ -35,7 +35,7 @@ from sqlalchemy.engine import Connection
 from alembic import op
 
 revision = "0146_stream_dest_tenant_seal"
-down_revision = "0145_radio_station_default"
+down_revision = "0146_oauth_pkce_challenge"
 branch_labels = None
 depends_on = None
 

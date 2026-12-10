@@ -15899,6 +15899,12 @@ paths:
                 code:
                   title: Code
                   type: string
+                code_verifier:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Code Verifier
               required:
               - code
               title: ExchangeCodeRequest
@@ -16124,7 +16130,15 @@ paths:
           description: Response DTO for simple success endpoints.
       summary: Oauth unlink.
     get:
-      description: ''
+      description: '
+
+        The desktop flow has no browser-binding cookie, so it REQUIRES PKCE: the client
+        sends
+
+        `code_challenge` (base64url SHA-256 of its verifier) + `code_challenge_method=S256`
+        and later
+
+        proves possession with `code_verifier` on `POST /exchange`.'
       operationId: get_oauth_start
       parameters:
       - in: path
@@ -16155,7 +16169,8 @@ paths:
                 title: OAuthStartResponse
                 type: object
           description: Response DTO for o auth start endpoints.
-      summary: Oauth start.
+      summary: Start an OAuth login. `redirect_uri=waddles://oauth/callback` selects
+        the desktop flow.
   /api/v1/auth/oauth/{platform}/callback:
     get:
       description: '
@@ -16815,7 +16830,12 @@ paths:
         fail closed).
   /api/v1/communities/my:
     get:
-      description: ''
+      description: '
+
+        A CAT (opted in as `CAT_SELF_ONLY`: token introspection, no capability scope)
+        sees ONLY its
+
+        own bound community; it never resolves to the human who minted it.'
       operationId: get_list_my_communities
       parameters: []
       responses:
