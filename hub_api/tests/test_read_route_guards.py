@@ -133,17 +133,17 @@ NOSCOPE_ALLOWLIST: dict[str, str] = {
 ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
     "admin join-requests list": (
         "services/join_request_service.py",
-        204,
+        205,
         "require_community_scope",
     ),
     "admin join-requests approve": (
         "services/join_request_service.py",
-        256,
+        257,
         "require_community_scope",
     ),
     "admin join-requests reject": (
         "services/join_request_service.py",
-        320,
+        317,
         "require_community_scope",
     ),
     "admin profile update": (
