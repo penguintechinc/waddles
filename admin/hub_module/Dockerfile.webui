@@ -30,9 +30,10 @@ FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4b
 WORKDIR /app
 
 # OS-package CVE fix: exact pin of the Debian bookworm security release for
-# perl-base, linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851) and zlib1g
-# (CVE-2026-85091) (trivy HIGH/CRITICAL gate). Never a blanket
-# `apt-get upgrade` (devops-containers.md); drop once the base digest is rebuilt upstream.
+# perl-base, linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851), zlib1g
+# (CVE-2026-85091), glibc (CVE-2026-136270), and util-linux (CVE-2026-53613)
+# (trivy HIGH/CRITICAL gate). Never a blanket `apt-get upgrade`
+# (devops-containers.md); drop once the base digest is rebuilt upstream.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     perl-base=5.36.0-7+deb12u4 \
     libpam-modules=1.5.2-6+deb12u3 \
@@ -41,6 +42,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpam0g=1.5.2-6+deb12u3 \
     libzstd1=1.5.4+dfsg2-5+deb12u1 \
     zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+    libc-bin=2.36-9+deb12u15 \
+    libc6=2.36-9+deb12u15 \
+    bsdutils=1:2.38.1-5+deb12u4 \
+    libblkid1=2.38.1-5+deb12u4 \
+    libmount1=2.38.1-5+deb12u4 \
+    libsmartcols1=2.38.1-5+deb12u4 \
+    libuuid1=2.38.1-5+deb12u4 \
+    mount=2.38.1-5+deb12u4 \
+    util-linux=2.38.1-5+deb12u4 \
+    util-linux-extra=2.38.1-5+deb12u4 \
     dumb-init curl \
     && rm -rf /var/lib/apt/lists/*
 
