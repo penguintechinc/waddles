@@ -10,7 +10,7 @@ Idempotent: a digest is exactly 64 chars, so a re-run touches nothing. Downgrade
 (the raw tokens are gone by design and are never recreated).
 
 Revision ID: 0145_email_verif_token_digest
-Revises: 0145_radio_station_default
+Revises: 0146_oauth_pkce_challenge
 Create Date: 2026-11-27
 """
 
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0145_email_verif_token_digest"
-down_revision = "0145_radio_station_default"
+down_revision = "0146_oauth_pkce_challenge"
 branch_labels = None
 depends_on = None
 
