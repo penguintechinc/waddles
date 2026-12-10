@@ -327,15 +327,20 @@ class TestDestinations:
         assert set(dest) == {
             "id",
             "platform",
+            "platform_code",
             "rtmp_url",
             "max_resolution",
             "video_codec",
             "enabled",
             "force_cut",
             "created_at",
+            "key_set",
             "key_reentry_required",
+            "last_result_code",
+            "last_checked_at",
         }
         assert dest["key_reentry_required"] is False
+        assert dest["key_set"] is True and dest["platform_code"] == 1
         assert dest["rtmp_url"] == "rtmp://8.8.8.8"
         assert "SUPERSECRET" not in str(body)
         assert dest["force_cut"] is False and dest["video_codec"] == "h264"
@@ -446,13 +451,19 @@ class TestDestinations:
         response = await client.post(_url(cid, "/destinations"), headers=headers, json=_DEST)
         assert response.status_code == 404
 
-    async def test_cap_enforced(self, client: Any, streaming_db: Any) -> None:
+    async def test_absolute_row_cap_counts_disabled_rows(
+        self, client: Any, streaming_db: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Disabled rows still count toward the absolute ceiling (no unbounded disabled rows)."""
+        monkeypatch.setenv("STREAM_RELAY_MAX_DESTINATIONS_PER_COMMUNITY", "5")
         cid, headers = await self._setup(client, streaming_db)
-        for _ in range(svc.MAX_DESTINATIONS_PER_CONFIG):
-            r = await client.post(_url(cid, "/destinations"), headers=headers, json=_DEST)
+        disabled = {**_DEST, "enabled": False}
+        for _ in range(5):
+            r = await client.post(_url(cid, "/destinations"), headers=headers, json=disabled)
             assert r.status_code == 201
-        r = await client.post(_url(cid, "/destinations"), headers=headers, json=_DEST)
+        r = await client.post(_url(cid, "/destinations"), headers=headers, json=disabled)
         assert r.status_code == 409
+        assert streaming_db.dal(streaming_db.dal.streaming_destinations.id > 0).count() == 5
 
     async def test_list_without_config_is_empty(self, client: Any, streaming_db: Any) -> None:
         cid = _community(streaming_db)
@@ -536,17 +547,18 @@ class TestDestinations:
             await client.delete(_url(cid, "/destinations/1"), headers=headers)
         ).status_code == 404
 
-    async def test_destinations_gated_on_broadcast_flag(
+    async def test_destinations_gated_on_relay_flag_not_tier(
         self, client: Any, streaming_db: Any, _env: AsyncMock
     ) -> None:
         cid, headers = await self._setup(client, streaming_db)
         _env.return_value = False
-        assert (await client.get(_url(cid, "/destinations"), headers=headers)).status_code == 402
+        assert (await client.get(_url(cid, "/destinations"), headers=headers)).status_code == 403
         assert (
             await client.post(_url(cid, "/destinations"), headers=headers, json=_DEST)
-        ).status_code == 402
-        assert (await client.get(_url(cid), headers=headers)).status_code == 402
-        # minting/rotating a key is not forwarding -- stays available on every tier
+        ).status_code == 403
+        assert streaming_db.dal(streaming_db.dal.streaming_destinations.id > 0).count() == 0
+        # config + key routes are not relay and not tier-gated (the Professional 402 is gone)
+        assert (await client.get(_url(cid), headers=headers)).status_code == 200
         assert (await client.post(_url(cid, "/key/regenerate"), headers=headers)).status_code == 200
 
 

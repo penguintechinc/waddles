@@ -567,6 +567,7 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
             ("POST", f"{_ADM}/music/providers/<provider>/oauth"),
             ("DELETE", f"{_ADM}/music/providers/<provider>"),
             ("POST", f"{_ADM}/streams/destinations"),
+            ("PATCH", f"{_ADM}/streams/destinations/<destination_id>"),
             ("DELETE", f"{_ADM}/streams/destinations/<destination_id>"),
         ),
     ),
@@ -682,6 +683,7 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
         _ra(AuditCategory.ADMIN, AuditAction.ADMIN_STREAM_CONFIG_CHANGED),
         (
             ("POST", f"{_ADM}/streams"),
+            ("POST", f"{_ADM}/streams/destinations/<destination_id>/test"),
             ("PUT", f"{_ADM}/streams/destinations/<destination_id>/force-cut"),
         ),
     ),
