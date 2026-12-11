@@ -9,3 +9,4 @@ PGCHANNELBINDING  # read by libpq/psycopg (channel binding) in postgres-client C
 EXECUTOR_LANGUAGES  # language-partition contract; reader lands with open PR #1359 (executor perf set)
 EXECUTOR_LANGUAGE_CLASS  # language-partition contract; reader lands with open PR #1359 (executor perf set)
 BUNDLE_STORAGE_*  # object_storage capability wiring; svc-process/svc-action never call with_object_storage yet -- GAP, see PR #1369
+DSAR_SMTP_*  # read dynamically via prefix="DSAR_SMTP_" in hub_api/services/email_service.py (settings_from_env)
