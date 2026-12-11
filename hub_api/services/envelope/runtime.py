@@ -27,10 +27,14 @@ from penguin_dal import AsyncDB
 
 from services.bundle_install_dal import raw_sql_rows
 from services.envelope.gate import ExternalKmsEntitlement, ExternalKmsGate
-from services.envelope.invalidation import publish_dek_invalidation
+from services.envelope.invalidation import InvalidationReason, publish_dek_invalidation
 from services.envelope.platform_kek import LazyPlatformKek
 from services.envelope.providers import KmsProviders, ProviderSettings, build_providers
-from services.envelope.repository import PURPOSE_INGEST_STREAM, PenguinDalEnvelopeRepository
+from services.envelope.repository import (
+    PURPOSE_INGEST_STREAM,
+    PURPOSE_STREAM_RELAY,
+    PenguinDalEnvelopeRepository,
+)
 from services.envelope.service import EnvelopeSettings, SlugResolver, TenantEnvelopeService
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,10 @@ class EnvelopeRuntime:
     enabled_providers: tuple[str, ...]
     #: Provider id -> the public identity a customer must trust/grant (shown by ``GET /kms``).
     platform_principals: Mapping[str, str] = field(default_factory=dict)
+    #: Relay-destination secret key (``stream-relay``): the at-rest DEK rows, HKDF-derived under
+    #: its own lineage label, so it shares no key bytes with the bundle-data (at-rest) subkey.
+    #: Served by KeyService.GetTenantDek(STREAM_RELAY) to svc-streaming only.
+    relay_service: TenantEnvelopeService | None = None
 
     async def aclose(self) -> None:
         """Release pooled HTTP clients (idempotent); called from the shutdown hook."""
@@ -88,6 +96,27 @@ def build_envelope_runtime(
     entitlement = gate or ExternalKmsGate()
     envelope_settings = EnvelopeSettings.from_env(environ)
     slugs = tenant_slug_resolver(dal)
+    # Relay-destination subkey (owner decision 2026-12-03: DERIVE from the at-rest DEK, no new
+    # key rows). Same at-rest repository, different HKDF lineage label -> disjoint subkey. It
+    # never runs BYOK lifecycle itself (the at-rest service owns that for these very rows); the
+    # at-rest service's rotate/revoke evicts this cache too (see `_publish` below).
+    relay_service = TenantEnvelopeService(
+        keys=repository,
+        configs=repository,
+        registry=built.registry,
+        platform_kek=lazy_kek.get,
+        gate=entitlement,
+        settings=envelope_settings,
+        slug_resolver=slugs,
+        lineage=PURPOSE_STREAM_RELAY,
+        sibling_keys=(stream_repository,),
+    )
+
+    async def _publish(tenant_id: int, reason: InvalidationReason) -> None:
+        """Evict the relay subkey cache on at-rest rotate/revoke, then notify the data plane."""
+        relay_service.invalidate(tenant_id)
+        await publish_dek_invalidation(tenant_id, reason)
+
     # The at-rest service owns BYOK lifecycle (activate/disable/re-wrap) for EVERY lineage:
     # the stream repository is its sibling, so stream DEKs move KEK together with at-rest ones.
     service = TenantEnvelopeService(
@@ -98,7 +127,7 @@ def build_envelope_runtime(
         gate=entitlement,
         settings=envelope_settings,
         slug_resolver=slugs,
-        invalidation_publisher=publish_dek_invalidation,
+        invalidation_publisher=_publish,
         sibling_keys=(stream_repository,),
     )
     # Stream identity-field DEKs (KeyService.GetStreamDek): own lineage + subkey domain, same
@@ -119,6 +148,7 @@ def build_envelope_runtime(
     return EnvelopeRuntime(
         service=service,
         stream_service=stream_service,
+        relay_service=relay_service,
         providers=built,
         enabled_providers=enabled,
         platform_principals=dict(settings.platform_principals),

@@ -24,7 +24,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "0145_hub_user_mfa"
-down_revision = "0146_oauth_pkce_challenge"
+down_revision = "0146_community_role_backfill"
 branch_labels = None
 depends_on = None
 
