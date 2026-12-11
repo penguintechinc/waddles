@@ -133,34 +133,34 @@ NOSCOPE_ALLOWLIST: dict[str, str] = {
 ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
     "admin join-requests list": (
         "services/join_request_service.py",
-        204,
+        205,
         "require_community_scope",
     ),
     "admin join-requests approve": (
         "services/join_request_service.py",
-        256,
+        257,
         "require_community_scope",
     ),
     "admin join-requests reject": (
         "services/join_request_service.py",
-        320,
+        317,
         "require_community_scope",
     ),
     "admin profile update": (
         "services/community_profile_service.py",
-        202,
+        185,
         "require_community_scope",
     ),
-    "admin logo upload": ("services/community_profile_service.py", 269, "require_community_scope"),
-    "admin logo delete": ("services/community_profile_service.py", 293, "require_community_scope"),
+    "admin logo upload": ("services/community_profile_service.py", 254, "require_community_scope"),
+    "admin logo delete": ("services/community_profile_service.py", 278, "require_community_scope"),
     "admin banner upload": (
         "services/community_profile_service.py",
-        317,
+        302,
         "require_community_scope",
     ),
     "admin banner delete": (
         "services/community_profile_service.py",
-        343,
+        328,
         "require_community_scope",
     ),
     "admin interaction/roles": (
@@ -168,7 +168,7 @@ ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
         282,
         "resolve_editor_scopes",
     ),
-    "admin reputation/": ("services/admin_service.py", 352, "require_community_admin"),
+    "admin reputation/": ("services/admin_service.py", 441, "require_community_admin"),
     "admin streams": ("blueprints/v1/streaming.py", 170, "scope=scope"),
     "bundles gateway membership": (
         "blueprints/v1/bundle_admin_gateway.py",

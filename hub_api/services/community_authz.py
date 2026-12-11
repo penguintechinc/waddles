@@ -79,16 +79,16 @@ from flask_core.tenancy import TenantContext, get_tenant_context
 from quart import Request
 
 from services.current_user import get_current_user_id
-from services.errors import ApiError, forbidden, not_found, unauthorized
+from services.errors import ApiError, conflict, forbidden, not_found, unauthorized
 from services.global_identity import is_global_admin
 from services.member_roles import COMMUNITY_OWNER_ROLE, is_owner_role, role_by_name_query
+from services.membership_state import is_banned, not_banned
 from services.schema import bind_community_authz_tables
 from services.scope_registry import (
     KIND_ADMIN,
     SCOPE_GLOBAL_ADMIN,
     all_scopes,
     effective_scopes,
-    guard_grant,
 )
 
 
@@ -157,10 +157,8 @@ async def get_caller_community_role(
     )
     if not rows:
         return None
-    cr = rows[0].community_roles
-    base_claims = cr.base_claims if cr is not None else None
-    stored = base_claims.get("scopes", []) if isinstance(base_claims, dict) else []
-    scopes = effective_scopes(_row_kind(cr), stored)
+    cm, cr = rows[0].community_members, rows[0].community_roles
+    scopes = member_role_scopes(cm, cr)
     # Display name of the LINKED role row only; an unlinked legacy `role` string names nothing.
     role_name = cr.name if cr is not None and cr.name else None
     priority = (cr.priority if cr is not None and cr.priority is not None else 0) or 0
@@ -414,19 +412,7 @@ async def resolve_community_membership_scoped(
 
     row = rows[0]
     member, role_row = row.community_members, row.community_roles
-    if role_row is not None and getattr(role_row, "id", None) is None:
-        role_row = None  # LEFT JOIN miss: the member links no role row
-    kind = _row_kind(role_row)
-    if role_row is None:
-        # Fail closed: no linked role row grants nothing (no legacy string, no stale cache).
-        scopes: frozenset[str] = frozenset()
-    elif kind == KIND_ADMIN:
-        # Admin-kind scopes are computed from the registry, never from a stored/cached list.
-        scopes = effective_scopes(kind, None)
-    else:
-        scopes = _parse_claims_scopes(member.claims_cache)
-        if not scopes:
-            scopes = _parse_claims_scopes(role_row.base_claims)
+    scopes = member_role_scopes(member, role_row)
     # Display name of the LINKED role row only; an unlinked legacy `role` string names nothing.
     role_name = role_row.name if role_row is not None and role_row.name else None
     return CommunityMembership(
@@ -629,16 +615,71 @@ async def resolve_editor_async(
 
 
 async def guard_target_member(
-    request: Any, async_dal: Any, dal: Any, *, community_id: int, target_user_id: int
+    request: Any,
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    target_user_id: int,
+    owner_message: str = "Cannot act on the community owner",
 ) -> None:
-    """403 unless the caller holds every scope the target member's role holds.
+    """THE gate for every admin action that targets another member (read-only form).
 
-    Stops a moderator (seeded with member-removal / reputation scopes) acting on an admin: an
-    admin-kind target holds the full registry, so only admin-kind callers, tenant admins and
-    global admins (full registry via `resolve_editor_scopes_async`) pass. Never a role-name check.
+    Resolves the caller's editor scopes/bypass, then applies :func:`check_target_member` to the
+    target's active membership: 403 for the owner unless the caller is a global/tenant admin, 403
+    unless the caller holds every scope the target holds. A target that is not an active member has
+    nothing to protect (the action itself decides). Writes that change the member row use
+    :func:`lock_member_for_change`, which applies the very same check under a row lock.
     """
-    editor = await resolve_editor_scopes_async(request, async_dal, dal, community_id=community_id)
-    guard_grant(editor, member_scopes_sync(dal, community_id, target_user_id))
+    editor_scopes, editor_bypass = await resolve_editor_async(
+        request, async_dal, dal, community_id=community_id
+    )
+    cm = dal.community_members
+    member = (
+        dal(
+            (cm.community_id == community_id)
+            & (cm.user_id == str(target_user_id))
+            & (cm.is_active == True)  # noqa: E712
+        )
+        .select()
+        .first()
+    )
+    if member is not None:
+        check_target_member(
+            dal,
+            member,
+            editor_scopes=editor_scopes,
+            editor_bypass=editor_bypass,
+            owner_message=owner_message,
+        )
+
+
+def check_target_member(
+    dal: Any,
+    member: Any,
+    *,
+    editor_scopes: frozenset[str],
+    editor_bypass: bool,
+    owner_message: str,
+) -> None:
+    """The single owner/escalation rule for acting on ``member`` (never a role-name check).
+
+    Decided on the member's LINKED role row (`community_role_id`):
+
+    * 403 ``owner_message`` -- the member links the seeded system owner role and the editor is not
+      a global or tenant admin (``editor_bypass``);
+    * 403 -- a non-bypass editor does not hold every scope the member's role grants (ban state
+      ignored, so a BANNED admin-kind target is still out of a moderator's reach).
+    """
+    if editor_bypass:
+        return
+    role_row = _linked_role_row(dal, member)
+    if is_owner_role(role_row):
+        raise forbidden(owner_message)
+    # The target's ROLE scopes, ban state ignored: a BANNED target holds no live scopes, but
+    # acting on it (ban changes, reputation) must still be bounded by what its role grants.
+    if not member_role_scopes(member, role_row, ignore_ban=True) <= editor_scopes:
+        raise forbidden("Cannot modify a member holding scopes you do not hold")
 
 
 def member_scopes_sync(dal: Any, community_id: int, user_id: int) -> frozenset[str]:
@@ -658,7 +699,7 @@ def member_scopes_sync(dal: Any, community_id: int, user_id: int) -> frozenset[s
     )
     if member is None:
         return frozenset()
-    return _linked_role_scopes(member, _linked_role_row(dal, member))
+    return member_role_scopes(member, _linked_role_row(dal, member))
 
 
 def _linked_role_row(dal: Any, member: Any) -> Any | None:
@@ -668,13 +709,30 @@ def _linked_role_row(dal: Any, member: Any) -> Any | None:
     return dal(dal.community_roles.id == member.community_role_id).select().first()
 
 
-def _linked_role_scopes(member: Any, role_row: Any | None) -> frozenset[str]:
-    """Scopes a member holds through its linked role row; none without one (fail closed)."""
-    if role_row is None:
+def member_role_scopes(member: Any, role_row: Any, *, ignore_ban: bool = False) -> frozenset[str]:
+    """THE scope resolution for one membership row + its joined `community_roles` row (pure).
+
+    Admin-kind roles resolve to the full registry; otherwise the member's `claims_cache`, falling
+    back to the role's `base_claims`. No linked role row (also a LEFT JOIN miss), or a BANNED
+    membership, holds no scopes (fail closed). Every effective-scope reader (authz gates,
+    `/auth/me`) goes through this one helper.
+
+    ``ignore_ban=True`` resolves the scopes the linked ROLE carries regardless of ban state --
+    only for the escalation check on a TARGET (:func:`check_target_member`), where an empty
+    banned set would let any editor act on a banned admin.
+    """
+    if (
+        member is None
+        or role_row is None
+        or getattr(role_row, "id", None) is None
+        or (is_banned(member) and not ignore_ban)
+    ):
         return frozenset()
     if _row_kind(role_row) == KIND_ADMIN:
         return effective_scopes(KIND_ADMIN, None)
-    return _parse_claims_scopes(member.claims_cache) or _parse_claims_scopes(role_row.base_claims)
+    return _parse_claims_scopes(getattr(member, "claims_cache", None)) or _parse_claims_scopes(
+        role_row.base_claims
+    )
 
 
 #: 409 code + message when a change would leave a community with no active owner.
@@ -717,34 +775,27 @@ def lock_member_for_change(
     editor_scopes: frozenset[str],
     editor_bypass: bool,
     owner_message: str,
+    active_only: bool = True,
     removes_ownership: bool = True,
 ) -> Any:
     """THE owner/escalation/last-owner guard for demoting or removing a member; returns the row.
 
-    Runs inside the caller's write transaction: the community's owner rows, then the target's
-    active `community_members` row, are read ``SELECT ... FOR UPDATE`` (sqlite serializes writers
-    instead), so the checks and the caller's write see one consistent state and a concurrent
-    demote/remove waits, then re-checks. Decided on the target's LINKED role row
-    (`community_role_id`), never the legacy role string:
+    ``active_only=False`` also locks and checks an inactive (e.g. BANNED) row -- for writes such as
+    reputation or ban changes that legitimately target one -- so the owner/scope rule is never
+    skipped for a non-active target (fail closed); only a missing row is a 404.
 
-    * 404 -- the target is not an active member;
-    * 403 ``owner_message`` -- the target links the seeded system owner role and the editor is
-      not a global or tenant admin (``editor_bypass``);
-    * 409 ``LAST_OWNER`` -- the target is an owner, the change strips that (``removes_ownership``,
-      the default: demote, remove, ban, deactivate) and no OTHER active owner remains;
-    * 403 -- a non-bypass editor does not hold every scope the target holds.
+    Runs inside the caller's write transaction: the community's owner rows, then the target's
+    `community_members` row, are read ``SELECT ... FOR UPDATE`` (sqlite serializes writers
+    instead), so the checks and the caller's write see one consistent state and a concurrent
+    demote/remove waits, then re-checks.
     """
+    for_update = dal._adapter.dbengine != "sqlite"
     owner_role_id, owners = _lock_owner_rows(dal, community_id)
     cm = dal.community_members
-    member = (
-        dal(
-            (cm.community_id == community_id)
-            & (cm.user_id == str(user_id))
-            & (cm.is_active == True)  # noqa: E712
-        )
-        .select(for_update=dal._adapter.dbengine != "sqlite")
-        .first()
-    )
+    query = (cm.community_id == community_id) & (cm.user_id == str(user_id))
+    if active_only:
+        query &= cm.is_active == True  # noqa: E712
+    member = dal(query).select(for_update=for_update).first()
     if member is None:
         raise not_found("Member not found")
     target_is_owner = owner_role_id is not None and member.community_role_id == owner_role_id
@@ -752,14 +803,69 @@ def lock_member_for_change(
         raise forbidden(owner_message)
     if target_is_owner and removes_ownership and not any(r.id != member.id for r in owners):
         raise ApiError(LAST_OWNER_MESSAGE, 409, LAST_OWNER_CODE)
-    if editor_bypass:
-        return member
-    role_row = _linked_role_row(dal, member)
-    if is_owner_role(role_row):
-        raise forbidden(owner_message)
-    if not _linked_role_scopes(member, role_row) <= editor_scopes:
-        raise forbidden("Cannot modify a member holding scopes you do not hold")
+    check_target_member(
+        dal,
+        member,
+        editor_scopes=editor_scopes,
+        editor_bypass=editor_bypass,
+        owner_message=owner_message,
+    )
     return member
+
+
+async def community_owner_member(async_dal: Any, dal: Any, *, community_id: int) -> Any | None:
+    """THE community owner: the first active member LINKED to the seeded system owner role.
+
+    Resolved through `community_role_id` -> the `is_system` owner row, never the legacy
+    `community_members.role` string nor `communities.owner_id`. Every owner display goes here.
+    """
+    bind_community_authz_tables(dal)
+    rows = await async_dal.select_async(
+        dal(
+            (dal.community_members.community_id == community_id)
+            & (dal.community_members.is_active == True)  # noqa: E712
+            & (dal.community_members.community_role_id == dal.community_roles.id)
+            & role_by_name_query(dal, community_id, COMMUNITY_OWNER_ROLE)
+        ),
+        dal.community_members.ALL,
+        orderby=dal.community_members.id,
+        limitby=(0, 1),
+    )
+    return rows.first() if rows else None
+
+
+async def community_owner_username(async_dal: Any, dal: Any, *, community_id: int) -> str | None:
+    """The owner's `hub_users.username` (display only), or None when no owner member resolves."""
+    owner = await community_owner_member(async_dal, dal, community_id=community_id)
+    if owner is None or not owner.user_id or not str(owner.user_id).isdigit():
+        return None
+    rows = await async_dal.select_async(dal(dal.hub_users.id == int(owner.user_id)))
+    return rows.first().username if rows else None
+
+
+def guard_last_admin(dal: Any, *, community_id: int, member: Any, action: str) -> None:
+    """409 when ``member`` (locked by :func:`lock_member_for_change`) is the last active admin.
+
+    Admin-kind is decided on the linked role row's kind (the owner role is admin-kind), never a
+    role name. Call inside the same transaction as the write, after the community lock.
+    """
+    if _row_kind(_linked_role_row(dal, member)) != KIND_ADMIN:
+        return
+    roles, members = dal.community_roles, dal.community_members
+    admin_role_ids = [
+        r.id
+        for r in dal((roles.community_id == community_id) & (roles.role_kind == KIND_ADMIN)).select(
+            roles.id
+        )
+    ]
+    admins = dal(
+        (members.community_id == community_id)
+        & (members.is_active == True)  # noqa: E712 - pydal Field comparison
+        & not_banned(dal)
+        & members.community_role_id.belongs(admin_role_ids)
+    ).count()
+    if admins <= 1:
+        raise conflict(f"Cannot {action} the last community admin")
 
 
 @dataclass(slots=True, frozen=True)
@@ -794,7 +900,7 @@ def resolve_caller_standing_sync(request: Any, dal: Any, *, community_id: int) -
 
     Backs the read-route guards in `services.route_guards`. Global admins (`users:admin` on the
     token) and tenant admins of the community's tenant are admin-equivalent. Everyone else is a
-    member only with an ACTIVE `community_members` row whose role is not `banned`; they are
+    member only with an ACTIVE `community_members` row that is not in the BANNED state; they are
     admin only when that role carries an admin scope (admin kind computed from the registry).
     The token's own `scope` claim never counts -- viewer's universal `*:read` is exactly what
     the guarded routes must not trust. The caller must have already proven the community
@@ -828,8 +934,7 @@ def resolve_caller_standing_sync(request: Any, dal: Any, *, community_id: int) -
     )
     if member is None:
         return CallerStanding(is_member=False, is_admin=False, bypass=False)
-    role = member.role if "role" in dal.community_members.fields else None
-    if isinstance(role, str) and role.strip().lower() == "banned":
+    if is_banned(member):
         return CallerStanding(is_member=False, is_admin=False, bypass=False)
     if _soft_banned(dal, community_id, getattr(member, "user_uuid", None)):
         return CallerStanding(is_member=False, is_admin=False, bypass=False)

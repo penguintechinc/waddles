@@ -26,8 +26,8 @@ from typing import Any
 from services import community_reputation_service as reputation_svc
 from services import session_service
 from services.audit_events import AuditAction, AuditCategory
+from services.community_authz import community_owner_member
 from services.errors import bad_request, not_found
-from services.member_roles import COMMUNITY_OWNER_ROLE, role_by_name_query
 from services.platform_account import guard_platform_account
 
 #: Roles assignable through `PUT /platform/users/{id}/role`. Clearing a role is NOT a role value:
@@ -98,7 +98,13 @@ async def get_user(async_dal: Any, dal: Any, *, user_id: int) -> dict[str, Any]:
         ),
         dal.community_members.ALL,
         dal.communities.ALL,
-        left=dal.communities.on(dal.community_members.community_id == dal.communities.id),
+        dal.community_roles.name,
+        left=[
+            dal.communities.on(dal.community_members.community_id == dal.communities.id),
+            dal.community_roles.on(
+                dal.community_members.community_role_id == dal.community_roles.id
+            ),
+        ],
     )
     if not memberships:
         raise not_found("User not found")
@@ -134,7 +140,7 @@ async def get_user(async_dal: Any, dal: Any, *, user_id: int) -> dict[str, Any]:
             {
                 "community_id": row.community_members.community_id,
                 "community_name": row.communities.name if row.communities else None,
-                "role": row.community_members.role,
+                "role": row.community_roles.name,
                 "reputation_score": score_by_member.get(
                     (row.community_members.community_id, row.community_members.user_uuid),
                     reputation_svc.DEFAULT_SCORE,
@@ -242,26 +248,6 @@ async def list_communities(
     )
     total_pages = math.ceil(total / limit) if limit else 0
     return list(rows), total, total_pages
-
-
-async def community_owner_member(async_dal: Any, dal: Any, *, community_id: int) -> Any | None:
-    """The community's owner: the active member LINKED to the seeded system owner role.
-
-    Resolved through `community_role_id` -> the `is_system` owner row, never the legacy
-    `community_members.role` string (a string-only or custom-role row is never the owner).
-    """
-    rows = await async_dal.select_async(
-        dal(
-            (dal.community_members.community_id == community_id)
-            & (dal.community_members.is_active == True)  # noqa: E712
-            & (dal.community_members.community_role_id == dal.community_roles.id)
-            & role_by_name_query(dal, community_id, COMMUNITY_OWNER_ROLE)
-        ),
-        dal.community_members.ALL,
-        orderby=dal.community_members.id,
-        limitby=(0, 1),
-    )
-    return rows.first() if rows else None
 
 
 async def get_community(async_dal: Any, dal: Any, *, community_id: int) -> dict[str, Any]:
