@@ -735,6 +735,38 @@ def member_role_scopes(member: Any, role_row: Any, *, ignore_ban: bool = False) 
     )
 
 
+#: 409 code + message when a change would leave a community with no active owner.
+LAST_OWNER_CODE = "LAST_OWNER"
+LAST_OWNER_MESSAGE = (
+    "Cannot demote or remove the community's last owner; transfer ownership to another member first"
+)
+
+
+def _lock_owner_rows(dal: Any, community_id: int) -> tuple[int | None, list[Any]]:
+    """Lock the community's active owner member rows (``FOR UPDATE``, id order); return them.
+
+    Returns ``(owner_role_id, rows)``. Owners are members LINKED to the seeded system owner role.
+    Taken BEFORE the target row in a fixed (id) order, so concurrent owner changes in one
+    community serialize without deadlocking; after a wait, Postgres re-checks the WHERE against
+    the committed row, so an owner demoted meanwhile drops out of the set. Rows changed earlier
+    in the SAME transaction (e.g. a transfer's promote) are visible, so promote-then-demote counts.
+    """
+    role = (
+        dal(role_by_name_query(dal, community_id, COMMUNITY_OWNER_ROLE))
+        .select(dal.community_roles.id)
+        .first()
+    )
+    if role is None:
+        return None, []
+    cm = dal.community_members
+    rows = dal(
+        (cm.community_id == community_id)
+        & (cm.community_role_id == role.id)
+        & (cm.is_active == True)  # noqa: E712
+    ).select(cm.id, orderby=cm.id, for_update=dal._adapter.dbengine != "sqlite")
+    return int(role.id), list(rows)
+
+
 def lock_member_for_change(
     dal: Any,
     *,
@@ -744,25 +776,21 @@ def lock_member_for_change(
     editor_bypass: bool,
     owner_message: str,
     active_only: bool = True,
+    removes_ownership: bool = True,
 ) -> Any:
-    """Locking form of :func:`guard_target_member` for demoting/removing a member; returns the row.
+    """THE owner/escalation/last-owner guard for demoting or removing a member; returns the row.
 
     ``active_only=False`` also locks and checks an inactive (e.g. BANNED) row -- for writes such as
     reputation or ban changes that legitimately target one -- so the owner/scope rule is never
     skipped for a non-active target (fail closed); only a missing row is a 404.
 
-    Runs inside the caller's write transaction: the target's active `community_members` row is
-    read ``SELECT ... FOR UPDATE`` (sqlite serializes writers instead), so the checks and the
-    caller's write see one consistent row and a concurrent demote/remove of the same member
-    waits, then re-checks. 404 when the target is not an active member; otherwise the same
-    :func:`check_target_member` rule as `guard_target_member`.
-
-    The community row is locked first, so the caller's :func:`guard_last_admin` + write is atomic.
+    Runs inside the caller's write transaction: the community's owner rows, then the target's
+    `community_members` row, are read ``SELECT ... FOR UPDATE`` (sqlite serializes writers
+    instead), so the checks and the caller's write see one consistent state and a concurrent
+    demote/remove waits, then re-checks.
     """
     for_update = dal._adapter.dbengine != "sqlite"
-    # Serialize every member change of this community on its row (one lock order for all callers,
-    # so no deadlock) -- this is what makes `guard_last_admin`'s count-then-write atomic.
-    dal(dal.communities.id == community_id).select(dal.communities.id, for_update=for_update)
+    owner_role_id, owners = _lock_owner_rows(dal, community_id)
     cm = dal.community_members
     query = (cm.community_id == community_id) & (cm.user_id == str(user_id))
     if active_only:
@@ -770,6 +798,11 @@ def lock_member_for_change(
     member = dal(query).select(for_update=for_update).first()
     if member is None:
         raise not_found("Member not found")
+    target_is_owner = owner_role_id is not None and member.community_role_id == owner_role_id
+    if target_is_owner and not editor_bypass:
+        raise forbidden(owner_message)
+    if target_is_owner and removes_ownership and not any(r.id != member.id for r in owners):
+        raise ApiError(LAST_OWNER_MESSAGE, 409, LAST_OWNER_CODE)
     check_target_member(
         dal,
         member,

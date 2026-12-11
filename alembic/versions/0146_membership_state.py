@@ -10,7 +10,7 @@ This adds the int-enum standing column `community_members.membership_state SMALL
 Idempotent: a missing table is a no-op; ADD COLUMN / CHECK use IF [NOT] EXISTS guards.
 
 Revision ID: 0146_membership_state
-Revises: 0145_community_role_backfill
+Revises: 0146_mfa_recovery_hmac
 Create Date: 2026-11-27
 """
 
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0146_membership_state"
-down_revision = "0145_community_role_backfill"
+down_revision = "0146_mfa_recovery_hmac"
 branch_labels = None
 depends_on = None
 
