@@ -40,6 +40,7 @@ VERSION_ONLY_FILES = ("hub-manifest.yaml", "bundle.yaml", "pyproject.toml")
 # test-only edit never changes the artifact digest, so it never requires a version bump.
 NON_BUILD_SUFFIXES = (".md", ".rst", ".txt")
 NON_BUILD_NAME_PREFIXES = ("LICENSE", "LICENCE", "NOTICE", "COPYING", "AUTHORS")
+NON_BUILD_NAMES = ("deny.toml",)
 NON_BUILD_DIRS = ("docs", "tests")
 
 
@@ -50,8 +51,10 @@ def _is_non_build_file(path: str, bundle_prefix: str) -> bool:
     name = parts[-1]
     if any(part in NON_BUILD_DIRS for part in parts[:-1]):
         return True
-    return name.endswith(NON_BUILD_SUFFIXES) or name.upper().startswith(
-        NON_BUILD_NAME_PREFIXES
+    return (
+        name in NON_BUILD_NAMES
+        or name.endswith(NON_BUILD_SUFFIXES)
+        or name.upper().startswith(NON_BUILD_NAME_PREFIXES)
     )
 
 
@@ -61,8 +64,10 @@ def _is_shared_non_build(path: str) -> bool:
     name = parts[-1]
     if any(part in NON_BUILD_DIRS for part in parts[:-1]):
         return True
-    return name.endswith(NON_BUILD_SUFFIXES) or name.upper().startswith(
-        NON_BUILD_NAME_PREFIXES
+    return (
+        name in NON_BUILD_NAMES
+        or name.endswith(NON_BUILD_SUFFIXES)
+        or name.upper().startswith(NON_BUILD_NAME_PREFIXES)
     )
 
 
