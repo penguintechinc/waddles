@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0145_email_verif_token_digest"
-down_revision = "0146_mfa_recovery_hmac"
+down_revision = "0147_token_tenant_pool"
 branch_labels = None
 depends_on = None
 

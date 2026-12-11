@@ -880,6 +880,26 @@ components:
       - rotated_at
       title: ByokKeyDTO
       type: object
+    CapDTO:
+      description: One community tier's weekly cap. `weeklyCap` null = unlimited.
+      properties:
+        isDefault:
+          title: Isdefault
+          type: boolean
+        tier:
+          title: Tier
+          type: integer
+        weeklyCap:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Weeklycap
+      required:
+      - tier
+      - weeklyCap
+      - isDefault
+      title: CapDTO
+      type: object
     CatalogEntry:
       description: One `marketplace_catalog` row -- camelCase DTO matching `formatCatalogEntry()`.
       properties:
@@ -1981,6 +2001,25 @@ components:
       - completedAt
       - status
       title: DeletionRequestDTO
+      type: object
+    DestinationTestDTO:
+      description: Outcome of `POST .../destinations/<id>/test` -- int enum code +
+        closed message only.
+      properties:
+        destination_id:
+          title: Destination Id
+          type: string
+        message:
+          title: Message
+          type: string
+        result_code:
+          title: Result Code
+          type: integer
+      required:
+      - destination_id
+      - result_code
+      - message
+      title: DestinationTestDTO
       type: object
     DiscordRole:
       description: 'One Discord role -- `id` is a string snowflake (never a JS-lossy
@@ -5845,12 +5884,31 @@ components:
         id:
           title: Id
           type: string
+        key_reentry_required:
+          title: Key Reentry Required
+          type: boolean
+        key_set:
+          title: Key Set
+          type: boolean
+        last_checked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Checked At
+        last_result_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Result Code
         max_resolution:
           title: Max Resolution
           type: string
         platform:
           title: Platform
           type: string
+        platform_code:
+          title: Platform Code
+          type: integer
         rtmp_url:
           title: Rtmp Url
           type: string
@@ -5860,12 +5918,17 @@ components:
       required:
       - id
       - platform
+      - platform_code
       - rtmp_url
       - max_resolution
       - video_codec
       - enabled
       - force_cut
       - created_at
+      - key_set
+      - key_reentry_required
+      - last_result_code
+      - last_checked_at
       title: StreamDestinationDTO
       type: object
     StreamDetailDTO:
@@ -6356,8 +6419,10 @@ components:
       description: One ledger row.
       properties:
         balance_after:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Balance After
-          type: integer
         community_id:
           title: Community Id
           type: string
@@ -12854,8 +12919,7 @@ paths:
                 type: object
           description: Response DTO for `GET .../streams` -- `config` is null until
             one is created.
-      summary: Get the stream configuration (never the key); Professional-tier gated
-        as before.
+      summary: Get the stream configuration (never the key). Not tier-gated.
     post:
       description: ''
       operationId: post_create_stream_config
@@ -12924,8 +12988,7 @@ paths:
                 title: DestinationsResponse
                 type: object
           description: Response DTO for `GET .../streams/destinations`.
-      summary: List restream destinations (URL redacted to scheme://host, key never
-        returned).
+      summary: List relay destinations (URL redacted to scheme://host, key never returned).
     post:
       description: ''
       operationId: post_add_destination
@@ -12954,7 +13017,8 @@ paths:
                 title: DestinationResponse
                 type: object
           description: Response DTO for destination create / force-cut.
-      summary: Add a restream destination; its URL and key are sealed at rest.
+      summary: Add a relay destination; its URL and key are sealed at rest (Free cap
+        -> 402).
   /api/v1/admin/{community_id}/streams/destinations/{destination_id}:
     delete:
       description: ''
@@ -12990,7 +13054,76 @@ paths:
                 title: MessageResponse
                 type: object
           description: Response DTO for destination delete.
-      summary: Remove a restream destination (404 if it is not this community's).
+      summary: Remove a relay destination (404 if it is not this community's).
+    get:
+      description: ''
+      operationId: get_get_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for destination create / force-cut.
+                properties:
+                  destination:
+                    $ref: '#/components/schemas/StreamDestinationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                title: DestinationResponse
+                type: object
+          description: Response DTO for destination create / force-cut.
+      summary: Get one relay destination (masked); 404 if it is not this community's.
+    patch:
+      description: ''
+      operationId: patch_update_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for destination create / force-cut.
+                properties:
+                  destination:
+                    $ref: '#/components/schemas/StreamDestinationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                title: DestinationResponse
+                type: object
+          description: Response DTO for destination create / force-cut.
+      summary: Patch enabled/force_cut/max_resolution, or rotate server_url/stream_key
+        (write-only).
   /api/v1/admin/{community_id}/streams/destinations/{destination_id}/force-cut:
     put:
       description: ''
@@ -13027,6 +13160,42 @@ paths:
           description: Response DTO for destination create / force-cut.
       summary: Set force-cut from a boolean body field, or toggle it when the body
         omits one.
+  /api/v1/admin/{community_id}/streams/destinations/{destination_id}/test:
+    post:
+      description: ''
+      operationId: post_test_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for the destination test route.
+                properties:
+                  result:
+                    $ref: '#/components/schemas/DestinationTestDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - result
+                title: DestinationTestResponse
+                type: object
+          description: Response DTO for the destination test route.
+      summary: Ask svc-streaming (gRPC `RelayService.TestDestination`) to test-connect;
+        503 if down.
   /api/v1/admin/{community_id}/streams/key/regenerate:
     post:
       description: ''
@@ -20792,6 +20961,15 @@ paths:
     post:
       description: '
 
+        Draws grant then purchased tokens from the tenant''s weekly pool, capped by
+        the community''s
+
+        weekly tier cap (`token_pool_service`). Refusals: 402 `CAP_REACHED` / `POOL_EMPTY`
+        (upsell
+
+        bodies), 409 idempotency conflict, 503 ledger unavailable.
+
+
         Auth: community-bound machine JWT (`token.billing:debit`, `system` tenant,
         `community`
 
@@ -20876,8 +21054,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -20905,8 +21085,8 @@ paths:
             empirically confirmed safe with normal @validate_response" per that
 
             gotcha''s own writeup).'
-      summary: Debit a community's balance on behalf of an ACTIVE member -- machine
-        identity only.
+      summary: Debit the community's TENANT token pool on behalf of an ACTIVE member
+        -- machine only.
   /api/v1/internal/dataplane/app-commands/desired:
     get:
       description: ''
@@ -21994,8 +22174,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -22098,8 +22280,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -27167,7 +27351,7 @@ paths:
   /api/v1/tenant/{tenant_slug}/license/pool:
     get:
       description: ''
-      operationId: get_get_pool
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_license_pool
       parameters:
       - in: path
         name: tenant_slug
@@ -28100,6 +28284,168 @@ paths:
             (intersected) policy.
       summary: Replace the tenant's signup allowlist; non-empty = every signup must
         verify its email.
+  /api/v1/tenant/{tenant_slug}/tokens/caps:
+    get:
+      description: ''
+      operationId: get_get_caps
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/caps`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: CapsResponse
+                type: object
+          description: Response DTO for `GET /tokens/caps`.
+      summary: Effective Free/Premium weekly community spend caps (override or default).
+  /api/v1/tenant/{tenant_slug}/tokens/caps/{tier}:
+    put:
+      description: ''
+      operationId: put_set_cap
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: tier
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              description: 'Request DTO for `PUT /tokens/caps/<tier>`: a cap (null
+                = unlimited) or `useDefault`.'
+              properties:
+                useDefault:
+                  default: false
+                  title: Usedefault
+                  type: boolean
+                weeklyCap:
+                  anyOf:
+                  - minimum: 0
+                    type: integer
+                  - type: 'null'
+                  default: null
+                  title: Weeklycap
+              title: SetCapRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+                properties:
+                  isDefault:
+                    title: Isdefault
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  tier:
+                    title: Tier
+                    type: integer
+                  weeklyCap:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
+                    title: Weeklycap
+                required:
+                - success
+                - tier
+                - weeklyCap
+                - isDefault
+                title: SetCapResponse
+                type: object
+          description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+      summary: Set one community tier's weekly cap (null = unlimited) or restore the
+        default.
+  /api/v1/tenant/{tenant_slug}/tokens/pool:
+    get:
+      description: ''
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_tokens_pool
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/pool`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  grantedBalance:
+                    title: Grantedbalance
+                    type: integer
+                  nextResetAt:
+                    title: Nextresetat
+                    type: string
+                  poolId:
+                    title: Poolid
+                    type: string
+                  poolSize:
+                    title: Poolsize
+                    type: integer
+                  purchasedBalance:
+                    title: Purchasedbalance
+                    type: integer
+                  source:
+                    title: Source
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                  totalBalance:
+                    title: Totalbalance
+                    type: integer
+                  weekId:
+                    title: Weekid
+                    type: integer
+                required:
+                - success
+                - poolId
+                - weekId
+                - poolSize
+                - grantedBalance
+                - purchasedBalance
+                - totalBalance
+                - source
+                - nextResetAt
+                title: PoolStatusResponse
+                type: object
+          description: Response DTO for `GET /tokens/pool`.
+      summary: This week's tenant token pool (lazily reset into the current week)
+        plus the caps.
   /api/v1/tenant/{tenant_slug}/usage:
     get:
       description: ''

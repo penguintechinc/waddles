@@ -37,6 +37,16 @@ data:
   # 404s for the executor even though the upload itself "succeeded".
   BUNDLE_BUCKET_NAME: {{ .Values.pipeline.rustDataPlane.bundleExecutor.bucketName | quote }}
 
+  # Token model rate card + caps (hub_api/services/token_pool_config.py; svc-streaming reads the
+  # same rate card from this ConfigMap via envFrom) -- single source of truth: values `tokens.*`.
+  TOKEN_RATE_NET_PER_GB: {{ .Values.tokens.rateCard.netPerGb | quote }}
+  TOKEN_RATE_CPU_PER_VCPU_HOUR: {{ .Values.tokens.rateCard.cpuPerVcpuHour | quote }}
+  TOKEN_RATE_GPU_PER_SESSION_HOUR: {{ .Values.tokens.rateCard.gpuPerSessionHour | quote }}
+  TOKEN_CAP_FREE_DEFAULT: {{ .Values.tokens.caps.freeDefault | quote }}
+  TOKEN_CAP_PREMIUM_MULTIPLIER: {{ .Values.tokens.caps.premiumMultiplier | quote }}
+  TOKEN_POOL_RESET_WEEKDAY: {{ .Values.tokens.reset.weekday | quote }}
+  TOKEN_POOL_RESET_HOUR_UTC: {{ .Values.tokens.reset.hourUtc | quote }}
+
   # Qdrant Configuration
   QDRANT_URL: "http://{{ .Values.infrastructure.qdrant.service.name }}:{{ .Values.infrastructure.qdrant.service.port }}"
 

@@ -137,11 +137,12 @@ SCOPE_CONNECTIONS_ADMIN = "connections:admin"
 SCOPE_TENANT_COMMUNITY_TIER_READ = "tenant.community_tier:read"
 SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE = "tenant.community_tier:allocate"
 
-#: Tenant-admin edit of the tenant's signup email-domain allowlist
-#: (`hub_api/blueprints/v1/tenant.py` PUT /<slug>/signup-domains). Per-action: the route ALSO
-#: requires `tenant:admin` (ANDed). Granted to the tenant `admin` bundle below; global admins do
-#: NOT hold it via `*:admin` (`*:admin` only matches action `admin`), so it fails closed.
 SCOPE_TENANT_SIGNUP_DOMAINS_WRITE = "tenant.signup_domains:write"
+#: Tenant-admin token pool (`hub_api/blueprints/v1/tenant_token_pool.py`): `tokens:pool.read`
+#: reads the tenant's weekly token pool; `tokens:caps.manage` sets the Free/Premium community
+#: weekly spend caps. Both routes ALSO require `tenant:admin`. Granted to the tenant `admin` bundle.
+SCOPE_TOKENS_POOL_READ = "tokens:pool.read"
+SCOPE_TOKENS_CAPS_MANAGE = "tokens:caps.manage"
 
 
 @dataclass(slots=True)
@@ -757,6 +758,7 @@ SCOPE_BUNDLES: Dict[str, Dict[str, List[str]]] = {
             'settings:write', 'compliance.audit:admin', SCOPE_SSO_ADMIN,
             SCOPE_CONNECTIONS_ADMIN, SCOPE_TENANT_COMMUNITY_TIER_READ,
             SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE, SCOPE_TENANT_SIGNUP_DOMAINS_WRITE,
+            SCOPE_TOKENS_POOL_READ, SCOPE_TOKENS_CAPS_MANAGE,
         ],
         'maintainer': [
             'tenant:read', 'tenant:write', 'community:create',

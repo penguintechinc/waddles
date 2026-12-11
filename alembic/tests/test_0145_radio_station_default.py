@@ -74,7 +74,7 @@ def test_metadata_single_head_off_0144() -> None:
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert len(script.get_heads()) == 1
+    assert len(script.get_heads()) == 1, f"alembic heads: {script.get_heads()}"
     assert "0145_radio_station_default" in {r.revision for r in script.walk_revisions()}
 
 
