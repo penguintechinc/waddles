@@ -598,10 +598,11 @@ class TestMembers:
     async def test_global_admin_cannot_demote_sole_owner(self, client: Any, admin_db: Any) -> None:
         community_id = _seed_community(admin_db)
         _seed_owner_and_appointee(admin_db, community_id)
+        self._seed_role(admin_db, community_id, "member", kind=0, scopes=[])
         response = await client.put(
             f"/api/v1/admin/{public_id(admin_db, community_id)}/members/{uid(OWNER)}/role",
             headers=_headers(),
-            json={"role": "member"},
+            json=_role_json(admin_db, community_id, "member"),
         )
         assert response.status_code == 409
         assert (await response.get_json())["error"]["code"] == "LAST_OWNER"

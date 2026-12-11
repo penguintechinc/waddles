@@ -432,13 +432,21 @@ class TestLastOwner:
 
     @staticmethod
     async def _demote(a: AsyncDAL, community_id: int, tenant_id: int, user_id: int) -> None:
+        member_role = (
+            a.dal(
+                (a.dal.community_roles.community_id == community_id)
+                & (a.dal.community_roles.name == member_roles.COMMUNITY_MEMBER_ROLE)
+            )
+            .select()
+            .first()
+        )
         await admin_service.update_member_role(
             a,
             a.dal,
             community_id=community_id,
             user_id=user_id,
             ctx=TenantContext(tenant_id=tenant_id, tenant_slug="acme"),
-            role=member_roles.COMMUNITY_MEMBER_ROLE,
+            role_id=str(member_role.public_id),
             caller_id=None,
             editor_scopes=frozenset(),
             editor_bypass=True,
