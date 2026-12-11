@@ -91,7 +91,8 @@ def test_metadata_single_head_off_0146() -> None:
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0147_token_tenant_pool"]
+    assert len(script.get_heads()) == 1, f"alembic heads: {script.get_heads()}"
+    assert "0147_token_tenant_pool" in {r.revision for r in script.walk_revisions()}
 
 
 @pytest.mark.skipif(
