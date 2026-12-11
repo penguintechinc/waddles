@@ -85,7 +85,7 @@ def _run_script(name: str) -> None:
 
 def _backfill_module() -> ModuleType:
     """The 0145 revision module: its `backfill_links` is THE legacy-string -> link backfill."""
-    path = Path(__file__).with_name("0145_community_role_backfill.py")
+    path = Path(__file__).with_name("0146_community_role_backfill.py")
     spec = importlib.util.spec_from_file_location("_rev_0145_backfill", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
