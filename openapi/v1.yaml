@@ -1420,11 +1420,6 @@ components:
         name:
           title: Name
           type: string
-        ownerId:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Ownerid
         ownerName:
           anyOf:
           - type: string
@@ -1452,7 +1447,6 @@ components:
       - description
       - platform
       - platformServerId
-      - ownerId
       - ownerName
       - memberCount
       - isActive
@@ -25132,18 +25126,6 @@ paths:
                 name:
                   title: Name
                   type: string
-                ownerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownerid
-                ownerName:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownername
                 platform:
                   title: Platform
                   type: string
@@ -25286,18 +25268,6 @@ paths:
                   - type: 'null'
                   default: null
                   title: Licensetier
-                ownerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownerid
-                ownerName:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownername
                 platform:
                   anyOf:
                   - type: string
@@ -25348,7 +25318,15 @@ paths:
       summary: Update community details; `licenseTier` is an operator tier override.
   /api/v1/superadmin/communities/{community_id}/reassign:
     post:
-      description: ''
+      description: '
+
+        403 non-admin caller (tenant admin or global/system admin required); 404 community
+        outside
+
+        the caller''s tenant or target not a member; 409 banned target; 200 when already
+        the owner
+
+        (idempotent no-op, `changed: false` is not exposed -- the message says so).'
       operationId: post_reassign_owner
       parameters:
       - in: path
@@ -25361,19 +25339,14 @@ paths:
         content:
           application/json:
             schema:
-              description: Request DTO for reassign-owner.
+              description: Request DTO for the ownership transfer (by user UUID only;
+                any name key is a 400).
               properties:
-                newOwnerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Newownerid
-                newOwnerName:
-                  title: Newownername
+                newOwnerUserId:
+                  title: Newowneruserid
                   type: string
               required:
-              - newOwnerName
+              - newOwnerUserId
               title: ReassignOwnerRequest
               type: object
       responses:
@@ -25395,7 +25368,8 @@ paths:
                 title: MessageResponse
                 type: object
           description: Response DTO for message endpoints.
-      summary: Reassign community ownership.
+      summary: Transfer community ownership to an existing active member, by user
+        UUID only.
   /api/v1/superadmin/dashboard:
     get:
       description: ''

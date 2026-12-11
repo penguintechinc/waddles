@@ -9,7 +9,7 @@ Postgres container. What this locks down for the demo:
 
 - the 4 guards (member read non-empty, provably complete, baseline exists, owner/unmanaged skip),
 - the circuit breaker boundaries (`> 3` AND `> 50%`),
-- the baseline-missing abort is LOGGED at WARNING (never a silent no-op),
+- the baseline-missing abort is LOGGED at ERROR (never a silent no-op),
 - 4xx/5xx/transport Discord failures demote nobody and log type-only (no response body, no PII),
 - the demote logs carry ids/counts only -- never a Discord user id or hub username.
 
@@ -31,6 +31,7 @@ from flask_core.database import AsyncDAL
 from services import role_sync_service as svc
 from services.credential_resolver import PlatformCredentials
 from services.guild_pairing import create_binding, create_pairing, update_pairing
+from services.member_roles import SYSTEM_ROLE_NAMES
 from tests import demo_pg_support as pg
 
 pytestmark = pytest.mark.skipif(
@@ -40,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 GUILD_ID = "123456789012345678"  # gitleaks:allow - fake snowflake
 MEMBER_DISCORD_ROLE = "444444444444444499"
 ADMIN_DISCORD_ROLE = "333333333333333399"
+#: The seeded system role a demotion falls back to (`member_roles.COMMUNITY_MEMBER_ROLE`);
+#: the MANAGED role the Discord bindings map onto is `vip` (inbound sync grants only vip/member).
 BASELINE = "member"
 LOGGER = "services.role_sync_service"
 
@@ -136,14 +139,14 @@ class _World:
             pg.q(
                 self.dal,
                 "INSERT INTO community_roles "
-                "(community_id, name, priority, role_kind, is_system, base_claims) "
+                "(community_id, name, is_system, priority, role_kind, base_claims) "
                 "VALUES (%s, %s, %s, %s, %s, %s)",
                 [
                     community_id or self.community_id,
                     name,
+                    name in SYSTEM_ROLE_NAMES,  # reserved names resolve to the system row only
                     {"vip": 1, "community-admin": 3, "community-owner": 4}.get(name, 0),
                     1 if name == "community-owner" else 0,  # only the owner is admin-kind
-                    name in (BASELINE, "community-admin", "community-owner"),
                     json.dumps(
                         {"scopes": ["community:manage"] if name == "community-admin" else []}
                     ),
@@ -167,7 +170,7 @@ class _World:
             created.id,
             sync_scope="community_role",
             discord_role_id=MEMBER_DISCORD_ROLE,
-            community_role="member",
+            community_role="vip",
         )
         create_binding(
             self.dal,
@@ -210,19 +213,18 @@ class _World:
             )
         pg.q(
             self.dal,
-            "INSERT INTO community_members (community_id, user_id, role, community_role_id, "
-            "is_active) VALUES (%s, %s, %s, (SELECT id FROM community_roles "
+            "INSERT INTO community_members (community_id, user_id, community_role_id, "
+            "is_active) VALUES (%s, %s, (SELECT id FROM community_roles "
             "WHERE community_id = %s AND name = %s), %s)",
             [
                 community_id or self.community_id,
                 str(hub_id),
-                role,
                 community_id or self.community_id,
                 role,
                 active,
             ],
         )
-        if granted and self.pairing_id and role in ("member", "vip"):
+        if granted and self.pairing_id and role == "vip":
             pg.q(
                 self.dal,
                 "INSERT INTO role_sync_community_grants "
@@ -233,10 +235,13 @@ class _World:
         return hub_id
 
     def role_of(self, hub_id: int, community_id: int | None = None) -> str:
+        """Name of the role row the member is LINKED to (its authority); "None" when unlinked."""
         return str(
             pg.scalar(
                 self.dal,
-                "SELECT role FROM community_members WHERE community_id = %s AND user_id = %s",
+                "SELECT r.name FROM community_members m "
+                "LEFT JOIN community_roles r ON r.id = m.community_role_id "
+                "WHERE m.community_id = %s AND m.user_id = %s",
                 [community_id or self.community_id, str(hub_id)],
             )
         )
@@ -319,7 +324,7 @@ async def test_demote_end_to_end_with_pagination_and_pii_free_logs(
 async def test_baseline_missing_aborts_loudly_not_silently(
     world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The demo landmine: community has no `member` baseline role -> abort, WARNING emitted."""
+    """The demo landmine: community has no baseline `member` role -> abort, ERROR emitted."""
     world.roles(None, "vip", "community-admin")  # NOTE: no default baseline role
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
     victim = world.member("800002", "vip")
@@ -331,7 +336,7 @@ async def test_baseline_missing_aborts_loudly_not_silently(
     assert world.role_of(victim) == "vip"
     hits = _msgs(caplog, "role_sync.demote_aborted_baseline_missing")
     assert len(hits) == 1
-    assert hits[0].levelno == logging.ERROR
+    assert hits[0].levelno == logging.ERROR  # an operator-actionable abort, never silent
     assert f"pairing_id={pairing.id}" in hits[0].getMessage()
     assert f"baseline={BASELINE}" in hits[0].getMessage()
     assert not _msgs(caplog, "role_sync.demote_pass ")  # never claims a pass happened
@@ -502,14 +507,14 @@ async def test_discord_to_hub_user_to_member_resolution_guards(
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
     victim = world.member("800001", "vip")
     owner = world.member("800002", "community-owner")
-    manual = world.member("800003", "vip", granted=False)  # manual role, no sync ledger row
+    vip = world.member("800003", "vip", granted=False)  # manual role, no sync ledger row
     left = world.member("800004", "vip", active=False)  # inactive membership
     # same hub user also a member of ANOTHER community: must stay untouched
     elsewhere = world.member("800005", "vip")
     pg.q(
         world.dal,
-        "INSERT INTO community_members (community_id, user_id, role, community_role_id, "
-        "is_active) VALUES (%s, %s, 'vip', "
+        "INSERT INTO community_members (community_id, user_id, community_role_id, "
+        "is_active) VALUES (%s, %s, "
         "(SELECT id FROM community_roles WHERE community_id = %s AND name = 'vip'), true)",
         [other, str(elsewhere), other],
     )
@@ -523,7 +528,7 @@ async def test_discord_to_hub_user_to_member_resolution_guards(
     assert world.role_of(elsewhere) == BASELINE
     assert world.role_of(elsewhere, other) == "vip"  # other community untouched
     assert world.role_of(owner) == "community-owner"
-    assert world.role_of(manual) == "vip"
+    assert world.role_of(vip) == "vip"
     assert world.role_of(left) == "vip"
 
 
@@ -532,7 +537,7 @@ async def test_grant_still_applies_and_hub_row_is_never_created(
 ) -> None:
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    promoted = world.member("800001", "member", granted=False)
+    promoted = world.member("800001", BASELINE, granted=False)
     # linked hub user, but never joined this community -> skipped, no row auto-created
     ghost = int(pg.scalar(world.dal, "INSERT INTO hub_users (username) VALUES ('g') RETURNING id"))
     pg.q(

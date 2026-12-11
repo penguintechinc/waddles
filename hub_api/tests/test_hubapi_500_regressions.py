@@ -33,7 +33,6 @@ COMMUNITY_COLUMNS = {
     "visibility",
     "logo_url",
     "banner_url",
-    "owner_name",
     "public_id",
     "tenant_id",
 }

@@ -129,7 +129,6 @@ def _seed_member(auth_db: Any, *, community_id: int, user_id: int, role_id: int)
     auth_db.dal.community_members.insert(
         community_id=community_id,
         user_id=str(user_id),
-        role="member",
         is_active=True,
         joined_at=datetime.now(UTC),
         community_role_id=role_id,
@@ -267,7 +266,7 @@ class TestSubmitRequest:
         community_id = _seed_tenant_community(auth_db)
         user_id = _seed_user(auth_db, email="banned@example.com", username="banned")
         auth_db.dal.community_members.insert(
-            community_id=community_id, user_id=str(user_id), role="member", is_active=False
+            community_id=community_id, user_id=str(user_id), is_active=False
         )
         auth_db.dal.commit()
         response = await client.post(
@@ -605,7 +604,10 @@ class TestApproveReject:
             .first()
         )
         auth_db.dal.commit()
-        assert (member.role, member.is_active) == ("member", True)
+        linked = auth_db.dal(auth_db.dal.community_roles.id == member.community_role_id).select()
+        auth_db.dal.commit()
+        assert [(r.name, bool(r.is_system)) for r in linked] == [("member", True)]
+        assert member.is_active is True
 
     async def test_approve_fails_closed_when_rows_exist_but_the_key_is_missing(
         self, client: Any, auth_db: Any, monkeypatch: pytest.MonkeyPatch
