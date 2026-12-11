@@ -136,13 +136,14 @@ class _World:
             pg.q(
                 self.dal,
                 "INSERT INTO community_roles "
-                "(community_id, name, priority, role_kind, base_claims) "
-                "VALUES (%s, %s, %s, %s, %s)",
+                "(community_id, name, priority, role_kind, is_system, base_claims) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
                 [
                     community_id or self.community_id,
                     name,
                     {"vip": 1, "community-admin": 3, "community-owner": 4}.get(name, 0),
                     1 if name == "community-owner" else 0,  # only the owner is admin-kind
+                    name in (BASELINE, "community-admin", "community-owner"),
                     json.dumps(
                         {"scopes": ["community:manage"] if name == "community-admin" else []}
                     ),
@@ -330,7 +331,7 @@ async def test_baseline_missing_aborts_loudly_not_silently(
     assert world.role_of(victim) == "vip"
     hits = _msgs(caplog, "role_sync.demote_aborted_baseline_missing")
     assert len(hits) == 1
-    assert hits[0].levelno == logging.WARNING
+    assert hits[0].levelno == logging.ERROR
     assert f"pairing_id={pairing.id}" in hits[0].getMessage()
     assert f"baseline={BASELINE}" in hits[0].getMessage()
     assert not _msgs(caplog, "role_sync.demote_pass ")  # never claims a pass happened
