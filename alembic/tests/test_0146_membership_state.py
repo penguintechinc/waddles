@@ -19,7 +19,7 @@ requires_docker = pytest.mark.skipif(
 _ROOT = Path(__file__).resolve().parents[2]
 _PATH = _ROOT / "alembic" / "versions" / "0146_membership_state.py"
 _REV = "0146_membership_state"
-_PREV = "0146_mfa_recovery_hmac"
+_PREV = "0147_token_tenant_pool"
 
 
 def _load() -> ModuleType:
