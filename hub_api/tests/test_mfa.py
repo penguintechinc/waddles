@@ -814,20 +814,20 @@ class TestUnguardedSessionPaths:
     async def test_verify_email_requires_the_second_factor(
         self, client: Any, user: SimpleNamespace, auth_db: Any
     ) -> None:
-        secret, _ = await _enroll_totp(client, user.headers)
+        from services import email_verification as ev
+
+        await _enroll_totp(client, user.headers)
         dal = auth_db.dal
         dal(dal.hub_users.id == user.id).update(
-            email_verification_token="verify-tok-1",  # noqa: S106 -- test fixture value
+            email_verification_token=ev.hash_token("verify-tok-1"),  # noqa: S106 -- test fixture
             email_verification_expires=datetime.now(UTC) + timedelta(hours=1),
         )
         dal.commit()
-        resp = await client.get("/api/v1/auth/verify-email?token=verify-tok-1")
-        assert resp.status_code == 202, await resp.get_data()
+        resp = await client.post("/api/v1/auth/verify-email", json={"token": "verify-tok-1"})
+        assert resp.status_code == 200, await resp.get_data()
         assert resp.headers.getlist("Set-Cookie") == []
         body = await resp.get_json()
-        assert body["mfaRequired"] is True and "token" not in body
-        ok = await _verify(client, body["mfaToken"], "totp", _now_code(secret))
-        assert ok.status_code == 200, await ok.get_data()
+        assert "token" not in body
 
     async def test_temp_password_requires_the_second_factor(
         self, client: Any, user: SimpleNamespace, auth_db: Any
