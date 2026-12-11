@@ -86,6 +86,7 @@ images:
     inputs:
       - migrations/requirements.txt
       - migrations/run-alembic.sh
+      - migrations/migrate_locked.py
       - alembic.ini
       - alembic/**
       - config/postgres/migrations/**
