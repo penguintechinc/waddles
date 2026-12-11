@@ -68,6 +68,7 @@ async def _auth_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
     """Render any service-layer `ApiError` as the standard error envelope."""
     return _err(exc)
 
+
 #: ``__Host-`` cookie binding an account-link `state` to the initiating browser.
 LINK_BINDING_COOKIE = binding.cookie_name("oauth_link")
 LINK_STATE_TTL_S = binding.LINK_STATE_TTL_S
@@ -323,6 +324,8 @@ class CommunityMembershipDTO:
     name: str
     displayName: str
     role: str
+    roleId: str | None
+    scopes: list[str]
     licenseTier: Annotated[
         int,
         PydanticField(
@@ -847,6 +850,8 @@ async def me() -> MeResponse:
                     name=c.name,
                     displayName=c.display_name,
                     role=c.role,
+                    roleId=c.role_id,
+                    scopes=list(c.scopes),
                     licenseTier=c.license_tier,
                 )
                 for c in result.communities

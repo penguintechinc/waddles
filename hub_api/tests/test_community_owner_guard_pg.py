@@ -257,6 +257,57 @@ class TestOwnerProtection:
         assert outcome == {"first": "removed", "second": 404}
 
 
+class TestLastAdminAtomic:
+    async def test_parallel_demotions_of_the_last_two_admins_keep_one(
+        self, adal: AsyncDAL, pg_db: pg.PgTestDatabase
+    ) -> None:
+        """Both admins demoted at once (own connections): exactly one succeeds, the other 409s."""
+        community_id, tenant_id = await _create_with_appointee(adal)
+        dal = adal.dal
+        member_role = (
+            dal(
+                (dal.community_roles.community_id == community_id)
+                & (dal.community_roles.name == member_roles.COMMUNITY_MEMBER_ROLE)
+            )
+            .select()
+            .first()
+        )
+        role_uuid = str(member_role.public_id)
+        ctx = TenantContext(tenant_id=tenant_id, tenant_slug="acme")
+        conns = [pg.open_dal(pg_db), pg.open_dal(pg_db)]
+        try:
+
+            async def _demote(conn: AsyncDAL, user_id: int) -> int:
+                try:
+                    await admin_service.update_member_role(
+                        conn,
+                        conn.dal,
+                        community_id=community_id,
+                        user_id=user_id,
+                        ctx=ctx,
+                        role_id=role_uuid,
+                        caller_id=None,
+                        editor_scopes=FULL,
+                        editor_bypass=True,
+                    )
+                except ApiError as err:
+                    return err.status_code
+                return 200
+
+            results = await asyncio.gather(_demote(conns[0], CREATOR), _demote(conns[1], APPOINTEE))
+        finally:
+            for conn in conns:
+                conn.dal.close()
+        assert sorted(results) == [200, 409]
+        admins = pg.scalar(
+            dal,
+            "SELECT count(*) FROM community_members m JOIN community_roles r "
+            "ON r.id = m.community_role_id WHERE m.community_id = %s AND r.role_kind = %s",
+            [community_id, KIND_ADMIN],
+        )
+        assert admins == 1
+
+
 class TestOwnerResolution:
     async def test_new_community_owner_resolves(self, adal: AsyncDAL) -> None:
         community_id, _ = await _create_with_appointee(adal)
@@ -381,15 +432,23 @@ class TestLastOwner:
 
     @staticmethod
     async def _demote(a: AsyncDAL, community_id: int, tenant_id: int, user_id: int) -> None:
+        member_role = (
+            a.dal(
+                (a.dal.community_roles.community_id == community_id)
+                & (a.dal.community_roles.name == member_roles.COMMUNITY_MEMBER_ROLE)
+            )
+            .select()
+            .first()
+        )
         await admin_service.update_member_role(
             a,
             a.dal,
             community_id=community_id,
             user_id=user_id,
             ctx=TenantContext(tenant_id=tenant_id, tenant_slug="acme"),
-            role=member_roles.COMMUNITY_MEMBER_ROLE,
+            role_id=str(member_role.public_id),
             caller_id=None,
-            editor_scopes=frozenset(),
+            editor_scopes=FULL,
             editor_bypass=True,
         )
 

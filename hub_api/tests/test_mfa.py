@@ -834,11 +834,17 @@ class TestUnguardedSessionPaths:
     ) -> None:
         secret, _ = await _enroll_totp(client, user.headers)
         dal = auth_db.dal
+        cid = dal.communities.insert(name="temp-pw-comm", tenant_id=1)
+        dal.community_members.insert(
+            community_id=cid, user_id=str(user.id), role="member", is_active=True
+        )
         dal.hub_temp_passwords.insert(
             user_identifier="alice@example.com",
             password_hash=bcrypt.hashpw(b"temp-1234", bcrypt.gensalt(rounds=4)).decode(),
             expires_at=datetime.now(UTC) + timedelta(hours=1),
             force_oauth_link=True,
+            hub_user_id=user.id,
+            community_id=cid,
             created_at=datetime.now(UTC),
         )
         dal.commit()

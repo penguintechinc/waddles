@@ -171,18 +171,20 @@ class TestAuthChain:
         self, client: Any, pc_db: Any
     ) -> None:
         pc_db.dal.hub_users.insert(username="comm-admin")
-        pc_db.dal.commit()
-        user = pc_db.dal(pc_db.dal.hub_users.username == "comm-admin").select().first().id
-        mod_role = pc_db.dal.community_roles.insert(
+        role_id = pc_db.dal.community_roles.insert(
             community_id=pc_db.seed.community_id,
             name="moderator",
+            priority=2,
+            role_kind=0,
             base_claims={"scopes": ["community:manage_channels", "provider.connections:manage"]},
         )
+        pc_db.dal.commit()
+        user = pc_db.dal(pc_db.dal.hub_users.username == "comm-admin").select().first().id
         pc_db.dal.community_members.insert(
             community_id=pc_db.seed.community_id,
             user_id=str(user),
             role="moderator",
-            community_role_id=mod_role,
+            community_role_id=role_id,
             is_active=True,
             claims_cache={"scopes": ["community:manage_channels", "provider.connections:manage"]},
         )
@@ -199,12 +201,20 @@ class TestAuthChain:
         self, client: Any, pc_db: Any
     ) -> None:
         pc_db.dal.hub_users.insert(username="comm-admin2")
+        role_id = pc_db.dal.community_roles.insert(
+            community_id=pc_db.seed.community_id,
+            name="moderator-no-pc",
+            priority=2,
+            role_kind=0,
+            base_claims={"scopes": ["community:manage_channels"]},
+        )
         pc_db.dal.commit()
         user = pc_db.dal(pc_db.dal.hub_users.username == "comm-admin2").select().first().id
         pc_db.dal.community_members.insert(
             community_id=pc_db.seed.community_id,
             user_id=str(user),
             role="moderator",
+            community_role_id=role_id,
             is_active=True,
             claims_cache={"scopes": ["community:manage_channels"]},
         )
