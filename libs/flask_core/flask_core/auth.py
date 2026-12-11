@@ -137,6 +137,7 @@ SCOPE_CONNECTIONS_ADMIN = "connections:admin"
 SCOPE_TENANT_COMMUNITY_TIER_READ = "tenant.community_tier:read"
 SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE = "tenant.community_tier:allocate"
 
+SCOPE_TENANT_SIGNUP_DOMAINS_WRITE = "tenant.signup_domains:write"
 #: Tenant-level per-action scope gating member self-create (`POST /api/v1/communities`): creating
 #: a community spends the tenant's free community slot, so it is never implied by the `*:read`
 #: every session carries. Granted to the tenant `admin` and `maintainer` bundles (tenant owners /
@@ -762,7 +763,8 @@ SCOPE_BUNDLES: Dict[str, Dict[str, List[str]]] = {
             SCOPE_COMMUNITIES_CREATE, 'community:delete', 'billing:read', 'billing:write',
             'settings:write', 'compliance.audit:admin', SCOPE_SSO_ADMIN,
             SCOPE_CONNECTIONS_ADMIN, SCOPE_TENANT_COMMUNITY_TIER_READ,
-            SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE, SCOPE_TOKENS_POOL_READ, SCOPE_TOKENS_CAPS_MANAGE,
+            SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE, SCOPE_TENANT_SIGNUP_DOMAINS_WRITE,
+            SCOPE_TOKENS_POOL_READ, SCOPE_TOKENS_CAPS_MANAGE,
         ],
         'maintainer': [
             'tenant:read', 'tenant:write', SCOPE_COMMUNITIES_CREATE,

@@ -30,6 +30,7 @@ const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
 const PasswordRecoveryUnavailablePage = lazy(() => import('./pages/auth/PasswordRecoveryUnavailablePage'));
 const OAuthCallback = lazy(() => import('./pages/auth/OAuthCallback'));
+const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
 const MfaStepPage = lazy(() => import('./pages/auth/MfaStepPage'));
 
 // Cookie Policy page
@@ -280,6 +281,7 @@ function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<PasswordRecoveryUnavailablePage />} />
         <Route path="/auth/callback" element={<OAuthCallback />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/auth/mfa" element={<MfaStepPage />} />
         {DesignSystem && <Route path="/design-system" element={<DesignSystem />} />}
         <Route path="/cookie-policy" element={<CookiePolicy />} />
