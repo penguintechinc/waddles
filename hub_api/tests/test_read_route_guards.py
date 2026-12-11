@@ -133,17 +133,17 @@ NOSCOPE_ALLOWLIST: dict[str, str] = {
 ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
     "admin join-requests list": (
         "services/join_request_service.py",
-        204,
+        205,
         "require_community_scope",
     ),
     "admin join-requests approve": (
         "services/join_request_service.py",
-        256,
+        257,
         "require_community_scope",
     ),
     "admin join-requests reject": (
         "services/join_request_service.py",
-        320,
+        317,
         "require_community_scope",
     ),
     "admin profile update": (
@@ -168,8 +168,8 @@ ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
         282,
         "resolve_editor_scopes",
     ),
-    "admin reputation/": ("services/admin_service.py", 428, "require_community_admin"),
-    "admin streams": ("blueprints/v1/streaming.py", 129, "scope=SCOPE_STREAM_CONFIG"),
+    "admin reputation/": ("services/admin_service.py", 441, "require_community_admin"),
+    "admin streams": ("blueprints/v1/streaming.py", 170, "scope=scope"),
     "bundles gateway membership": (
         "blueprints/v1/bundle_admin_gateway.py",
         134,

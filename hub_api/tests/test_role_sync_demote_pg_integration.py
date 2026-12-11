@@ -286,7 +286,7 @@ async def test_demote_end_to_end_with_pagination_and_pii_free_logs(
     world.member("800004", "vip", link=False)  # unlinked discord id -> untouched
     discord = _Discord(
         [
-            ("800001", [MEMBER_DISCORD_ROLE]),
+            ("800001", [ADMIN_DISCORD_ROLE]),
             ("800002", []),
             ("800003", ["999"]),
             ("800004", []),
@@ -392,7 +392,7 @@ async def test_circuit_breaker_boundaries(
     for i in range(other_holders):
         did = f"7100{i:02d}"
         world.member(did, "vip")
-        members.append((did, [MEMBER_DISCORD_ROLE]))
+        members.append((did, [ADMIN_DISCORD_ROLE]))
     members.sort(key=lambda m: int(m[0]))
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, _Discord(members))
@@ -419,7 +419,7 @@ async def test_incomplete_page_cap_demotes_nobody(
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
     victim = world.member("800001", "vip")
-    discord = _Discord([("800001", []), ("800002", [MEMBER_DISCORD_ROLE]), ("800003", [])])
+    discord = _Discord([("800001", []), ("800002", [ADMIN_DISCORD_ROLE]), ("800003", [])])
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, discord)
     assert result.community_roles_demoted == 0 and world.role_of(victim) == "vip"

@@ -20,7 +20,7 @@ requires_docker = pytest.mark.skipif(
 _ROOT = Path(__file__).resolve().parents[2]
 _PATH = _ROOT / "alembic" / "versions" / "0148_retire_member_role.py"
 _REV = "0148_retire_member_role"
-_PREV = "0147_temp_password_user_bind"
+_PREV = "0148_member_ban_sources"
 _LEGACY_058 = _ROOT / "config" / "postgres" / "migrations" / "058_tenants_and_claims.sql"
 
 

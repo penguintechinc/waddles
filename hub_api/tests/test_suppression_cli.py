@@ -18,7 +18,7 @@ from pydal import DAL
 from cli import suppression as cli
 from config import HubAPIConfig
 from services import suppression_keys as keys
-from services.schema import bind_suppression_tables
+from services.schema import bind_auth_tables, bind_suppression_tables
 from tests.test_app_factory import _test_config
 
 MASTER_HEX = "ab" * 32
@@ -36,6 +36,7 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A sqlite file with the table created, and `from_env` pointed at it."""
     path = tmp_path / "cli.db"
     seed = DAL(f"sqlite://{path}", pool_size=0)
+    bind_auth_tables(seed, migrate=True)
     bind_suppression_tables(seed, migrate=True)
     seed(seed.suppression_records).count()
     seed.commit()

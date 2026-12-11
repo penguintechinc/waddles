@@ -1,7 +1,9 @@
 """Per-tenant DEK broker behind ``KeyService.GetStreamDek`` (#442) and ``GetTenantDek``.
 
-One broker, two key lineages: ``ingest-stream`` (``GetStreamDek``) and ``at-rest``
-(``GetTenantDek``, the tenant-scoped at-rest key the data plane seals bundle kv values with).
+One broker, three key lineages: ``ingest-stream`` (``GetStreamDek``), ``at-rest``
+(``GetTenantDek``, the tenant-scoped at-rest key the data plane seals bundle kv values with) and
+``stream-relay`` (``GetTenantDek``, the owner-entered relay-destination secrets svc-streaming
+opens; HKDF-derived from the at-rest DEK under its own lineage label, holder svc-streaming ONLY).
 Both go through the same authorization, sealing and audit path; they differ only in which
 ``TenantEnvelopeService`` (lineage-separated subkeys) supplies the key and which services may
 hold it. The raw DEK never leaves hub-api -- the data plane receives the HKDF-derived subkey.
@@ -53,7 +55,7 @@ from services.envelope.errors import (
     TenantKeyNotFoundError,
     TenantKeyUnavailableError,
 )
-from services.envelope.repository import PURPOSE_INGEST_STREAM
+from services.envelope.repository import PURPOSE_INGEST_STREAM, PURPOSE_STREAM_RELAY
 from services.envelope.service import TenantEnvelopeService
 
 logger = logging.getLogger(__name__)
@@ -75,8 +77,8 @@ STREAM_DEK_SCOPE: Final = "key:stream-dek:read"
 TENANT_DEK_SCOPE: Final = "keys:tenant-dek:read"
 #: The at-rest key lineage's `purpose` label (``keystore.tenant_encryption_keys.purpose``).
 PURPOSE_AT_REST: Final = "at-rest"
-#: The only key lineages a caller may request (DB CHECK on `purpose` agrees, alembic 0120).
-ALLOWED_PURPOSES: Final = frozenset({PURPOSE_INGEST_STREAM, PURPOSE_AT_REST})
+#: The only key lineages a caller may request (DB CHECK on `purpose` agrees, alembic 0120/0146).
+ALLOWED_PURPOSES: Final = frozenset({PURPOSE_INGEST_STREAM, PURPOSE_AT_REST, PURPOSE_STREAM_RELAY})
 #: Service names (last SPIFFE path segment) allowed to hold stream DEKs. ``svc-gateway`` is the
 #: v3.0 rename of ``svc-ingest`` (same role, same tenant semantics, same SPIFFE_ENV pin); both are
 #: accepted during the rename so the caller's sealed ctx always matches its own SVID segment.
@@ -84,9 +86,13 @@ ALLOWED_SERVICES: Final = frozenset({"svc-ingest", "svc-gateway", "svc-process"}
 #: Services allowed to hold a tenant's at-rest key: the stream holders plus ``svc-action`` (it runs
 #: bundle code with kv access too). Never presentation or any other identity.
 AT_REST_SERVICES: Final = ALLOWED_SERVICES | frozenset({"svc-action"})
+#: The ONLY holder of the relay-destination key. Disjoint from every other lineage's holders:
+#: svc-streaming can never obtain bundle-data keys and bundle services never obtain this one.
+STREAM_RELAY_SERVICES: Final = frozenset({"svc-streaming"})
 _LINEAGE_SERVICES: Final = {
     PURPOSE_INGEST_STREAM: ALLOWED_SERVICES,
     PURPOSE_AT_REST: AT_REST_SERVICES,
+    PURPOSE_STREAM_RELAY: STREAM_RELAY_SERVICES,
 }
 #: Default cache TTL for the unsealed DEK on the caller (matches svc-ingest's 10 min ceiling).
 DEFAULT_TTL_SECONDS: Final = 600
@@ -293,13 +299,20 @@ class StreamDekBroker:
         keys: TenantEnvelopeService,
         *,
         at_rest_keys: TenantEnvelopeService | None = None,
+        relay_keys: TenantEnvelopeService | None = None,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
     ) -> None:
-        """Bind the DAL (tenants + audit), the stream key service and the optional at-rest one."""
+        """Bind the DAL (tenants + audit), the stream key service and the optional lineages.
+
+        A lineage whose service is not bound is refused as UNAVAILABLE (fail closed), never
+        served from another lineage's key.
+        """
         self._dal = dal
         self._keys_by_lineage: dict[str, TenantEnvelopeService] = {PURPOSE_INGEST_STREAM: keys}
         if at_rest_keys is not None:
             self._keys_by_lineage[PURPOSE_AT_REST] = at_rest_keys
+        if relay_keys is not None:
+            self._keys_by_lineage[PURPOSE_STREAM_RELAY] = relay_keys
         self._ttl = ttl_seconds
 
     async def _authorize_tenant(self, claim_tenant: str, tenant_id: int) -> None:
@@ -349,9 +362,12 @@ class StreamDekBroker:
         audit_attempted = False
         with _tracer.start_as_current_span("stream_dek.issue") as span:
             try:
+                if lineage not in _LINEAGE_SERVICES:
+                    raise StreamDekInvalidError("purpose is not a key lineage served here")
                 keys = self._keys_by_lineage.get(lineage)
                 if keys is None:
                     raise StreamDekUnavailableError("key lineage is not configured")
+                span.set_attribute("stream_dek.lineage", lineage)
                 caller = service_name(request.caller_sub, allowed=_LINEAGE_SERVICES[lineage])
                 span.set_attribute("stream_dek.caller", caller)
                 tenant_id = _parse_tenant_id(request.tenant_id)
@@ -427,7 +443,14 @@ class StreamDekBroker:
             finally:
                 label = _OUTCOME_LABEL.get(outcome, "unavailable")
                 span.set_attribute("stream_dek.outcome", label)
-                _issuances.add(1, {"caller": caller or "unknown", "outcome": label})
+                _issuances.add(
+                    1,
+                    {
+                        "caller": caller or "unknown",
+                        "outcome": label,
+                        "lineage": lineage if lineage in _LINEAGE_SERVICES else "unknown",
+                    },
+                )
                 _latency.record((time.monotonic() - started) * 1000.0, {"outcome": label})
 
     async def _audit_denial(
@@ -456,5 +479,6 @@ def broker_from_config(config: Mapping[str, Any]) -> StreamDekBroker | None:
         dal,
         runtime.stream_service,
         at_rest_keys=runtime.service,
+        relay_keys=getattr(runtime, "relay_service", None),
         ttl_seconds=ttl_seconds_from_env(),
     )

@@ -1480,6 +1480,19 @@ bundleAdminRequest:
   existingSecret: ""
   activeKid: "b1"
 
+# Token model (hub_api/services/token_pool_config.py) -- the ONE rate card + cap defaults, rendered
+# into the shared waddlebot-config ConfigMap so hub-api AND svc-streaming read the same values.
+tokens:
+  rateCard:
+    netPerGb: 2            # tokens per GB egress
+    cpuPerVcpuHour: 2      # tokens per vCPU-hour
+    gpuPerSessionHour: 10  # tokens per GPU-encode-session-hour
+  caps:
+    freeDefault: 100       # Free community weekly cap (base value)
+    premiumMultiplier: 10  # Premium default cap = freeDefault x premiumMultiplier
+  reset:
+    weekday: 6             # 0=Mon .. 6=Sun (keep pipeline.hubApi.tokenPoolReset.schedule in sync)
+    hourUtc: 0
 pipeline:
   pythonBaseImage: "python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb"
 
@@ -1520,7 +1533,25 @@ pipeline:
   # waddlebot.dbMigrateInitContainer already used by svc-ingest/svc-process/svc-action/
   # hub-api/svc-core.
   migrationsJob:
+    # Renders BOTH the hub-api `db-migrate` initContainer (fresh install + every rollout) and the
+    # pre-upgrade hook Job (templates/_db_migrate.tpl). Both run migrate_locked.py, which holds a
+    # Postgres advisory lock around run-alembic.sh so replicas never race.
     enabled: true
+    dbWaitSeconds: 120        # bounded wait for Postgres before failing loud (kubelet/Job retries)
+    lockTimeoutSeconds: 900   # max wait for another replica's migration run (Postgres lock_timeout)
+    # Tetragon execve allowlist for the hub-api db-migrate initContainer, scoped by
+    # containerSelector to THAT container only (hub-api's own allowlist never gains a shell).
+    # Paths as resolved in the migrations image (python:3.13-slim-bookworm; merged /usr).
+    execBinaries:
+      - /usr/local/bin/python3
+      - /usr/local/bin/python3.13
+      - /usr/local/bin/alembic
+      - /bin/sh
+      - /usr/bin/sh
+      - /bin/dash
+      - /usr/bin/dash
+      - /usr/bin/sleep
+      - /bin/sleep
     resources:
       requests:
         cpu: "100m"
@@ -1811,6 +1842,21 @@ pipeline:
       enabled: true
       schedule: "*/5 * * * *"
       backoffLimit: 1
+      concurrencyPolicy: Forbid
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
+    # Weekly tenant token-pool reset (hub_api/cli/reset_token_pools.py). Schedule must match
+    # tokens.reset (default Sunday 00:00 UTC). Idempotent per tenant per week; debits also
+    # lazily reset a stale pool, so a late/missed run never lets last week's grant carry over.
+    tokenPoolReset:
+      enabled: true
+      schedule: "0 0 * * 0"
+      backoffLimit: 2
       concurrencyPolicy: Forbid
       resources:
         requests:

@@ -74,6 +74,12 @@ admin_bp = Blueprint("v1_admin", __name__, url_prefix="/api/v1/admin")
 use_user_public_ids(admin_bp)
 
 
+@admin_bp.errorhandler(ApiError)  # type: ignore[misc]
+async def _handle_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
+    """Render any service-layer `ApiError` as the flask_core error envelope."""
+    return _err(exc)
+
+
 async def _require_member_scope(community_id: int, scope: str) -> None:
     """403 unless the caller holds the dedicated per-action community `scope`."""
     async_dal, dal = _dal()
@@ -957,24 +963,21 @@ async def generate_temp_password(data: TempPasswordRequest, community_id: int) -
     ctx = get_tenant_context(request)
     assert ctx is not None
     caller_id = get_optional_current_user_id(request)
-    try:
-        editor_scopes, editor_bypass = await resolve_editor_async(
-            request, async_dal, dal, community_id=community_id
-        )
-        temp_password, expires_at = await svc.generate_temp_password(
-            async_dal,
-            dal,
-            community_id=community_id,
-            ctx=ctx,
-            user_identifier=data.userIdentifier,
-            force_oauth_link=data.forceOAuthLink,
-            expires_in_hours=data.expiresInHours,
-            caller_id=caller_id,
-            editor_scopes=editor_scopes,
-            editor_bypass=editor_bypass,
-        )
-    except ApiError as exc:
-        return _err(exc)
+    editor_scopes, editor_bypass = await resolve_editor_async(
+        request, async_dal, dal, community_id=community_id
+    )
+    temp_password, expires_at = await svc.generate_temp_password(
+        async_dal,
+        dal,
+        community_id=community_id,
+        ctx=ctx,
+        user_identifier=data.userIdentifier,
+        force_oauth_link=data.forceOAuthLink,
+        expires_in_hours=data.expiresInHours,
+        caller_id=caller_id,
+        editor_scopes=editor_scopes,
+        editor_bypass=editor_bypass,
+    )
     return jsonify_dto(
         TempPasswordResponse(
             success=True,

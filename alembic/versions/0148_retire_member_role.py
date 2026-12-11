@@ -44,7 +44,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0148_retire_member_role"
-down_revision = "0147_temp_password_user_bind"
+down_revision = "0148_member_ban_sources"
 branch_labels = None
 depends_on = None
 

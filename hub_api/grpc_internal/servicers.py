@@ -17,6 +17,7 @@ from waddles.hub.internal.v1 import identity_pb2, identity_pb2_grpc, key_pb2, ke
 
 from grpc_internal.dataplane_servicers import DATAPLANE_REQUIRED_SCOPES
 from grpc_internal.interceptors import service_claims
+from services.envelope.repository import PURPOSE_STREAM_RELAY
 from services.identity_resolution_service import (
     AmbiguousHandleError,
     HandleNotFoundError,
@@ -253,6 +254,13 @@ class IdentityServicer(identity_pb2_grpc.IdentityServiceServicer):  # type: igno
         )
 
 
+#: GetTenantDek purpose enum -> broker lineage. Anything else (UNSPECIFIED, INGEST_STREAM, unknown)
+#: is INVALID_ARGUMENT before the broker is reached.
+_TENANT_DEK_LINEAGES: dict[int, str] = {
+    key_pb2.TENANT_DEK_PURPOSE_AT_REST: PURPOSE_AT_REST,
+    key_pb2.TENANT_DEK_PURPOSE_STREAM_RELAY: PURPOSE_STREAM_RELAY,
+}
+
 _DEK_STATUS: dict[type[StreamDekError], grpc.StatusCode] = {
     StreamDekInvalidError: grpc.StatusCode.INVALID_ARGUMENT,
     StreamDekServiceDeniedError: grpc.StatusCode.PERMISSION_DENIED,
@@ -326,25 +334,27 @@ class KeyServicer(key_pb2_grpc.KeyServiceServicer):  # type: ignore[misc]
         """Return a tenant's at-rest data subkey sealed to the caller's ephemeral X25519 key.
 
         The numeric `tenant_id` is bound into the seal context and checked against the token's
-        tenant (tenant-bound tokens get only their own; `system` any existing tenant). Only the
-        AT_REST purpose is served here -- ingest-stream keys come from `GetStreamDek`. The raw DEK
-        never leaves hub-api: the data plane receives the HKDF-derived subkey.
+        tenant (tenant-bound tokens get only their own; `system` any existing tenant). AT_REST
+        (bundle kv holders) and STREAM_RELAY (svc-streaming only) are served here; the broker
+        enforces each lineage's holder allowlist. Ingest-stream keys come from `GetStreamDek`.
+        The raw DEK never leaves hub-api: the data plane receives the HKDF-derived subkey.
         """
         claims, tenant, broker = await self._verified_claims(context)
-        if request.purpose != key_pb2.TENANT_DEK_PURPOSE_AT_REST:
+        lineage = _TENANT_DEK_LINEAGES.get(int(request.purpose))
+        if lineage is None:
             await context.abort(grpc.StatusCode.INVALID_ARGUMENT, "purpose is not served here")
             raise AssertionError("unreachable")
         try:
             issued = await broker.issue(
                 StreamDekRequest(
                     tenant_id=str(request.tenant_id),
-                    purpose=PURPOSE_AT_REST,
+                    purpose=lineage,
                     version=int(request.dek_version),
                     caller_public_key=bytes(request.caller_ephemeral_public_key),
                     claim_tenant=tenant,
                     caller_sub=str(claims.get("sub", "")),
                 ),
-                lineage=PURPOSE_AT_REST,
+                lineage=lineage,
             )
         except StreamDekError as exc:
             await context.abort(_DEK_STATUS.get(type(exc), grpc.StatusCode.UNAVAILABLE), str(exc))

@@ -226,6 +226,9 @@ pipeline:
       FLAG_WADDLES_STREAMING_OVERLAYS: "true"
       FLAG_WADDLES_STREAMING_OVERLAY_BUILDER: "true"
       FLAG_WADDLES_STREAMING_RTC: "true"
+      # Relay destinations kill-switch (plain feature flag, default OFF, not in tier_catalog):
+      # replaces the old Professional `streaming.broadcast` 402; the cap is per community tier.
+      FLAG_WADDLES_STREAMING_RELAY: "true"
       FLAG_WADDLES_COMMUNITY_CHAT: "true"
       FLAG_WADDLES_COMMUNITY_INTERACTIONS: "true"
       FLAG_WADDLES_COMMUNITY_FORUMS: "true"
