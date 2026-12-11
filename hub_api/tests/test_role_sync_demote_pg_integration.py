@@ -40,7 +40,7 @@ pytestmark = pytest.mark.skipif(
 GUILD_ID = "123456789012345678"  # gitleaks:allow - fake snowflake
 MEMBER_DISCORD_ROLE = "444444444444444499"
 ADMIN_DISCORD_ROLE = "333333333333333399"
-BASELINE = "community-member"
+BASELINE = "member"
 LOGGER = "services.role_sync_service"
 
 
@@ -132,7 +132,7 @@ class _World:
         )
 
     def roles(self, community_id: int | None = None, *names: str) -> None:
-        for name in names or (BASELINE, "member", "community-admin", "vip", "community-owner"):
+        for name in names or (BASELINE, "community-admin", "vip", "community-owner"):
             pg.q(
                 self.dal,
                 "INSERT INTO community_roles "
@@ -274,13 +274,13 @@ async def test_demote_end_to_end_with_pagination_and_pii_free_logs(
     monkeypatch.setattr(svc, "_DISCORD_MEMBER_PAGE_SIZE", 2)
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    keep = world.member("800001", "member")  # still holds the mapped role
-    gone1 = world.member("800002", "member")  # lost it -> demote
+    keep = world.member("800001", "vip")  # still holds the mapped role
+    gone1 = world.member("800002", "vip")  # lost it -> demote
     gone2 = world.member("800003", "vip", username="alice_secret")  # lost it -> demote
-    world.member("800004", "member", link=False)  # unlinked discord id -> untouched
+    world.member("800004", "vip", link=False)  # unlinked discord id -> untouched
     discord = _Discord(
         [
-            ("800001", [MEMBER_DISCORD_ROLE]),
+            ("800001", [ADMIN_DISCORD_ROLE]),
             ("800002", []),
             ("800003", ["999"]),
             ("800004", []),
@@ -291,7 +291,7 @@ async def test_demote_end_to_end_with_pagination_and_pii_free_logs(
         result = await _run(world, pairing, discord)
 
     assert result.error is None and result.community_roles_demoted == 2
-    assert [world.role_of(u) for u in (keep, gone1, gone2)] == ["member", BASELINE, BASELINE]
+    assert [world.role_of(u) for u in (keep, gone1, gone2)] == ["vip", BASELINE, BASELINE]
     # 5 members at 2/page -> 3 requests, the later ones carry the `after` cursor
     assert len(discord.requests) == 3
     assert discord.requests[0].url.params.get("after") is None
@@ -318,16 +318,16 @@ async def test_demote_end_to_end_with_pagination_and_pii_free_logs(
 async def test_baseline_missing_aborts_loudly_not_silently(
     world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The demo landmine: community has no `community-member` role -> abort, WARNING emitted."""
-    world.roles(None, "member", "community-admin")  # NOTE: no default baseline role
+    """The demo landmine: community has no `member` baseline role -> abort, WARNING emitted."""
+    world.roles(None, "vip", "community-admin")  # NOTE: no default baseline role
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800002", "member")
+    victim = world.member("800002", "vip")
     discord = _Discord([("800002", [])])
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, discord)
 
     assert result.error is None and result.community_roles_demoted == 0
-    assert world.role_of(victim) == "member"
+    assert world.role_of(victim) == "vip"
     hits = _msgs(caplog, "role_sync.demote_aborted_baseline_missing")
     assert len(hits) == 1
     assert hits[0].levelno == logging.WARNING
@@ -340,9 +340,9 @@ async def test_baseline_missing_aborts_loudly_not_silently(
 async def test_baseline_env_override_resolves_and_blank_falls_back(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.roles(None, "member", "community-admin", "guest")
+    world.roles(None, "vip", "community-admin", "guest")
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800002", "member")
+    victim = world.member("800002", "vip")
     discord = _Discord([("800002", [])])
 
     monkeypatch.setenv(svc.DEMOTE_BASELINE_ROLE_ENV, "  ")  # blank -> default (absent here)
@@ -381,12 +381,12 @@ async def test_circuit_breaker_boundaries(
     victims = []
     for i in range(would_demote):
         did = f"7000{i:02d}"
-        victims.append(world.member(did, "member"))
+        victims.append(world.member(did, "vip"))
         members.append((did, []))
     for i in range(other_holders):
         did = f"7100{i:02d}"
-        world.member(did, "member")
-        members.append((did, [MEMBER_DISCORD_ROLE]))
+        world.member(did, "vip")
+        members.append((did, [ADMIN_DISCORD_ROLE]))
     members.sort(key=lambda m: int(m[0]))
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, _Discord(members))
@@ -396,7 +396,7 @@ async def test_circuit_breaker_boundaries(
     if expected == 0:
         assert len(tripped) == 1 and tripped[0].levelno == logging.ERROR
         assert f"would_demote={would_demote}" in tripped[0].getMessage()
-        assert {world.role_of(v) for v in victims} == {"member"}
+        assert {world.role_of(v) for v in victims} == {"vip"}
     else:
         assert not tripped
         assert {world.role_of(v) for v in victims} == {BASELINE}
@@ -412,11 +412,11 @@ async def test_incomplete_page_cap_demotes_nobody(
     monkeypatch.setattr(svc, "_MAX_PAGES", 2)  # list truncated: a 3rd page exists
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member")
-    discord = _Discord([("800001", []), ("800002", [MEMBER_DISCORD_ROLE]), ("800003", [])])
+    victim = world.member("800001", "vip")
+    discord = _Discord([("800001", []), ("800002", [ADMIN_DISCORD_ROLE]), ("800003", [])])
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, discord)
-    assert result.community_roles_demoted == 0 and world.role_of(victim) == "member"
+    assert result.community_roles_demoted == 0 and world.role_of(victim) == "vip"
     hit = _msgs(caplog, "role_sync.demote_aborted_unknown_member_read")
     assert len(hit) == 1 and "complete=False" in hit[0].getMessage()
 
@@ -426,14 +426,14 @@ async def test_malformed_member_row_marks_read_incomplete(
 ) -> None:
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member")
+    victim = world.member("800001", "vip")
     discord = _Discord([])
     discord.override = lambda _r: httpx.Response(
         200, json=[{"user": {"id": "800001"}, "roles": []}, {"user": {}, "roles": []}]
     )
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, discord)
-    assert result.community_roles_demoted == 0 and world.role_of(victim) == "member"
+    assert result.community_roles_demoted == 0 and world.role_of(victim) == "vip"
     assert _msgs(caplog, "role_sync.demote_aborted_unknown_member_read")
 
 
@@ -442,10 +442,10 @@ async def test_empty_guild_list_demotes_nobody(
 ) -> None:
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member")
+    victim = world.member("800001", "vip")
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, _Discord([]))
-    assert result.community_roles_demoted == 0 and world.role_of(victim) == "member"
+    assert result.community_roles_demoted == 0 and world.role_of(victim) == "vip"
 
 
 # --------------------------------------------------------------------------- Discord failures
@@ -475,14 +475,14 @@ async def test_discord_failure_demotes_nobody_and_logs_type_only(
 ) -> None:
     world.roles()
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member", username="bob_secret")
+    victim = world.member("800001", "vip", username="bob_secret")
     discord = _Discord([])
     discord.override = responder
     with caplog.at_level(logging.DEBUG, logger=LOGGER):
         result = await _run(world, pairing, discord)
 
     assert result.error == "DiscordSyncError" and result.community_roles_demoted == 0
-    assert world.role_of(victim) == "member"
+    assert world.role_of(victim) == "vip"
     failed = _msgs(caplog, "role_sync.platform_pairing_failed ")
     assert len(failed) == 1 and failed[0].levelno == logging.ERROR
     assert "error_type=DiscordSyncError" in failed[0].getMessage()
@@ -499,20 +499,20 @@ async def test_discord_to_hub_user_to_member_resolution_guards(
     other = world._community("c2")
     world.roles(other)
     pairing = world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member")
+    victim = world.member("800001", "vip")
     owner = world.member("800002", "community-owner")
-    vip = world.member("800003", "vip", granted=False)  # manual role, no sync ledger row
-    left = world.member("800004", "member", active=False)  # inactive membership
+    manual = world.member("800003", "vip", granted=False)  # manual role, no sync ledger row
+    left = world.member("800004", "vip", active=False)  # inactive membership
     # same hub user also a member of ANOTHER community: must stay untouched
-    elsewhere = world.member("800005", "member")
+    elsewhere = world.member("800005", "vip")
     pg.q(
         world.dal,
         "INSERT INTO community_members (community_id, user_id, role, community_role_id, "
-        "is_active) VALUES (%s, %s, 'member', "
-        "(SELECT id FROM community_roles WHERE community_id = %s AND name = 'member'), true)",
+        "is_active) VALUES (%s, %s, 'vip', "
+        "(SELECT id FROM community_roles WHERE community_id = %s AND name = 'vip'), true)",
         [other, str(elsewhere), other],
     )
-    world.member("800006", "member", community_id=other)  # linked, but only in c2
+    world.member("800006", "vip", community_id=other)  # linked, but only in c2
     discord = _Discord([(f"80000{i}", []) for i in range(1, 7)])
     # present+linked+mapped-role-less: 800001 (victim), 800005 (c1 row too) -> 2 demotions
     result = await _run(world, pairing, discord)
@@ -520,10 +520,10 @@ async def test_discord_to_hub_user_to_member_resolution_guards(
     assert result.community_roles_demoted == 2
     assert world.role_of(victim) == BASELINE
     assert world.role_of(elsewhere) == BASELINE
-    assert world.role_of(elsewhere, other) == "member"  # other community untouched
+    assert world.role_of(elsewhere, other) == "vip"  # other community untouched
     assert world.role_of(owner) == "community-owner"
-    assert world.role_of(vip) == "vip"
-    assert world.role_of(left) == "member"
+    assert world.role_of(manual) == "vip"
+    assert world.role_of(left) == "vip"
 
 
 async def test_grant_still_applies_and_hub_row_is_never_created(
@@ -568,9 +568,9 @@ async def test_default_is_grant_only_unless_pairing_listed(
         monkeypatch.setenv(svc.DEMOTE_PAIRING_IDS_ENV, str(pairing.id + 1000))
     elif listed == "garbage":
         monkeypatch.setenv(svc.DEMOTE_PAIRING_IDS_ENV, ", ,x,")
-    victim = world.member("800001", "member")
+    victim = world.member("800001", "vip")
     result = await _run(world, pairing, _Discord([("800001", [])]))
-    assert result.community_roles_demoted == 0 and world.role_of(victim) == "member"
+    assert result.community_roles_demoted == 0 and world.role_of(victim) == "vip"
 
 
 async def test_batch_entrypoint_demotes_and_counts(
@@ -578,7 +578,7 @@ async def test_batch_entrypoint_demotes_and_counts(
 ) -> None:
     world.roles()
     world.pairing(enable_demote=True, mp=monkeypatch)
-    victim = world.member("800001", "member")
+    victim = world.member("800001", "vip")
     discord = _Discord([("800001", [])])
     summary = await svc.run_role_sync_reconcile_batch(
         world.dal,
