@@ -27,7 +27,7 @@ from pg_docker import (
 )
 
 _MIGRATION = Path(__file__).resolve().parent.parent / "versions" / "0146_stream_dest_tenant_seal.py"
-_PRIOR = "0146_oauth_pkce_challenge"
+_PRIOR = "0146_mfa_recovery_hmac"
 _ADDED = {"seal_format", "dek_version", "platform_code", "last_result_code", "last_checked_at"}
 
 

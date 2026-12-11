@@ -35,7 +35,7 @@ from sqlalchemy.engine import Connection
 from alembic import op
 
 revision = "0146_stream_dest_tenant_seal"
-down_revision = "0146_oauth_pkce_challenge"
+down_revision = "0146_mfa_recovery_hmac"
 branch_labels = None
 depends_on = None
 
