@@ -56,7 +56,11 @@ from opentelemetry import trace
 
 from services.bundle_telemetry import get_meter, get_tracer
 from services.membership_state import BAN_SOURCES_FIELD, BanSource, MembershipState, is_banned
-from services.schema import bind_erasure_reputation_tables, bind_suppression_tables
+from services.schema import (
+    bind_auth_tables,
+    bind_erasure_reputation_tables,
+    bind_suppression_tables,
+)
 from services.suppression_keys import (
     PlatformKekKeySource,
     SuppressionInputError,
@@ -205,6 +209,7 @@ def _stronger(a: RestrictionReason, b: RestrictionReason) -> RestrictionReason:
 
 def _bind(dal: Any) -> None:
     """Idempotently bind every table this module touches (no-op when already bound)."""
+    bind_auth_tables(dal)
     bind_suppression_tables(dal)
     bind_erasure_reputation_tables(dal)
 
