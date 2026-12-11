@@ -448,7 +448,7 @@ class TestLastOwner:
             ctx=TenantContext(tenant_id=tenant_id, tenant_slug="acme"),
             role_id=str(member_role.public_id),
             caller_id=None,
-            editor_scopes=frozenset(),
+            editor_scopes=FULL,
             editor_bypass=True,
         )
 
