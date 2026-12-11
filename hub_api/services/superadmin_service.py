@@ -442,6 +442,7 @@ def _transfer_job(dal: Any, *, community_id: int, new_user_id: int) -> tuple[str
         editor_scopes=frozenset(),
         editor_bypass=True,
         owner_message="",
+        removes_ownership=False,
     )
     if is_banned(new_member):
         raise conflict("Cannot transfer ownership to a banned member")
@@ -470,6 +471,7 @@ def _transfer_job(dal: Any, *, community_id: int, new_user_id: int) -> tuple[str
                 editor_scopes=frozenset(),
                 editor_bypass=True,
                 owner_message="",
+                removes_ownership=False,
             )
         member_roles.set_member_role(
             dal,
