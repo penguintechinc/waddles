@@ -6,6 +6,10 @@ libretranslate:
 
 network:
   modelRegistryFQDNs:
+    - argos-net.com
     - www.argosopentech.com
+    - data.argosopentech.com
     - raw.githubusercontent.com
+    - github.com
     - objects.githubusercontent.com
+    - release-assets.githubusercontent.com
