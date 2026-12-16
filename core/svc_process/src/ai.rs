@@ -317,12 +317,42 @@ fn neutralize_markup(p: &Patterns, text: &str) -> String {
         .into_owned()
 }
 
+/// Checks normalized `raw` text against the host PII/secret detector without
+/// building chat turns. Reused by translation capabilities before sending text
+/// to LibreTranslate or TranslateGemma.
+pub(crate) fn check_pii(raw: &str) -> Result<(), PromptRefusal> {
+    let normalized = normalize(raw);
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Err(PromptRefusal::Empty);
+    }
+    let p = patterns().map_err(|e| {
+        tracing::error!(error = %e, "ai guard pattern set failed to compile; refusing text");
+        PromptRefusal::GuardUnavailable
+    })?;
+    let scan_copy = p.placeholder.replace_all(trimmed, "{user:}");
+    if let Some(category) = detect_pii(p, &scan_copy) {
+        return Err(PromptRefusal::ContainsPii(category));
+    }
+    Ok(())
+}
+
 /// Runs every prompt guard in order and, when all pass, frames the prompt as
 /// untrusted data inside the fixed system preamble.
 ///
 /// Order: raw size bound, normalization, emptiness, token bound, PII rejection,
 /// then framing. A refusal never carries prompt text.
 pub fn prepare(raw: &str, json: bool) -> Result<PreparedPrompt, PromptRefusal> {
+    prepare_with_system(raw, SYSTEM_PREAMBLE, json)
+}
+
+/// Same guard pipeline as [`prepare`], parameterized by a host-authored system
+/// preamble (used by `ai.generate` and `translate.llm.refine`).
+pub(crate) fn prepare_with_system(
+    raw: &str,
+    system_preamble: &str,
+    json: bool,
+) -> Result<PreparedPrompt, PromptRefusal> {
     if raw.len() > MAX_RAW_PROMPT_BYTES {
         return Err(PromptRefusal::TooManyTokens(MAX_PROMPT_TOKENS));
     }
@@ -346,7 +376,7 @@ pub fn prepare(raw: &str, json: bool) -> Result<PreparedPrompt, PromptRefusal> {
     if let Some(category) = detect_pii(p, &scan_copy) {
         return Err(PromptRefusal::ContainsPii(category));
     }
-    let mut system = format!("{SYSTEM_PREAMBLE}\n\n{UNTRUSTED_DATA_NOTICE}");
+    let mut system = format!("{system_preamble}\n\n{UNTRUSTED_DATA_NOTICE}");
     if json {
         system.push_str("\n\n");
         system.push_str(JSON_INSTRUCTION);
@@ -554,31 +584,40 @@ fn host_is_cluster_local(host: &str) -> bool {
             || name.ends_with(".svc.cluster.local"))
 }
 
+/// Parses and validates a self-hosted endpoint base URL: `http`/`https` only,
+/// a host, no credentials, no query/fragment, and a cluster-local / private IP
+/// host ([`host_is_cluster_local`]).
+pub(crate) fn validate_self_hosted_url(base: &str, label: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(base).map_err(|e| format!("invalid {label} base url: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("{label} base url must be http or https"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("{label} base url must not embed credentials"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(format!(
+            "{label} base url must not carry a query or fragment"
+        ));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| format!("{label} base url has no host"))?;
+    if !host_is_cluster_local(host) {
+        return Err(format!(
+            "{label} base url must name a self-hosted (cluster-local or private) endpoint, \
+             never a public host"
+        ));
+    }
+    Ok(url)
+}
+
 /// Parses and validates the operator-configured Ollama base URL: `http`/`https`
 /// only, a host, no credentials, no query/fragment, and a self-hosted host
 /// ([`host_is_cluster_local`]). Returns the `/api/chat` URL.
 pub fn validate_base_url(base: &str) -> Result<reqwest::Url, String> {
-    let url = reqwest::Url::parse(base).map_err(|e| format!("invalid ai base url: {e}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("ai base url must be http or https".to_string());
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("ai base url must not embed credentials".to_string());
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err("ai base url must not carry a query or fragment".to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "ai base url has no host".to_string())?;
-    if !host_is_cluster_local(host) {
-        return Err(
-            "ai base url must name a self-hosted (cluster-local or private) endpoint, never a \
-             public host"
-                .to_string(),
-        );
-    }
-    url.join("api/chat")
+    validate_self_hosted_url(base, "ai")?
+        .join("api/chat")
         .map_err(|e| format!("invalid ai base url: {e}"))
 }
 
@@ -1257,5 +1296,17 @@ mod tests {
     fn metric_helpers_do_not_panic_without_a_provider() {
         record_call("gemma4:e2b", outcome::OK, 0.01);
         record_tokens("gemma4:e2b", 10, 5);
+    }
+
+    #[test]
+    fn placeholder_tokens_survive_prepare_and_sanitize_completion_verbatim() {
+        let input = "Greet [[PH_0]] at [[PH_1]]";
+        check_pii(input).expect("placeholder tokens are allowed");
+        let prepared = prepare(input, false).expect("prepare succeeds");
+        assert!(prepared.messages[1].content.contains("[[PH_0]]"));
+        assert!(prepared.messages[1].content.contains("[[PH_1]]"));
+
+        let cleaned = sanitize_completion("Hola [[PH_0]] en [[PH_1]]").expect("sanitize succeeds");
+        assert_eq!(cleaned, "Hola [[PH_0]] en [[PH_1]]");
     }
 }

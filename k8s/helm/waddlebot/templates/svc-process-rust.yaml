@@ -52,6 +52,10 @@ spec:
       labels:
         {{- include "waddlebot.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: svc-process-rust
+        {{- if (.Values.pipeline.rustDataPlane.svcProcess.translateBackend).enabled }}
+        waddles.penguintech.io/libretranslate-client: "true"
+        waddles.penguintech.io/ollama-client: "true"
+        {{- end }}
     spec:
       {{- include "waddlebot.terminationGracePeriod" $ | nindent 6 }}
       # Dedicated identity (feature/eddsa-machine-jwt, security review HIGH
@@ -387,6 +391,27 @@ spec:
         # verify it (rustls client root store) instead of trusting only system/webpki
         # roots, which never includes this chart's self-signed/internal CA.
         {{- include "waddlebot.hubApiGrpcCaEnv" . | nindent 8 }}
+        {{- end }}
+        {{- if (.Values.pipeline.rustDataPlane.svcProcess.translateBackend).enabled }}
+        {{- $tb := .Values.pipeline.rustDataPlane.svcProcess.translateBackend }}
+        {{- if $tb.libretranslateBaseUrl }}
+        - name: LIBRETRANSLATE_BASE_URL
+          value: {{ $tb.libretranslateBaseUrl | quote }}
+        {{- end }}
+        {{- if $tb.translategemmaBaseUrl }}
+        - name: TRANSLATEGEMMA_BASE_URL
+          value: {{ $tb.translategemmaBaseUrl | quote }}
+        {{- end }}
+        - name: TRANSLATEGEMMA_MODEL
+          value: {{ $tb.translategemmaModel | default "translategemma:4b" | quote }}
+        - name: TRANSLATEGEMMA_API_STYLE
+          value: {{ $tb.translategemmaApiStyle | default "ollama" | quote }}
+        - name: LIBRETRANSLATE_TIMEOUT_MS
+          value: {{ $tb.libretranslateTimeoutMs | default 5000 | quote }}
+        - name: TRANSLATEGEMMA_TIMEOUT_MS
+          value: {{ $tb.translategemmaTimeoutMs | default 8000 | quote }}
+        - name: TRANSLATE_MAX_CONCURRENCY
+          value: {{ $tb.maxConcurrency | default 4 | quote }}
         {{- end }}
         # feature/alpha-command-flag-envs -- Docker ENV baseline for data-plane feature
         # flags, keyed `FLAG_<KEY>` (flag key uppercased, `.`/`-` -> `_`), e.g.

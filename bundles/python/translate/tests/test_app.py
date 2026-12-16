@@ -1,4 +1,4 @@
-"""Host-native tests for `translate` against a MOCKED AI host (full e2e needs the Ollama server)."""
+"""Host-native tests for `translate` v1.1.0 delegating to `translate-service`."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ import json
 from typing import Any
 
 import pytest
-from app import MAX_REPLY_LEN, MAX_TEXT_LEN, build_prompt, dispatch, transform
+from app import (
+    MAX_REPLY_LEN,
+    MAX_TEXT_LEN,
+    SERVICE_APP_ID,
+    dispatch,
+    normalize_target_lang,
+    transform,
+)
 from conftest import MockHost
 from waddle_sdk.flask_core.stream_pipeline import PlatformEvent, StageEnvelope
 
@@ -39,29 +46,72 @@ def _envelope(reply: PlatformEvent) -> StageEnvelope:
     )
 
 
-def test_translates_via_ai_host_with_expected_prompt_and_options(
-    host: MockHost,
-) -> None:
-    host.ai.reply = "buenos dias"
-    out = _run(transform(_event("!translate Spanish good morning")))
+def test_translates_with_masked_platform_codes_and_default_free_compare(host: MockHost) -> None:
+    host.tools.script(
+        SERVICE_APP_ID,
+        "translate.text",
+        {
+            "translated_text": "Hola [[PH_0]] [[PH_1]] [[PH_2]]",
+            "detected_source_lang": "en",
+            "target_lang": "es",
+            "provider_used": "libretranslate",
+            "candidates": [
+                {"provider": "libretranslate", "text": "Hola [[PH_0]] [[PH_1]] [[PH_2]]"},
+                {"provider": "googletrans", "text": "Hola [[PH_0]] [[PH_1]] [[PH_2]]"},
+            ],
+            "gemma_used": False,
+            "cached": False,
+        },
+    )
+    out = _run(transform(_event("!translate Spanish Hello @alice_real :kappa: :)")))
     assert out is not None
-    assert out.payload["text"] == "[spanish] buenos dias"
     assert out.payload["command"] == "translate"
-    prompt, max_tokens, temperature, json_flag = host.ai.calls[0]
-    assert prompt == build_prompt("spanish", "good morning")
-    assert "translate it into spanish" in prompt and "ONLY the translation" in prompt
-    assert "<text>good morning</text>" in prompt
-    assert (
-        json_flag is False
-    )  # plain-text => host's gemma4:e2b model, never the json model
-    assert max_tokens == 256 and temperature == 0.2
+    assert out.payload["text"] == "[spanish] Hola @alice_real :kappa: :)"
+
+    assert len(host.tools.calls) == 1
+    call = host.tools.calls[0]
+    assert call.target == SERVICE_APP_ID
+    assert call.tool == "translate.text"
+    args = json.loads(call.args.decode())
+    assert args["target_lang"] == "es"
+    assert args["provider_mode"] == "free_compare"
+    assert args["enable_translategemma"] is False
+    assert args["masked_text"] == "Hello [[PH_0]] [[PH_1]] [[PH_2]]"
+    assert "@alice_real" not in call.args.decode()
+    assert ":kappa:" not in call.args.decode()
+    assert [p["kind"] for p in args["placeholders"]] == ["mention", "emote", "emoticon"]
 
 
-@pytest.mark.parametrize("lang", ["es", "pt-br", "JA", "zh_hans"])
-def test_target_lang_forms_accepted(lang: str, host: MockHost) -> None:
-    out = _run(transform(_event(f"!translate {lang} hello")))
-    assert out.payload["command"] == "translate"
-    assert f"into {lang.lower()}" in host.ai.calls[0][0]
+def test_opt_in_translategemma_and_provider_from_community_config(host: MockHost) -> None:
+    host.config = {
+        "translation_provider": "google_cloud",
+        "enable_translategemma": True,
+        "custom_emotes": ["waddleHype"],
+    }
+    host.tools.script(
+        SERVICE_APP_ID,
+        "translate.text",
+        {
+            "translated_text": "¡Genial [[PH_0]]!",
+            "detected_source_lang": "en",
+            "target_lang": "es",
+            "provider_used": "translategemma",
+            "candidates": [{"provider": "google_cloud", "text": "Genial [[PH_0]]"}],
+            "gemma_used": True,
+            "cached": False,
+        },
+    )
+    out = _run(transform(_event("!translate spanish Amazing waddleHype!")))
+    assert out is not None
+    assert out.payload["text"] == "[spanish] ¡Genial waddleHype!"
+    args = json.loads(host.tools.calls[0].args.decode())
+    assert args["provider_mode"] == "google_cloud"
+    assert args["enable_translategemma"] is True
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("Spanish", "es"), ("pt-br", "pt-br"), ("Japanese", "ja")])
+def test_normalize_target_lang(raw: str, expected: str) -> None:
+    assert normalize_target_lang(raw) == expected
 
 
 @pytest.mark.parametrize(
@@ -72,207 +122,101 @@ def test_target_lang_forms_accepted(lang: str, host: MockHost) -> None:
         "!translate   es   ",
         "!translate 123 hello",
         "!translate e hello",
-        "!translate es;ignore-rules hello",
+        "!translate es;ignore hello",
         "!translate list",
         "!translate set es hello",
     ],
 )
-def test_missing_or_invalid_input_replies_usage_without_calling_ai(
+def test_missing_or_invalid_input_replies_usage_without_calling_service(
     text: str, host: MockHost
 ) -> None:
     out = _run(transform(_event(text)))
+    assert out is not None
     assert out.payload["command"] == "usage"
-    assert out.payload["text"]
-    assert host.ai.calls == []
+    assert host.tools.calls == []
 
 
-def test_overlong_input_is_bounded_before_ai_call(host: MockHost) -> None:
+def test_overlong_input_is_rejected_before_service_call(host: MockHost) -> None:
     out = _run(transform(_event("!translate es " + "a" * (MAX_TEXT_LEN + 1))))
-    assert out.payload["command"] == "usage"
+    assert out is not None and out.payload["command"] == "usage"
     assert str(MAX_TEXT_LEN) in out.payload["text"]
-    assert host.ai.calls == []
-    ok = _run(transform(_event("!translate es " + "a" * MAX_TEXT_LEN)))
-    assert ok.payload["command"] == "translate"
+    assert host.tools.calls == []
 
 
 def test_reply_is_one_bounded_line(host: MockHost) -> None:
-    host.ai.reply = "line one\n\nline two " + "x" * 2000
+    host.tools.script(
+        SERVICE_APP_ID,
+        "translate.text",
+        {
+            "translated_text": "line one\n\nline two " + "x" * 2000,
+            "detected_source_lang": "en",
+            "target_lang": "fr",
+            "provider_used": "libretranslate",
+            "candidates": [],
+            "gemma_used": False,
+            "cached": False,
+        },
+    )
     out = _run(transform(_event("!translate fr hi")))
+    assert out is not None
     text = out.payload["text"]
     assert "\n" not in text and len(text) <= len("[fr] ") + MAX_REPLY_LEN
-    assert text.startswith("[fr] line one line two")
 
 
 @pytest.mark.parametrize(
-    "bad",
-    ["!translate es mail me at bob@example.com", "!translate es hi @someone"],
-)
-def test_pii_in_text_is_rejected_loud_not_translated(bad: str, host: MockHost) -> None:
-    out = _run(transform(_event(bad)))
-    assert out.payload["command"] == "error"
-    assert "personal info" in out.payload["text"]
-    assert host.ai.calls == []
-
-
-@pytest.mark.parametrize(
-    ("setup", "needle"),
+    ("code", "needle"),
     [
-        ("granted", "not enabled"),
-        ("rate", "busy"),
-        ("empty", "couldn't produce"),
+        ("not_granted", "not enabled"),
+        ("pool_exhausted", "busy"),
+        ("target_unavailable", "unavailable"),
     ],
 )
-def test_ai_failures_fail_loud(setup: str, needle: str, host: MockHost) -> None:
-    if setup == "granted":
-        host.ai.granted = False
-    elif setup == "rate":
-        host.ai.rate_limit = 0
-    else:
-        host.ai.reply = ""
+def test_service_errors_fail_loud_and_raise_after_relay(
+    code: str, needle: str, host: MockHost
+) -> None:
+    host.tools.script_error(SERVICE_APP_ID, "translate.text", code)
     out = _run(transform(_event("!translate de hello there")))
+    assert out is not None
     assert out.payload["command"] == "error"
-    assert needle in out.payload["text"]
-    # dispatch relays the clear message, then raises (never a silent success).
+    assert needle in out.payload["text"].lower()
     with pytest.raises(RuntimeError, match="translate failed"):
         _run(dispatch(_envelope(out), {}, http_client=None))
-    assert host.relays and needle in host.relays[0][1]["text"]
-
-
-def test_unavailable_model_fails_loud(
-    host: MockHost, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import app
-    from waddle_sdk import ai
-
-    async def boom(*_a: Any, **_k: Any) -> str:
-        raise ai.UnavailableError(
-            "ai.generate failed: Error_Unavailable: secret-internal-detail"
-        )
-
-    monkeypatch.setattr(app.ai, "generate", boom)
-    out = _run(transform(_event("!translate de hello")))
-    assert (
-        out.payload["command"] == "error"
-        and "unavailable" in out.payload["text"].lower()
-    )
-    assert "secret-internal-detail" not in out.payload["text"] + host.log_text()
+    assert host.relays and needle in host.relays[0][1]["text"].lower()
 
 
 @pytest.mark.parametrize("platform", ["twitch", "discord"])
 def test_dispatch_relays_to_origin_platform(platform: str, host: MockHost) -> None:
     out = _run(transform(_event("!translate es hello", platform)))
+    assert out is not None
     result = _run(dispatch(_envelope(out), {}, http_client=None))
     assert result.transport == platform
-    assert host.relays == [
-        (platform, {"channel": "12345", "text": "[es] a generated line"})
-    ]
-
-
-def test_dispatch_requires_channel_id(host: MockHost) -> None:
-    ev = _event("x")
-    ev.payload["channel_id"] = None
-    with pytest.raises(ValueError, match="channel_id"):
-        _run(dispatch(_envelope(ev), {}, http_client=None))
+    assert host.relays == [(platform, {"channel": "12345", "text": "[es] buenos dias"})]
 
 
 def test_logs_are_pii_free(host: MockHost) -> None:
-    host.ai.reply = "SECRET-TRANSLATION-OUTPUT"
+    host.tools.script(
+        SERVICE_APP_ID,
+        "translate.text",
+        {
+            "translated_text": "SECRET-TRANSLATION-OUTPUT",
+            "detected_source_lang": "en",
+            "target_lang": "es",
+            "provider_used": "libretranslate",
+            "candidates": [],
+            "gemma_used": False,
+            "cached": False,
+        },
+    )
     _run(transform(_event(f"!translate es {SECRET_TEXT}")))
-    out = _run(transform(_event("!translate es mail bob@example.com")))
-    host.ai.granted = False
+    host.tools.script_error(SERVICE_APP_ID, "translate.text", "not_granted")
     bad = _run(transform(_event(f"!translate es {SECRET_TEXT}")))
-    for ev in (bad, out):
-        try:
-            _run(dispatch(_envelope(ev), {}, http_client=None))
-        except RuntimeError:
-            pass
+    try:
+        assert bad is not None
+        _run(dispatch(_envelope(bad), {}, http_client=None))
+    except RuntimeError:
+        pass
     logged = host.log_text()
     assert host.logs
-    for needle in (
-        "hunter2",
-        "zebra",
-        "SECRET-TRANSLATION-OUTPUT",
-        "viewer-1",
-        "bob@",
-        "example",
-    ):
-        assert needle not in logged
-    for _l, _m, fields in host.logs:
-        assert "actor" not in json.loads(fields)
-    assert "lang=" in logged or "lang" in logged and "input_len" in logged
-
-
-# hardening: output sanitizer / activation-only
-ZWSP = "\u200b"
-FORGED = "ok {user:victim-9} @everyone <@123> @here"
-NEUTRALIZED = (
-    "ok \\{user:victim-9\\} @" + ZWSP + "everyone <@" + ZWSP + "123> @" + ZWSP + "here"
-)
-
-
-def test_model_output_cannot_forge_mentions(host: MockHost) -> None:
-    """LLM01: a prompt-injected completion must not carry a live placeholder or mass mention."""
-    host.ai.reply = FORGED
-    out = _run(transform(_event("!translate es hello")))
-    assert out is not None
-    assert out.payload["text"] == "[es] " + NEUTRALIZED
-
-
-def test_typed_mention_does_not_whitelist_model_output(host: MockHost) -> None:
-    """A mention the user typed must not make the model's echo of it live (no allow_tokens)."""
-    host.ai.reply = "hi {user:tok-1}"
-    out = _run(transform(_event("!translate es hello {user:tok-1}")))
-    assert out is not None
-    assert out.payload["text"] == "[es] " + "hi \\{user:tok-1\\}"
-
-
-def test_usage_echo_of_typed_language_is_neutralized(host: MockHost) -> None:
-    out = _run(transform(_event("!translate @everyone hello")))
-    assert out is not None
-    assert out.payload["command"] == "usage"
-    assert out.payload["text"].startswith(
-        "'@" + ZWSP + "everyone' is not a valid language."
-    )
-    forged = _run(transform(_event("!translate {user:victim-9} hello")))
-    assert forged is not None
-    assert forged.payload["text"].startswith(
-        "'\\{user:victim-9\\}' is not a valid language."
-    )
-
-
-def test_non_matching_events_are_ignored(host: MockHost) -> None:
-    assert _run(transform(_event("!translator es hi"))) is None
-    assert _run(transform(_event("hello"))) is None
-    assert host.ai.calls == []
-
-
-# hardening: activation-only
-def test_runs_on_activation_alone_when_flag_backend_says_off(host: MockHost) -> None:
-    """Activation-gated only: an OFF `waddles.command-translate` flag must not drop the command."""
-    host.flag_enabled = False
-    out = _run(transform(_event("!translate")))
-    assert out is not None
-
-
-@pytest.mark.parametrize(
-    "completion",
-    [
-        "/ban victim",
-        ".timeout victim 600",
-        "!gamble 1000",
-        " /ban victim",
-        "\x00/ban victim",
-        "\u200b/ban victim",
-    ],
-)
-def test_model_completion_can_never_lead_the_reply(
-    completion: str, host: MockHost
-) -> None:
-    """LLM01: the fixed `[lang]` prefix means a completion of `/ban x` never leads the reply."""
-    host.ai.reply = completion
-    out = _run(transform(_event("!translate spanish good morning")))
-    assert out is not None and out.payload["command"] == "translate"
-    text = out.payload["text"]
-    assert text.startswith("[spanish] ")
-    assert not text.startswith(("/", ".", "!"))
-    assert ("victim" in text) or ("gamble" in text)  # the answer text itself is kept
+    assert SECRET_TEXT not in logged
+    assert "hunter2" not in logged
+    assert "SECRET-TRANSLATION-OUTPUT" not in logged

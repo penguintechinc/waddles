@@ -2417,6 +2417,22 @@ pipeline:
       # full_reconcile_interval). Periodic full active-set reconcile -- bounds the
       # blast radius of any change-log defect to one interval.
       bundleConfigFullReconcileMinutes: 15
+      # Self-hosted `translate-backend` capability wiring (wit/waddle-bundle/translate.wit):
+      # LibreTranslate + opt-in TranslateGemma (`translategemma:4b`) via Ollama/WaddleAI.
+      # Disabled by default; alpha/dal2alpha enable it alongside `FLAG_WADDLES_TRANSLATE_BACKEND`.
+      translateBackend:
+        enabled: false
+        libretranslateBaseUrl: ""
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: ""
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       # feature/alpha-command-flag-envs -- arbitrary FLAG_<KEY>=true passthrough env
       # vars, consumed by waddle_sdk's feature_enabled() as a baseline PostHog
       # overrides when connected. Empty by default (unchanged behavior); see

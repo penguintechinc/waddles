@@ -450,6 +450,19 @@ pipeline:
       # the 300s chart default so hot-swap changes are noticed without a
       # multi-minute wait.
       bundleConfigPollSeconds: 30
+      translateBackend:
+        enabled: true
+        libretranslateBaseUrl: "http://libretranslate.libretranslate.svc:5000"
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: "http://ollama.waddleai.svc:11434"
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       # feature/alpha-command-flag-envs -- Docker ENV baseline for the 4 command
       # bundle flags (process-stage `transform()` only; action-stage `dispatch()`
       # has no flag check), now that posthog.enabled is false below. Convention:
@@ -480,6 +493,19 @@ pipeline:
       # when unset.
       # Multi-tenant changelog consumer -- see svcProcess's identical comment above.
       bundleConfigPollSeconds: 30
+      translateBackend:
+        enabled: true
+        libretranslateBaseUrl: "http://libretranslate.libretranslate.svc:5000"
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: "http://ollama.waddleai.svc:11434"
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       resources:
         requests: { cpu: "100m", memory: "128Mi" }
         limits: { cpu: "2000m", memory: "512Mi" }
@@ -805,6 +831,7 @@ config:
     FLAG_WADDLES_CONNECTOR_TOOLS: "true"
     FLAG_WADDLES_CORE_OVERLAY_IMAGE_UPLOAD: "true"
     FLAG_WADDLES_CORE_OVERLAY_CAPTIONS: "true"
+    FLAG_WADDLES_TRANSLATE_BACKEND: "true"
 
 # Command-latency canary against the DEDICATED TESTING DISCORD GUILD (owner decision 2026-11-15).
 # OWNER: fill the three placeholders below, then flip `enabled: true`. Runbook:

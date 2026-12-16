@@ -1,0 +1,14 @@
+# Gamma overrides (pre-release upgrade validation).
+libretranslate:
+  updateModels: true
+  loadOnly: "en,es,fr,de,it,pt,ja,ko,zh,ru"
+  threads: 4
+
+persistence:
+  size: 12Gi
+
+network:
+  modelRegistryFQDNs:
+    - www.argosopentech.com
+    - raw.githubusercontent.com
+    - objects.githubusercontent.com

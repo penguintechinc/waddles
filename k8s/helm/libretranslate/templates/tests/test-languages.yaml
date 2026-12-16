@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "libretranslate.fullname" . }}-test
+  labels:
+    {{- include "libretranslate.labels" (dict "root" . "component" "helm-test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    {{- include "libretranslate.podSecurityContext" . | nindent 4 }}
+  containers:
+    - name: test
+      image: {{ printf "%s@%s" .Values.test.image.repository .Values.test.image.digest }}
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          out=$(/usr/bin/curl -sf --max-time 15 {{ include "libretranslate.url" . }}/languages)
+          echo "$out" | /bin/grep -q '"code"'
+          echo "OK: libretranslate /languages returned supported languages"
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 200m, memory: 64Mi}
+      securityContext:
+        {{- include "libretranslate.containerSecurityContext" . | nindent 8 }}

@@ -12,7 +12,7 @@ namespace `waddleai` (pre-existing, PSA `restricted`; not created by the chart).
 | Placement | `nodeSelector kubernetes.io/arch=arm64` + toleration for `kubernetes.io/arch=arm64:NoSchedule` |
 | Resources | requests cpu 4 / mem 12Gi; limits cpu 10 / mem 20Gi (node allocatable cpu 12 / ~60Gi) |
 | Storage | PVC `data-ollama-0`, `local-path`, 25Gi, mounted at `/data` (`HOME`, `OLLAMA_MODELS=/data/models`) |
-| Tuning | `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NO_CLOUD=1` |
+| Tuning | `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_MAX_LOADED_MODELS=2`, `OLLAMA_KEEP_ALIVE=30m`, `OLLAMA_NO_CLOUD=1` |
 
 ## Exceptions (approved)
 
@@ -44,7 +44,8 @@ Validation ladder (all must pass): `helm lint`, `helm template` (v3 and v4 rende
 | Key | Purpose |
 |---|---|
 | `image.digest` / `image.tag` | pinned image (digest is what is pulled, required) |
-| `model` | model pulled by the Job and checked by `helm test` |
+| `model` | primary model pulled by a dedicated pull Job and checked by `helm test` |
+| `extraModels` | additional models (`translategemma:4b`) pulled in separate shell-free Jobs |
 | `resources`, `nodeSelector`, `tolerations`, `persistence.*` | placement and sizing |
 | `network.consumerNamespaces`, `network.consumerLabel` | who may call the API (below) |
 | `network.registryFQDNs` | hosts the server may resolve/reach (registry + R2 blob CDN) |

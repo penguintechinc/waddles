@@ -1,8 +1,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.translate
-name: Translate Bundle (Python, AI)
-# 1.0.0: Waddles v2 `!translate` port -- AI translation via the ai.generate host capability (stage-next world).
-version: 1.0.5
+name: Translate Bundle (Python)
+version: 1.1.0
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -34,14 +33,63 @@ stages:
     spec:
       required_config: []
 egress: []
-# No kv/db state -- stateless (no translation cache).
 data:
   tables: []
 limits:
   timeout_ms: 10000
   memory_mb: 64
   egress_rps: 10
-permissions: []
+permissions:
+  - id: "tool.call:penguintechinc.waddles.translate-service:translate.text"
+    justification: "delegates masked translation requests (LibreTranslate + GoogleTrans comparison, optional paid Google Cloud, opt-in TranslateGemma) to translate-service"
+    params:
+      write: false
+  - id: "tool.call:penguintechinc.waddles.translate-service:translate.detect"
+    justification: "delegates masked language detection to translate-service"
+    params:
+      write: false
+  - id: "chat.send:discord"
+    justification: "replies with the translation (or an error) to the invoking channel via the relay host import (relay.push -> chat.send:discord)"
+  - id: "chat.send:twitch"
+    justification: "replies with the translation (or an error) to the invoking channel via the relay host import (relay.push -> chat.send:twitch)"
+requested_tools:
+  - tool: translate.text
+    access: read
+    target_app_id: penguintechinc.waddles.translate-service
+  - tool: translate.detect
+    access: read
+    target_app_id: penguintechinc.waddles.translate-service
+community_config_schema:
+  type: object
+  additionalProperties: false
+  properties:
+    translation_provider:
+      type: string
+      title: Translation Provider Mode
+      enum:
+        - free_compare
+        - google_cloud
+        - libretranslate
+        - googletrans
+      default: free_compare
+      description: Use free LibreTranslate + GoogleTrans comparison by default when paid Google Cloud Translation is not selected.
+    enable_translategemma:
+      type: boolean
+      title: Enable TranslateGemma AI Refinement (Strongly Recommended)
+      default: false
+      description: Opt in to send placeholder-masked text (usernames, mentions, emotes, commands replaced with [[PH_n]] tokens) alongside LibreTranslate and GoogleTrans outputs to self-hosted TranslateGemma (translategemma:4b) for higher translation quality while preserving platform codes.
+    default_target_lang:
+      type: string
+      title: Default Target Language
+      default: en
+      description: Fallback ISO language code used when only a source snippet needs a default target.
+    custom_emotes:
+      type: array
+      title: Custom Community Emotes to Preserve
+      items:
+        type: string
+      default: []
+      description: Additional channel/community emote tokens (e.g. BTTV/FFZ/7TV names) to mask as placeholders before translating.
 config_schema: {}
 compatible_with: []
 incompatible_with: []
