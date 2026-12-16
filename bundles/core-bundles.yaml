@@ -1730,7 +1730,7 @@ bundles:
   # compares LibreTranslate + GoogleTrans when paid Google Cloud is not selected,
   # and reconciles candidate outputs with opt-in TranslateGemma over masked text.
   - app_id: penguintechinc.waddles.translate-service
-    version: "1.0.0"
+    version: "1.0.1"
     language: rust
     wit_world: stage-tools-translate
     kind: service
