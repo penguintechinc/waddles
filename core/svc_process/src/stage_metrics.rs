@@ -97,7 +97,7 @@ pub fn instrument_name(documented: &str) -> &str {
 /// Host-call op names that may appear as the `op` label. Anything else is
 /// folded to `"other"` -- the op string comes straight off the guest's
 /// `host-call` frame and must never mint a new series.
-pub const KNOWN_OPS: [&str; 27] = [
+pub const KNOWN_OPS: [&str; 30] = [
     "get",
     "set",
     "delete",
@@ -121,6 +121,9 @@ pub const KNOWN_OPS: [&str; 27] = [
     "resolve_actor",
     "resolve_mention",
     "generate",
+    "libretranslate.translate",
+    "libretranslate.detect",
+    "llm.refine",
     "list",
     "count",
     "invoke",
@@ -198,6 +201,7 @@ pub fn host_call_labels(kind: CapabilityKind, op: &str) -> (&'static str, &'stat
             Some(("identity", rest)) => ("identity", rest),
             Some(("tool", rest)) => ("tool", rest),
             Some(("ai", rest)) => ("ai", rest),
+            Some(("translate", rest)) => ("translate", rest),
             _ => ("db", op),
         },
     };
@@ -1409,6 +1413,22 @@ mod tests {
         assert_eq!(
             host_call_labels(CapabilityKind::Db, "ai.shutdown_everything"),
             ("ai", "other")
+        );
+        assert_eq!(
+            host_call_labels(CapabilityKind::Db, "translate.libretranslate.translate"),
+            ("translate", "libretranslate.translate")
+        );
+        assert_eq!(
+            host_call_labels(CapabilityKind::Db, "translate.libretranslate.detect"),
+            ("translate", "libretranslate.detect")
+        );
+        assert_eq!(
+            host_call_labels(CapabilityKind::Db, "translate.llm.refine"),
+            ("translate", "llm.refine")
+        );
+        assert_eq!(
+            host_call_labels(CapabilityKind::Db, "translate.unknown_op"),
+            ("translate", "other")
         );
         assert_eq!(
             host_call_labels(CapabilityKind::Db, "insert"),

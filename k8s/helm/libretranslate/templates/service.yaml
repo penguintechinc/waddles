@@ -1,0 +1,16 @@
+# ClusterIP only: third-party HTTP backend called solely from host `svc-process-rust` (never from guest bundles).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "libretranslate.fullname" . }}
+  labels:
+    {{- include "libretranslate.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "libretranslate.selectorLabels" (dict "root" . "component" "server") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP

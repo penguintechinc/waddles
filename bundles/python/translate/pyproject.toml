@@ -1,7 +1,7 @@
 [project]
 name = "waddle-bundle-translate"
-version = "1.0.5"
-description = "`!translate <target-lang> <text>` -> AI translation via the ai.generate host capability."
+version = "1.1.0"
+description = "`!translate <target-lang> <text>` -> multi-provider translation via translate-service (LibreTranslate + GoogleTrans comparison, optional paid Google Cloud, opt-in TranslateGemma) with platform-code placeholder masking."
 requires-python = ">=3.13"
 dependencies = []
 

@@ -1,0 +1,115 @@
+{{- if .Values.network.enabled }}
+{{- $fullname := include "libretranslate.fullname" . }}
+{{- $port := .Values.service.port | int }}
+{{- if .Values.network.defaultDeny }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $fullname }}-default-deny
+  labels:
+    {{- include "libretranslate.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  endpointSelector: {}
+  ingress:
+    - {}
+  egress:
+    - {}
+---
+{{- end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $fullname }}-server-allow
+  labels:
+    {{- include "libretranslate.labels" (dict "root" . "component" "server") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "libretranslate.selectorLabels" (dict "root" . "component" "server") | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        {{- range .Values.network.consumerNamespaces }}
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ . }}
+            {{ $.Values.network.consumerLabel.key }}: {{ $.Values.network.consumerLabel.value | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+          rules:
+            http:
+              - method: GET
+                path: "^/languages$"
+              - method: POST
+                path: "^/translate$"
+              - method: POST
+                path: "^/detect$"
+    - fromEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ .Release.Namespace }}
+            {{- include "libretranslate.selectorLabels" (dict "root" . "component" "helm-test") | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+          rules:
+            http:
+              - method: GET
+                path: "^/languages$"
+  {{- if and .Values.libretranslate.updateModels .Values.network.modelRegistryFQDNs }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              {{- range .Values.network.modelRegistryFQDNs }}
+              - matchName: {{ . }}
+              {{- end }}
+              {{- include "libretranslate.clusterDnsRules" . | nindent 14 }}
+    - toFQDNs:
+        {{- range .Values.network.modelRegistryFQDNs }}
+        - matchName: {{ . }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+  {{- end }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $fullname }}-test-allow
+  labels:
+    {{- include "libretranslate.labels" (dict "root" . "component" "helm-test") | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "libretranslate.selectorLabels" (dict "root" . "component" "helm-test") | nindent 6 }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              {{- include "libretranslate.clusterDnsRules" . | nindent 14 }}
+    - toEndpoints:
+        - matchLabels:
+            {{- include "libretranslate.selectorLabels" (dict "root" . "component" "server") | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ $port | quote }}
+              protocol: TCP
+{{- end }}

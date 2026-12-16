@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import BundleSettingsForm from './BundleSettingsForm';
+import TranslateGemmaCallout from './TranslateGemmaCallout';
 import { describeError, settingsKeys } from './settingsHelpers';
 import {
   BundleAdminError,
@@ -136,34 +137,42 @@ export default function BundleSettingsPanel({ communityId, appId, canEdit, onClo
       )}
 
       {schema && config.data && (
-        <BundleSettingsForm
-          schema={schema}
-          value={draft}
-          readOnly={!canEdit}
-          serverErrors={fieldErrors}
-          onChange={setDraft}
-          onSubmit={(v) => save.mutate(v)}
-        >
-          {canEdit ? (
-            <div className="mt-4 flex gap-2">
-              <button type="submit" disabled={save.isPending} className="btn btn-primary">
-                {save.isPending ? 'Saving…' : 'Save'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft(config.data.config);
-                  setFieldErrors([]);
-                }}
-                className="btn btn-secondary"
-              >
-                Reset
-              </button>
-            </div>
-          ) : (
-            <span />
-          )}
-        </BundleSettingsForm>
+        <>
+          <TranslateGemmaCallout
+            appId={appId}
+            draft={draft}
+            canEdit={canEdit}
+            onEnable={() => setDraft((prev) => ({ ...prev, enable_translategemma: true }))}
+          />
+          <BundleSettingsForm
+            schema={schema}
+            value={draft}
+            readOnly={!canEdit}
+            serverErrors={fieldErrors}
+            onChange={setDraft}
+            onSubmit={(v) => save.mutate(v)}
+          >
+            {canEdit ? (
+              <div className="mt-4 flex gap-2">
+                <button type="submit" disabled={save.isPending} className="btn btn-primary">
+                  {save.isPending ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft(config.data.config);
+                    setFieldErrors([]);
+                  }}
+                  className="btn btn-secondary"
+                >
+                  Reset
+                </button>
+              </div>
+            ) : (
+              <span />
+            )}
+          </BundleSettingsForm>
+        </>
       )}
 
       {history.data && history.data.length > 0 && (

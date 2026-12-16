@@ -135,7 +135,11 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
     /// the grown call chain / shortened deadline. The caller's identity facts
     /// ride along unchanged as host-derived context (the target decides whether
     /// to use them; they are never app-suppliable).
-    fn for_tool_target(&self, plan: &bundle_tool_call::ToolPlan, ctx: ToolContext) -> Self {
+    pub(super) fn for_tool_target(
+        &self,
+        plan: &bundle_tool_call::ToolPlan,
+        ctx: ToolContext,
+    ) -> Self {
         // A guest retry token is first scoped by its authenticated caller, then
         // domain-separated by target/tool. It becomes the host mutation event
         // namespace; each nested attempt starts ordinal zero. Read calls get
@@ -182,8 +186,10 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
             ai: self.ai.clone(),
             media: self.media.clone(),
             surface: self.surface.clone(),
+            translate: self.translate.clone(),
             media_deadline: ctx.deadline.or(self.media_deadline),
             ai_deadline: ctx.deadline.or(self.ai_deadline),
+            translate_deadline: ctx.deadline.or(self.translate_deadline),
             invocation_identity: self.invocation_identity.as_ref().map(|identity| {
                 Arc::new(identity.for_tool_call(
                     mutation_event_id,

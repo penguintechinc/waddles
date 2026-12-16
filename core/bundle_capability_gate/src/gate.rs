@@ -23,9 +23,9 @@ use crate::membership::MembershipCheck;
 use crate::permission::{PermissionFamily, PermissionId, Quota};
 use crate::quota::{QuotaDenial, QuotaLedger};
 use crate::resource::{
-    resolve_kv_key_prefix, resolve_object_prefix, resolve_overlay, resolve_table,
-    AppScopedResource, AuthorizedCall, EconomyTarget, ResolvedResource, ResourceRef, ScopeKind,
-    ToolCallTarget,
+    is_core_namespace, resolve_kv_key_prefix, resolve_object_prefix, resolve_overlay,
+    resolve_table, AppScopedResource, AuthorizedCall, EconomyTarget, ResolvedResource, ResourceRef,
+    ScopeKind, ToolCallTarget,
 };
 use crate::scope::{GrantScopeKey, InvokeScope};
 
@@ -96,6 +96,9 @@ impl CapabilityGate {
         if self.instance_policy.action(permission.family()) == InstanceAction::Deny {
             return Err(self.deny(scope, &permission, Denied::InstanceDenied));
         }
+        if permission.family().is_core_only() && !is_core_namespace(scope.app_id()) {
+            return Err(self.deny(scope, &permission, Denied::NotGranted));
+        }
         let grant_set = self
             .snapshot
             .current(&key)
@@ -127,6 +130,9 @@ impl CapabilityGate {
         // belt-and-suspenders check on the data-plane's own hot path).
         if self.instance_policy.action(permission.family()) == InstanceAction::Deny {
             return Err(self.deny(scope, &permission, Denied::InstanceDenied));
+        }
+        if permission.family().is_core_only() && !is_core_namespace(scope.app_id()) {
+            return Err(self.deny(scope, &permission, Denied::NotGranted));
         }
 
         // Fail-closed on a missing snapshot or a missing grant entry alike
@@ -1549,6 +1555,66 @@ mod tests {
         assert_eq!(
             call.permission,
             PermissionId::NetHttpFqdn("api.example.com".to_string())
+        );
+    }
+
+    #[test]
+    fn translate_backend_allows_core_bundle_rate_limits_and_denies_third_party() {
+        let core_scope = HostInvokeScopeBuilder::new()
+            .tenant_id(1)
+            .community_id(5)
+            .app_id("penguintechinc.waddles.translate-service")
+            .app_version(1)
+            .tenant_tier(TenantTier::Free)
+            .build()
+            .unwrap();
+        let third_party_scope = HostInvokeScopeBuilder::new()
+            .tenant_id(1)
+            .community_id(5)
+            .app_id("acme.evil-translator")
+            .app_version(1)
+            .tenant_tier(TenantTier::Free)
+            .build()
+            .unwrap();
+        let snapshot = InMemoryGrantSnapshot::new();
+        snapshot.set(
+            GrantScopeKey::from_scope(&core_scope),
+            grants(&[("translate.backend", serde_json::json!({}))]),
+        );
+        snapshot.set(
+            GrantScopeKey::from_scope(&third_party_scope),
+            grants(&[("translate.backend", serde_json::json!({}))]),
+        );
+        let gate = gate_with(Arc::new(snapshot));
+
+        // Third-party bundle is denied NotGranted even when a grant row exists.
+        assert_eq!(
+            gate.authorize(
+                &third_party_scope,
+                PermissionId::TranslateBackend,
+                ResourceRef::AppScoped(AppScopedResource::None),
+            )
+            .unwrap_err(),
+            Denied::NotGranted
+        );
+
+        // Core bundle is authorized up to the 60/min ceiling, then rate-limited.
+        for _ in 0..60 {
+            gate.authorize(
+                &core_scope,
+                PermissionId::TranslateBackend,
+                ResourceRef::AppScoped(AppScopedResource::None),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            gate.authorize(
+                &core_scope,
+                PermissionId::TranslateBackend,
+                ResourceRef::AppScoped(AppScopedResource::None),
+            )
+            .unwrap_err(),
+            Denied::RateLimited
         );
     }
 }

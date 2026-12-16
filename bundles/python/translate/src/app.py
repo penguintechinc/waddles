@@ -1,119 +1,142 @@
-"""`!translate <target-lang> <text>` -> an AI translation (Waddles v2 port, stateless).
+"""`!translate <target-lang> <text>` -> multi-provider translation bundle.
 
-Ported forward from the v2 `translate_interaction_module`'s WaddleAI provider: same instruction
-("professional translator ... return ONLY the translation") and same auto-detect-the-source
-behaviour (the v2 two-call detect-then-translate flow is folded into one prompt -- the host
-rate limits `ai.generate` to 10 calls/60 s, so one call per command).
+Delegates actual translation execution to the trusted service bundle
+`penguintechinc.waddles.translate-service`:
+- Free comparison (`free_compare`, default): runs self-hosted LibreTranslate +
+  free GoogleTrans side by side.
+- Paid Google Cloud Translation v2 (`google_cloud`): selected when opted into
+  Google Cloud billing/API credentials.
+- Opt-in TranslateGemma (`enable_translategemma`): strongly recommended AI
+  reconciliation over placeholder-masked text + translation library outputs.
 
-The model is called through `waddle_sdk.ai.generate` (the `ai.generate` permission, `stage-next`
-world, **process stage only** -- so the call happens in `transform()`, and `dispatch()` is a pure
-relay). The model is HOST-controlled (`gemma4:e2b` for `json=False`, as used here); a bundle can't
-name or override it. Activation-gated only -- no feature flag: the platform's installed -> enabled
--> activated check decides whether this bundle runs.
-
-Fail loud: every `waddle_sdk.ai` refusal (`contains_pii`, `rate_limited`, `not_granted`,
-unavailable model, ...) becomes a clear chat reply AND a raise in `dispatch()` -- never a canned or
-empty translation. Missing/invalid language or text is a usage reply (`CommandUsageError`).
-
-PII-free logs: only platform, op, target language, and input/output LENGTHS are logged -- never
-the typed text, the translation, `event.actor`, or an exception message. The host additionally
-REJECTS prompts carrying emails/phones/@handles/tokens (`contains_pii`); that is surfaced to the
-caller as a "remove personal info" reply.
-
-Output safety: the model completion and the typed language token echoed in the usage reply are
-untrusted, so both go through `waddle_sdk.safe_text.sanitize_user_text` LAST (no `allow_tokens`:
-model output is never a host-minted mention; `lang` is `_LANG_RE`-validated and emitted as-is).
-The reply always starts with the fixed `[<lang>] ` prefix, so a completion like `/ban x` can never
-lead it (a chat-command lead guard is unnecessary here; pinned by
-`test_model_completion_can_never_lead_the_reply`).
+All usernames, `{user:<uuid>}` tokens, `@mentions`, custom emotes, ASCII
+emoticons, commands, URLs, emails, and code blocks are masked locally in
+[`platform_codes`] BEFORE leaving this bundle, and restored AFTER untrusted
+provider output passes `sanitize_user_text`.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, NoReturn
 
-from waddle_sdk import ai, log, relay
+from platform_codes import (
+    MaskConfig,
+    has_translatable_content,
+    mask_platform_codes,
+    restore_placeholders,
+)
+from waddle_sdk import log, relay, tool
 from waddle_sdk.command import VERBS, CommandSpec, CommandUsageError, parse_command
 from waddle_sdk.flask_core.stream_pipeline import PlatformEvent, StageEnvelope
 from waddle_sdk.safe_text import sanitize_user_text
 
 SPEC = CommandSpec(name="translate")
+SERVICE_APP_ID = "penguintechinc.waddles.translate-service"
 
-#: Chat-sized bounds: the input fits comfortably under the host's ~2000-token prompt bound, and
-#: the reply under Twitch's 500-char message limit once prefixed.
 MAX_TEXT_LEN = 400
 MAX_REPLY_LEN = 450
-MAX_COMPLETION_TOKENS = 256
-#: Low temperature -- translation should be faithful, not creative.
-TEMPERATURE = 0.2
 
 _LANG_RE = re.compile(r"^[A-Za-z][A-Za-z_-]{1,31}$")
-_USAGE = (
-    "Usage: !translate <target-language> <text>  (e.g. !translate spanish good morning)"
+_USAGE = "Usage: !translate <target-language> <text>  (e.g. !translate spanish good morning)"
+
+_LANG_ALIASES: dict[str, str] = {
+    "arabic": "ar",
+    "chinese": "zh",
+    "czech": "cs",
+    "danish": "da",
+    "dutch": "nl",
+    "english": "en",
+    "finnish": "fi",
+    "french": "fr",
+    "german": "de",
+    "greek": "el",
+    "hebrew": "he",
+    "hindi": "hi",
+    "hungarian": "hu",
+    "indonesian": "id",
+    "italian": "it",
+    "japanese": "ja",
+    "korean": "ko",
+    "norwegian": "no",
+    "polish": "pl",
+    "portuguese": "pt",
+    "romanian": "ro",
+    "russian": "ru",
+    "spanish": "es",
+    "swedish": "sv",
+    "thai": "th",
+    "turkish": "tr",
+    "ukrainian": "uk",
+    "vietnamese": "vi",
+}
+
+_VALID_PROVIDERS = frozenset(
+    {"auto", "free_compare", "google_cloud", "libretranslate", "googletrans"}
 )
 
 _ERROR_MESSAGES: dict[str, str] = {
-    "contains_pii": (
-        "I can't translate that -- it looks like it contains personal info "
-        "(an email, phone number, @mention or similar). Remove it and try again."
-    ),
-    "rate_limited": "Translation is busy right now, please try again in a minute.",
+    "invalid_args": "Invalid translation request.",
+    "not_granted": "Translation service is not enabled or missing required credentials for this community.",
+    "forbidden": "Translation service permission denied.",
+    "timeout": "Translation timed out, please try again.",
+    "pool_exhausted": "Translation service is busy right now, please try again shortly.",
+    "target_unavailable": "Translation service is temporarily unavailable, please try again later.",
     "too_long": f"That text is too long to translate (max {MAX_TEXT_LEN} characters).",
-    "unavailable": "Translation is unavailable right now (the AI model is unreachable), try later.",
-    "not_granted": "Translation is not enabled for this community (AI capability not granted).",
-    "filtered": "The model couldn't produce a translation for that text.",
+    "empty": "Translation service returned no usable output.",
 }
 _GENERIC_ERROR = "Translation failed due to an internal error, please try again later."
 
 
-def build_prompt(target_lang: str, text: str) -> str:
-    """Build the single translate prompt (v2 wording; source language auto-detected)."""
-    return (
-        "You are a professional translator. Detect the language of the text between the "
-        f"<text> tags and translate it into {target_lang}. "
-        "Return ONLY the translation, nothing else -- no quotes, notes or explanations.\n"
-        f"<text>{text}</text>"
-    )
+def normalize_target_lang(raw: str) -> str:
+    """Resolve friendly language names (`spanish` -> `es`) or keep validated ISO codes."""
+    lowered = raw.strip().lower()
+    return _LANG_ALIASES.get(lowered, lowered)
+
+
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("translate.invalid_community_config")
+        return {}
+
+
+def _mask_config_from(cfg: dict[str, Any]) -> MaskConfig:
+    raw_emotes = cfg.get("custom_emotes")
+    extra: frozenset[str] = frozenset()
+    if isinstance(raw_emotes, list):
+        extra = frozenset(e.strip() for e in raw_emotes if isinstance(e, str) and e.strip())
+    return MaskConfig(custom_emotes=extra)
 
 
 def _clean_reply(raw: str) -> str:
-    """Collapse the completion to one bounded chat line (it is untrusted model text)."""
+    """Collapse output onto one bounded chat line."""
     one_line = " ".join(raw.split())
     if len(one_line) > MAX_REPLY_LEN:
         one_line = one_line[: MAX_REPLY_LEN - 1].rstrip() + "…"
     return one_line
 
 
-def _error_key(exc: ai.AiError) -> str:
-    """Map a `waddle_sdk.ai` exception onto a stable, PII-free error key."""
-    if isinstance(exc, ai.DeniedError):
-        return exc.code if exc.code in _ERROR_MESSAGES else "generic"
-    if isinstance(exc, ai.TooManyTokensError):
-        return "too_long"
-    if isinstance(exc, ai.UnavailableError):
-        return "unavailable"
-    if isinstance(exc, ai.ContentFilteredError):
-        return "filtered"
-    return "generic"
-
-
 def _parse(rest: str) -> tuple[str, str]:
-    """Return `(target_lang, text)` from the text after `!translate`.
-
-    Grammar extension (same as `compliment`'s positional target): the first token is a language,
-    which has no slot in the shared `parse_command` grammar, so only the bare / verb shapes are
-    delegated to it.
-
-    Raises:
-        CommandUsageError: Missing/invalid language, missing text, or text over `MAX_TEXT_LEN`.
-    """
+    """Parse `!translate <target-language> <text>`, returning `(display_lang, text)`."""
     if not rest:
         parse_command(f"!{SPEC.name}", SPEC)
         raise CommandUsageError(_USAGE)
     tok1, _, tail = rest.partition(" ")
     if tok1.lower() in VERBS:
-        parse_command(f"!{SPEC.name} {rest}", SPEC)  # may raise its own usage error
+        parse_command(f"!{SPEC.name} {rest}", SPEC)
         raise CommandUsageError(_USAGE)
     if not _LANG_RE.match(tok1):
         raise CommandUsageError(
@@ -128,12 +151,7 @@ def _parse(rest: str) -> tuple[str, str]:
 
 
 async def transform(event: PlatformEvent) -> PlatformEvent | None:
-    """Implement `process-stage.transform`: match `!translate`, call the AI host, build the reply.
-
-    Returns `None` for a non-matching payload. Every other outcome
-    (usage, success, AI refusal) is forwarded with a `command` of `usage`/`translate`/`error` --
-    never silently dropped.
-    """
+    """Match `!translate`, mask platform codes, invoke `translate-service`, and restore."""
     text = event.payload.get("text")
     if not isinstance(text, str):
         return None
@@ -145,49 +163,71 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
     command = "translate"
     reply: str
     try:
-        lang, body = _parse(rest.strip())
+        display_lang, body = _parse(rest.strip())
     except CommandUsageError as exc:
         command, reply = "usage", str(exc)
         log.info("translate.usage", platform=event.platform)
     else:
-        try:
-            raw = await ai.generate(
-                build_prompt(lang, body),
-                max_tokens=MAX_COMPLETION_TOKENS,
-                temperature=TEMPERATURE,
-                json=False,
-            )
-        except ai.AiError as exc:
-            key = _error_key(exc)
-            command = "error"
-            reply = _ERROR_MESSAGES.get(key, _GENERIC_ERROR)
-            # Type + stable key only -- never the exception message, prompt or text.
-            log.error(
-                "translate.ai_error",
-                platform=event.platform,
-                error=type(exc).__name__,
-                reason=key,
-                lang=lang,
-                input_len=len(body),
-            )
+        cfg = _community_config()
+        provider_mode = str(cfg.get("translation_provider") or "free_compare").strip().lower()
+        if provider_mode not in _VALID_PROVIDERS:
+            provider_mode = "free_compare"
+        enable_gemma = bool(cfg.get("enable_translategemma", False))
+        target_iso = normalize_target_lang(display_lang)
+
+        mask = mask_platform_codes(body, _mask_config_from(cfg))
+        if not has_translatable_content(mask):
+            reply = f"[{display_lang}] {restore_placeholders(mask.masked_text, mask.entries)}"
+            log.info("translate.placeholders_only", platform=event.platform, lang=target_iso)
         else:
-            cleaned = _clean_reply(raw)
-            if not cleaned:
-                command, reply = "error", _ERROR_MESSAGES["filtered"]
+            try:
+                res = await tool.invoke(
+                    SERVICE_APP_ID,
+                    "translate.text",
+                    {
+                        "masked_text": mask.masked_text,
+                        "placeholders": mask.safe_placeholders,
+                        "target_lang": target_iso,
+                        "provider_mode": provider_mode,
+                        "enable_translategemma": enable_gemma,
+                    },
+                )
+            except tool.ToolError as exc:
+                command = "error"
+                reply = _ERROR_MESSAGES.get(exc.code, _GENERIC_ERROR)
                 log.error(
-                    "translate.empty_completion",
+                    "translate.service_error",
                     platform=event.platform,
-                    lang=lang,
+                    code=exc.code,
+                    lang=target_iso,
+                    provider_mode=provider_mode,
+                    gemma=enable_gemma,
+                    input_len=len(mask.masked_text),
                 )
             else:
-                reply = f"[{lang}] {sanitize_user_text(cleaned)}"
-                log.info(
-                    "translate.transform matched",
-                    platform=event.platform,
-                    lang=lang,
-                    input_len=len(body),
-                    output_len=len(cleaned),
-                )
+                translated = str(res.get("translated_text") or "")
+                restored = restore_placeholders(translated, mask.entries)
+                cleaned = _clean_reply(restored)
+                if not cleaned:
+                    command, reply = "error", _ERROR_MESSAGES["empty"]
+                    log.error(
+                        "translate.empty_result",
+                        platform=event.platform,
+                        lang=target_iso,
+                    )
+                else:
+                    reply = f"[{display_lang}] {cleaned}"
+                    log.info(
+                        "translate.transform matched",
+                        platform=event.platform,
+                        lang=target_iso,
+                        provider_used=res.get("provider_used"),
+                        gemma_used=bool(res.get("gemma_used", False)),
+                        cached=bool(res.get("cached", False)),
+                        placeholder_count=len(mask.entries),
+                        input_len=len(mask.masked_text),
+                        output_len=len(cleaned),
+                    )
 
     return PlatformEvent(
         platform=event.platform,
@@ -199,12 +239,11 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
 
 
 class DispatchResult:
-    """`waddle_transports.TransportResult`-shaped result -- see `pyping`'s own `app.py`."""
+    """`waddle_transports.TransportResult`-shaped result for `action-stage.dispatch`."""
 
     __slots__ = ("detail", "http_status", "sub_type", "transport")
 
     def __init__(self, *, transport: str, detail: str) -> None:
-        """Record which provider the reply was relayed to, and a short detail string."""
         self.transport = transport
         self.detail = detail
         self.sub_type = None
@@ -212,30 +251,22 @@ class DispatchResult:
 
 
 def _fail(detail: str) -> NoReturn:
-    """Raise after the user-facing error reply was relayed, so the failure is never silent."""
     raise RuntimeError(f"translate failed: {detail}")
 
 
 async def dispatch(
     envelope: StageEnvelope, config: dict[str, Any], *, http_client: Any
 ) -> DispatchResult:
-    """Implement `action-stage.dispatch`: relay the reply `transform()` already built.
-
-    Raises:
-        ValueError: The envelope's payload has no `channel_id`.
-        RuntimeError: `transform()` recorded an AI failure (the error reply is relayed first).
-    """
+    """Relay the pre-built reply and raise after relaying on recorded failures."""
     payload = envelope.event.payload
     channel_id = payload.get("channel_id")
     if not channel_id:
-        raise ValueError(
-            "translate reply requires a channel_id from the inbound chat.message"
-        )
+        raise ValueError("translate reply requires a channel_id from the inbound chat.message")
 
     provider = envelope.event.platform
     command = payload.get("command", "translate")
     await relay.push(provider, {"channel": channel_id, "text": payload.get("text", "")})
     log.info("translate.dispatch relayed", platform=provider, command=command)
     if command == "error":
-        _fail("ai host refused or failed (error reply relayed)")
+        _fail("translate service refused or failed (error reply relayed)")
     return DispatchResult(transport=provider, detail=str(command))

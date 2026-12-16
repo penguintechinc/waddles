@@ -555,6 +555,27 @@ impl FeatureGate for OverlaySurfacesGate {
     }
 }
 
+/// Default-OFF PostHog flag gating the bundle `translate-backend` host capability
+/// (`translate.libretranslate.*` and `translate.llm.refine` for `translate-service`).
+pub const TRANSLATE_BACKEND_FLAG: &str = "waddles.translate-backend";
+
+/// Production [`FeatureGate`] for [`TRANSLATE_BACKEND_FLAG`] -- plain read of
+/// `LicenseClient::flag_enabled` (fail-closed default).
+pub struct TranslateBackendGate(Arc<LicenseClient>);
+
+impl TranslateBackendGate {
+    /// Creates a gate backed by `client`.
+    pub fn new(client: Arc<LicenseClient>) -> Self {
+        Self(client)
+    }
+}
+
+impl FeatureGate for TranslateBackendGate {
+    fn enabled<'a>(&'a self) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move { self.0.flag_on(TRANSLATE_BACKEND_FLAG).await })
+    }
+}
+
 /// Production [`crate::ai::TierSource`] -- the deployment license tier from
 /// `LicenseClient::tier` (last-known cached value within grace; `Free` when never
 /// seen/expired, so the AI capability fails closed; `Enterprise` under domain bypass).

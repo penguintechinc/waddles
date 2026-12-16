@@ -601,9 +601,14 @@ pub struct StageCapabilities<K: KvBackend = redis::aio::ConnectionManager> {
     media: Option<MediaWiring>,
     /// `None` until [`Self::with_surface`] -- `surface.publish` denies `not_implemented` then.
     surface: Option<crate::surface::SurfaceWiring>,
+    /// `None` until [`Self::with_translate`] -- `translate.*` denies `not_implemented` then.
+    translate: Option<crate::translate::TranslateWiring>,
     /// The instant this invocation's executor deadline expires, set with
     /// [`Self::with_media`]; bounds the synchronous image call.
     media_deadline: Option<std::time::Instant>,
+    /// The instant this invocation's executor deadline expires, set with
+    /// [`Self::with_translate`]; bounds translate-backend calls.
+    translate_deadline: Option<std::time::Instant>,
     /// The HOST-derived identity facts of THIS invocation (who triggered it,
     /// which mentions its message carried) -- built by `crate::spine` from the
     /// event it delivered, never from guest input. Paired with [`Self::identity`]
@@ -746,7 +751,9 @@ impl<K: KvBackend> StageCapabilities<K> {
             ai_deadline: None,
             media: None,
             surface: None,
+            translate: None,
             media_deadline: None,
+            translate_deadline: None,
             invocation_identity: None,
             verified_scope: None,
             bundle_config: None,
@@ -988,6 +995,503 @@ impl<K: KvBackend> StageCapabilities<K> {
     pub fn with_surface(mut self, surface: crate::surface::SurfaceWiring) -> Self {
         self.surface = Some(surface);
         self
+    }
+
+    /// Attaches the `translate-backend` wiring (`LIBRETRANSLATE_BASE_URL` /
+    /// `TRANSLATEGEMMA_BASE_URL` + default-OFF `waddles.translate-backend` flag).
+    pub fn with_translate(
+        mut self,
+        translate: crate::translate::TranslateWiring,
+        deadline: std::time::Instant,
+    ) -> Self {
+        self.translate = Some(translate);
+        self.translate_deadline = Some(deadline);
+        self
+    }
+
+    /// Validates an operator-supplied or guest-supplied language code (`2..=16`
+    /// ASCII alphanumeric/`-`/`_` chars, or `"auto"` when `allow_auto`).
+    fn validate_lang_code(raw: &str, field: &str, allow_auto: bool) -> Result<String, HostResultError> {
+        let trimmed = raw.trim();
+        let valid_chars = trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid_chars || trimmed.len() < 2 || trimmed.len() > 16 {
+            return Err(denied(
+                "invalid_args",
+                format!("{field} must be a 2..=16 char ISO language code"),
+            ));
+        }
+        if !allow_auto && trimmed.eq_ignore_ascii_case("auto") {
+            return Err(denied("invalid_args", "target_lang must not be \"auto\""));
+        }
+        Ok(trimmed.to_string())
+    }
+
+    fn translate_map_refusal(
+        op: &'static str,
+        provider: &'static str,
+        started: std::time::Instant,
+        refusal: PromptRefusal,
+    ) -> HostResultError {
+        let elapsed = started.elapsed().as_secs_f64();
+        match refusal {
+            PromptRefusal::Empty => {
+                crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, elapsed);
+                denied("invalid_args", "text/prompt must not be empty")
+            }
+            PromptRefusal::TooManyTokens(bound) => {
+                crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, elapsed);
+                denied(
+                    "invalid_args",
+                    format!("prompt exceeds token bound ({bound})"),
+                )
+            }
+            PromptRefusal::ContainsPii(category) => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::PII_REJECTED,
+                    elapsed,
+                );
+                denied(
+                    Denied::ContainsPii.reason_str(),
+                    format!("input contains {category}; mask personal data before calling {op}"),
+                )
+            }
+            PromptRefusal::GuardUnavailable => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::BACKEND_ERROR,
+                    elapsed,
+                );
+                denied("backend", "translate prompt guard unavailable")
+            }
+        }
+    }
+
+    fn translate_map_backend_error(
+        op: &'static str,
+        provider: &'static str,
+        started: std::time::Instant,
+        err: crate::translate::TranslateBackendError,
+    ) -> HostResultError {
+        let elapsed = started.elapsed().as_secs_f64();
+        match err {
+            crate::translate::TranslateBackendError::ToolCall => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::CONTENT_FILTERED,
+                    elapsed,
+                );
+                tracing::error!(
+                    op,
+                    provider,
+                    "translate-backend: model emitted a tool call on a text-only surface"
+                );
+                denied("content_filtered", "the model produced no usable text")
+            }
+            crate::translate::TranslateBackendError::Unavailable(msg) => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::UNAVAILABLE,
+                    elapsed,
+                );
+                tracing::warn!(op, provider, error = %msg, "translate-backend unavailable");
+                denied("unavailable", msg)
+            }
+            crate::translate::TranslateBackendError::Backend(msg) => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::BACKEND_ERROR,
+                    elapsed,
+                );
+                tracing::error!(op, provider, error = %msg, "translate-backend error");
+                denied("backend", msg)
+            }
+        }
+    }
+
+    async fn prepare_translate_call(
+        &self,
+        op: &'static str,
+        provider: &'static str,
+        ceiling: std::time::Duration,
+        started: std::time::Instant,
+    ) -> Result<(&crate::translate::TranslateWiring, std::time::Duration), HostResultError> {
+        if let Err(err) = self.gate.authorize(
+            &self.gate_scope(),
+            PermissionId::TranslateBackend,
+            ResourceRef::AppScoped(AppScopedResource::None),
+        ) {
+            crate::translate::record_call(
+                op,
+                provider,
+                crate::translate::outcome::DENIED,
+                started.elapsed().as_secs_f64(),
+            );
+            return Err(denied_from_gate(err));
+        }
+
+        let Some(wiring) = &self.translate else {
+            return Err(denied(
+                "not_implemented",
+                "translate-backend capability is not provisioned in this deployment",
+            ));
+        };
+        if !wiring.flag.enabled().await {
+            crate::translate::record_call(
+                op,
+                provider,
+                crate::translate::outcome::FEATURE_DISABLED,
+                started.elapsed().as_secs_f64(),
+            );
+            return Err(denied(
+                "feature_disabled",
+                "translate-backend capability is disabled (waddles.translate-backend is OFF)",
+            ));
+        }
+
+        let remaining = self
+            .translate_deadline
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+            .unwrap_or(ceiling);
+        let budget = remaining
+            .saturating_sub(crate::translate::DEADLINE_MARGIN)
+            .min(ceiling);
+        if budget < crate::translate::MIN_CALL_BUDGET {
+            crate::translate::record_call(
+                op,
+                provider,
+                crate::translate::outcome::DEADLINE,
+                started.elapsed().as_secs_f64(),
+            );
+            return Err(denied(
+                "unavailable",
+                "too little of the invocation deadline remains for translate-backend",
+            ));
+        }
+        Ok((wiring, budget))
+    }
+
+    /// Runs a backend future inside both the shared concurrency semaphore and one
+    /// deadline-clamped timeout.
+    async fn run_guarded_translate<F, Fut, T>(
+        wiring: &crate::translate::TranslateWiring,
+        budget: std::time::Duration,
+        op: &'static str,
+        provider: &'static str,
+        started: std::time::Instant,
+        work: F,
+    ) -> Result<T, HostResultError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T, crate::translate::TranslateBackendError>>,
+    {
+        let guarded = async {
+            let _permit = wiring.concurrency.acquire().await;
+            work().await
+        };
+        match tokio::time::timeout(budget, guarded).await {
+            Err(_elapsed) => {
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::TIMEOUT,
+                    started.elapsed().as_secs_f64(),
+                );
+                tracing::warn!(
+                    op,
+                    provider,
+                    budget_ms = budget.as_millis() as u64,
+                    "translate-backend call exceeded its deadline-clamped timeout"
+                );
+                Err(denied("unavailable", "translate-backend call timed out"))
+            }
+            Ok(Err(err)) => Err(Self::translate_map_backend_error(op, provider, started, err)),
+            Ok(Ok(val)) => Ok(val),
+        }
+    }
+
+    /// `translate.libretranslate.translate` / `translate.libretranslate.detect` /
+    /// `translate.llm.refine` (`wit/waddle-bundle/translate.wit`).
+    async fn handle_translate(
+        &self,
+        call: &HostCallBody,
+    ) -> Result<serde_json::Value, HostResultError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LtTranslateArgs {
+            text: String,
+            #[serde(default)]
+            source_lang: Option<String>,
+            target_lang: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LtDetectArgs {
+            text: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LlmRefineArgs {
+            prompt: String,
+            #[serde(default)]
+            max_tokens: Option<u32>,
+            #[serde(default)]
+            temperature: Option<f64>,
+        }
+
+        let started = std::time::Instant::now();
+        match call.op.as_str() {
+            "translate.libretranslate.translate" => {
+                let op = crate::translate::op_label::LIBRETRANSLATE_TRANSLATE;
+                let provider = crate::translate::provider_label::LIBRETRANSLATE;
+                let args: LtTranslateArgs =
+                    serde_json::from_value(call.args.clone()).map_err(|_| {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        denied("invalid_args", "malformed translate.libretranslate.translate args")
+                    })?;
+                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty() {
+                    crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                    return Err(denied(
+                        "invalid_args",
+                        "text must be non-empty and within 8192 bytes",
+                    ));
+                }
+                let source = match args.source_lang.as_deref() {
+                    Some(raw) => Some(Self::validate_lang_code(raw, "source_lang", true)?),
+                    None => None,
+                };
+                let target = Self::validate_lang_code(&args.target_lang, "target_lang", false)?;
+
+                let lt_timeout = self
+                    .translate
+                    .as_ref()
+                    .map(|w| w.libretranslate_timeout)
+                    .unwrap_or_else(|| std::time::Duration::from_secs(5));
+                let (wiring, budget) = self
+                    .prepare_translate_call(op, provider, lt_timeout, started)
+                    .await?;
+
+                crate::ai::check_pii(&args.text)
+                    .map_err(|r| Self::translate_map_refusal(op, provider, started, r))?;
+
+                let Some(backend) = wiring.libretranslate.as_ref() else {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::UNAVAILABLE,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(denied("unavailable", "LibreTranslate endpoint is not configured"));
+                };
+                let translated = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                    backend.translate(&args.text, source.as_deref(), &target)
+                })
+                .await?;
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::OK,
+                    started.elapsed().as_secs_f64(),
+                );
+                tracing::debug!(
+                    op,
+                    provider,
+                    target_lang = %target,
+                    input_bytes = args.text.len(),
+                    output_bytes = translated.len(),
+                    "translate-backend served"
+                );
+                Ok(serde_json::json!({ "translated_text": translated }))
+            }
+            "translate.libretranslate.detect" => {
+                let op = crate::translate::op_label::LIBRETRANSLATE_DETECT;
+                let provider = crate::translate::provider_label::LIBRETRANSLATE;
+                let args: LtDetectArgs =
+                    serde_json::from_value(call.args.clone()).map_err(|_| {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        denied("invalid_args", "malformed translate.libretranslate.detect args")
+                    })?;
+                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty() {
+                    crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                    return Err(denied(
+                        "invalid_args",
+                        "text must be non-empty and within 8192 bytes",
+                    ));
+                }
+
+                let lt_timeout = self
+                    .translate
+                    .as_ref()
+                    .map(|w| w.libretranslate_timeout)
+                    .unwrap_or_else(|| std::time::Duration::from_secs(5));
+                let (wiring, budget) = self
+                    .prepare_translate_call(op, provider, lt_timeout, started)
+                    .await?;
+
+                crate::ai::check_pii(&args.text)
+                    .map_err(|r| Self::translate_map_refusal(op, provider, started, r))?;
+
+                let Some(backend) = wiring.libretranslate.as_ref() else {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::UNAVAILABLE,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(denied("unavailable", "LibreTranslate endpoint is not configured"));
+                };
+                let detected = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                    backend.detect(&args.text)
+                })
+                .await?;
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::OK,
+                    started.elapsed().as_secs_f64(),
+                );
+                tracing::debug!(
+                    op,
+                    provider,
+                    detected_lang = %detected.language,
+                    "translate-backend detect served"
+                );
+                Ok(serde_json::json!({
+                    "language": detected.language,
+                    "confidence": detected.confidence,
+                }))
+            }
+            "translate.llm.refine" => {
+                let op = crate::translate::op_label::LLM_REFINE;
+                let provider = crate::translate::provider_label::TRANSLATEGEMMA;
+                let args: LlmRefineArgs =
+                    serde_json::from_value(call.args.clone()).map_err(|_| {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        denied("invalid_args", "malformed translate.llm.refine args")
+                    })?;
+                let max_tokens = match args.max_tokens {
+                    None => crate::translate::DEFAULT_REFINE_TOKENS,
+                    Some(0) => {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        return Err(denied("invalid_args", "max_tokens must be >= 1"));
+                    }
+                    Some(n) if n > crate::translate::MAX_REFINE_TOKENS => {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        return Err(denied(
+                            "invalid_args",
+                            format!(
+                                "max_tokens exceeds {}",
+                                crate::translate::MAX_REFINE_TOKENS
+                            ),
+                        ));
+                    }
+                    Some(n) => n,
+                };
+                let temperature = match args.temperature {
+                    None => crate::translate::DEFAULT_REFINE_TEMPERATURE,
+                    Some(t)
+                        if t.is_finite()
+                            && (0.0..=crate::translate::MAX_REFINE_TEMPERATURE).contains(&t) =>
+                    {
+                        t
+                    }
+                    Some(_) => {
+                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        return Err(denied(
+                            "invalid_args",
+                            format!(
+                                "temperature must be a finite number in 0.0..={}",
+                                crate::translate::MAX_REFINE_TEMPERATURE
+                            ),
+                        ));
+                    }
+                };
+
+                let llm_timeout = self
+                    .translate
+                    .as_ref()
+                    .map(|w| w.llm_timeout)
+                    .unwrap_or_else(|| std::time::Duration::from_secs(8));
+                let (wiring, budget) = self
+                    .prepare_translate_call(op, provider, llm_timeout, started)
+                    .await?;
+
+                let prepared = crate::ai::prepare_with_system(
+                    &args.prompt,
+                    crate::translate::TRANSLATE_SYSTEM_PREAMBLE,
+                    false,
+                )
+                .map_err(|r| Self::translate_map_refusal(op, provider, started, r))?;
+
+                let Some(backend) = wiring.llm.as_ref() else {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::UNAVAILABLE,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(denied("unavailable", "TranslateGemma endpoint is not configured"));
+                };
+                let req = crate::translate::RefineRequest {
+                    messages: prepared.messages,
+                    max_tokens,
+                    temperature,
+                };
+                let raw = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                    backend.refine(&req)
+                })
+                .await?;
+                let text = ai::sanitize_completion(&raw).map_err(|_| {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::BACKEND_ERROR,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    denied("backend", "translate completion guard unavailable")
+                })?;
+                if text.is_empty() {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::CONTENT_FILTERED,
+                        started.elapsed().as_secs_f64(),
+                    );
+                    return Err(denied(
+                        "content_filtered",
+                        "the model produced no usable translation",
+                    ));
+                }
+                let seconds = started.elapsed().as_secs_f64();
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::OK,
+                    seconds,
+                );
+                tracing::debug!(
+                    op,
+                    provider,
+                    model = %backend.model(),
+                    latency_ms = (seconds * 1000.0) as u64,
+                    "translate-backend llm.refine served"
+                );
+                Ok(serde_json::json!({ "text": text }))
+            }
+            _ => Err(denied(
+                "unknown_op",
+                format!("translate op {:?} not supported", call.op),
+            )),
+        }
     }
 
     /// `surface.publish`: community and app id come from the host-verified scope, never args.
@@ -4789,6 +5293,10 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
             CapabilityKind::Db if call.op.starts_with("surface.") => {
                 self.handle_surface(&call).await
             }
+            // `translate.*` (translate-backend): own handler, never `storage.tables`.
+            CapabilityKind::Db if call.op.starts_with("translate.") => {
+                self.handle_translate(&call).await
+            }
             CapabilityKind::Db => self.handle_db(&call).await,
             // `enabled` is wired to a real `penguin_licensing::
             // LicenseClient` (`crate::license::resolve_flag`) -- see
@@ -6926,3 +7434,7 @@ mod platform_table_tests;
 #[cfg(test)]
 #[path = "capabilities_object_storage_tests.rs"]
 mod object_storage_tests;
+
+#[cfg(test)]
+#[path = "capabilities_translate_tests.rs"]
+mod translate_tests;

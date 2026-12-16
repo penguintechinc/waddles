@@ -180,6 +180,59 @@ fn link_stage_tools_imports(linker: &mut Linker<ExecState>) -> Result<(), Execut
     Ok(())
 }
 
+/// `world stage-tools-translate`'s generated bindings: `stage-tools` plus the
+/// `translate-backend` import (`wit/waddle-bundle/translate.wit`). Every shared
+/// interface is remapped onto the existing bindings so only `translate-backend`
+/// is generated fresh.
+pub mod stage_tools_translate_world {
+    wasmtime::component::bindgen!({
+        path: "../../wit/waddle-bundle",
+        world: "stage-tools-translate",
+        imports: { default: async },
+        exports: { default: async },
+        additional_derives: [serde::Serialize, serde::Deserialize],
+        with: {
+            "waddle:bundle/types@1.0.0": super::waddle::bundle::types,
+            "waddle:bundle/context-v2@1.0.0": super::stage_v2_world::waddle::bundle::context_v2,
+            "waddle:bundle/http@1.0.0": super::waddle::bundle::http,
+            "waddle:bundle/kv@1.0.0": super::waddle::bundle::kv,
+            "waddle:bundle/db@1.0.0": super::waddle::bundle::db,
+            "waddle:bundle/relay@1.0.0": super::waddle::bundle::relay,
+            "waddle:bundle/flags@1.0.0": super::waddle::bundle::flags,
+            "waddle:bundle/log@1.0.0": super::waddle::bundle::log,
+            "waddle:bundle/clock@1.0.0": super::waddle::bundle::clock,
+            "waddle:bundle/overlay@1.0.0": super::stage_next_world::waddle::bundle::overlay,
+            "waddle:bundle/reputation@1.0.0": super::stage_next_world::waddle::bundle::reputation,
+            "waddle:bundle/economy@1.0.0": super::stage_next_world::waddle::bundle::economy,
+            "waddle:bundle/identity@1.0.0": super::stage_next_world::waddle::bundle::identity,
+            "waddle:bundle/authz@1.0.0": super::stage_next_world::waddle::bundle::authz,
+            "waddle:bundle/platform-table@1.0.0":
+                super::stage_next_world::waddle::bundle::platform_table,
+            "waddle:bundle/object-storage@1.0.0":
+                super::stage_next_world::waddle::bundle::object_storage,
+            "waddle:bundle/ai@1.0.0": super::stage_next_world::waddle::bundle::ai,
+            "waddle:bundle/media@1.0.0": super::stage_next_world::waddle::bundle::media,
+            "waddle:bundle/metrics@1.0.0": super::stage_next_world::waddle::bundle::metrics,
+            "waddle:bundle/kv-v2@1.0.0": super::stage_next_world::waddle::bundle::kv_v2,
+            "waddle:bundle/db-v2@1.0.0": super::stage_next_world::waddle::bundle::db_v2,
+            "waddle:bundle/tool@1.0.0": super::stage_tools_world::waddle::bundle::tool,
+            "waddle:bundle/gameserver-net@1.0.0":
+                super::stage_tools_world::waddle::bundle::gameserver_net,
+            "waddle:bundle/tool-provider@1.0.0":
+                super::stage_tools_world::exports::waddle::bundle::tool_provider,
+        },
+    });
+}
+
+/// Links the `stage-tools-translate`-only host import (`translate-backend`).
+fn link_stage_tools_translate_imports(linker: &mut Linker<ExecState>) -> Result<(), ExecutorError> {
+    stage_tools_translate_world::waddle::bundle::translate_backend::add_to_linker::<
+        _,
+        HasExecState,
+    >(linker, |s| s)?;
+    Ok(())
+}
+
 /// Marker for the `stage-next`-only interfaces' `add_to_linker` (see
 /// [`stage_next_world`]).
 struct HasStageNextState;
@@ -365,9 +418,10 @@ pub fn build_linker(engine: &Engine) -> Result<Linker<ExecState>, ExecutorError>
     Stage::add_to_linker::<_, HasExecState>(&mut linker, |s| s)?;
     link_stage_next_imports(&mut linker)?;
     link_stage_v2_imports(&mut linker)?;
-    // Shared stage linker serves `stage-tools` providers too (inert for any
-    // component that does not import `tool`).
+    // Shared stage linker serves `stage-tools` and `stage-tools-translate`
+    // providers too (inert for any component that does not import them).
     link_stage_tools_imports(&mut linker)?;
+    link_stage_tools_translate_imports(&mut linker)?;
 
     Ok(linker)
 }
@@ -416,6 +470,15 @@ pub fn build_linker_for(
             link_stage_next_imports(&mut linker)?;
             link_stage_v2_imports(&mut linker)?;
             link_stage_tools_imports(&mut linker)?;
+        }
+        WitWorld::StageToolsTranslate => {
+            Stage::add_to_linker::<_, HasExecState>(&mut linker, |s| s)?;
+            link_stage_next_imports(&mut linker)?;
+            link_stage_v2_imports(&mut linker)?;
+            link_stage_tools_imports(&mut linker)?;
+            if manifest.may_link_translate_backend() {
+                link_stage_tools_translate_imports(&mut linker)?;
+            }
         }
         WitWorld::Connector => link_connector_imports(&mut linker, manifest)?,
         WitWorld::ConnectorTools => {
@@ -605,6 +668,21 @@ mod tests {
         );
         let _linker = build_linker_for(&engine, &granted)?;
         let ungranted = manifest("sha256:c1", WitWorld::ConnectorTools, &[]);
+        let _linker = build_linker_for(&engine, &ungranted)?;
+        Ok(())
+    }
+
+    #[test]
+    fn build_linker_for_stage_tools_translate_world_succeeds_with_and_without_grant(
+    ) -> Result<(), ExecutorError> {
+        let engine = build_engine(&test_config())?;
+        let granted = manifest(
+            "sha256:t1",
+            WitWorld::StageToolsTranslate,
+            &[crate::manifest::PERM_TRANSLATE_BACKEND],
+        );
+        let _linker = build_linker_for(&engine, &granted)?;
+        let ungranted = manifest("sha256:t2", WitWorld::StageToolsTranslate, &[]);
         let _linker = build_linker_for(&engine, &ungranted)?;
         Ok(())
     }

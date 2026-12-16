@@ -992,6 +992,9 @@ pub struct ProcessDeps<S: SpineOps> {
     /// `overlay.publish-surface` wiring (`crate::surface::build_surface_wiring`); `None` leaves
     /// `surface.publish` denying `not_implemented`.
     pub surface_wiring: Option<crate::surface::SurfaceWiring>,
+    /// `translate-backend` wiring (`crate::translate::build_translate_wiring`); `None` leaves
+    /// `translate.*` denying `not_implemented`.
+    pub translate_wiring: Option<crate::translate::TranslateWiring>,
     /// The tenant stream-DEK source (hub-api `KeyService` in production, the hard-gated
     /// dev/alpha KEK otherwise) [`handle_delivered`] decrypts inbound identity fields with.
     /// `None` is a deployment error, not an opt-out: an event that carries identity fields
@@ -1207,6 +1210,13 @@ pub(crate) fn build_stage_capabilities<S: SpineOps>(
     };
     let caps = match &deps.surface_wiring {
         Some(surface) => caps.with_surface(surface.clone()),
+        None => caps,
+    };
+    let caps = match &deps.translate_wiring {
+        Some(translate) => caps.with_translate(
+            translate.clone(),
+            std::time::Instant::now() + Duration::from_millis(deps.call_timeout_ms),
+        ),
         None => caps,
     };
     // Live per-community config for `get-context().config_json` (None when hub-api is not
@@ -2871,6 +2881,7 @@ mod tests {
             ai_wiring: None,
             media_wiring: None,
             surface_wiring: None,
+            translate_wiring: None,
             dek_provider: Some(crate::identity_crypto::test_support::dek_provider()),
         };
         (deps, metrics)

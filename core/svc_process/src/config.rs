@@ -380,6 +380,30 @@ pub struct CliConfig {
     /// `[1, 64]` by [`CliConfig::ai_max_concurrency`]).
     #[arg(long, env = "BUNDLE_AI_MAX_CONCURRENCY", default_value_t = 4)]
     pub ai_max_concurrency: usize,
+    /// Self-hosted LibreTranslate base URL (`http://libretranslate.libretranslate.svc.cluster.local:5000`).
+    /// Unset/empty leaves LibreTranslate unconfigured (`unavailable` on `translate-backend`).
+    #[arg(long, env = "LIBRETRANSLATE_BASE_URL")]
+    pub libretranslate_base_url: Option<String>,
+    /// Per-call timeout ceiling for LibreTranslate HTTP requests (clamped to `[200ms, 15s]`).
+    #[arg(long, env = "LIBRETRANSLATE_TIMEOUT_MS", default_value_t = 5000)]
+    pub libretranslate_timeout_ms: u64,
+    /// Self-hosted TranslateGemma base URL (Ollama/WaddleAI endpoint); empty/unset falls back to
+    /// `WADDLEAI_BASE_URL` only when explicitly set at wiring time, or leaves TranslateGemma unwired.
+    #[arg(long, env = "TRANSLATEGEMMA_BASE_URL")]
+    pub translategemma_base_url: Option<String>,
+    /// Model name passed to Ollama/WaddleAI for `translate.llm.refine`.
+    #[arg(long, env = "TRANSLATEGEMMA_MODEL", default_value = "translategemma:4b")]
+    pub translategemma_model: String,
+    /// Wire protocol spoken to `TRANSLATEGEMMA_BASE_URL`: `"ollama"` (`/api/chat`) or `"openai"`
+    /// (`/v1/chat/completions`).
+    #[arg(long, env = "TRANSLATEGEMMA_API_STYLE", default_value = "ollama")]
+    pub translategemma_api_style: String,
+    /// Per-call timeout ceiling for `translate.llm.refine` (clamped to `[500ms, 30s]`).
+    #[arg(long, env = "TRANSLATEGEMMA_TIMEOUT_MS", default_value_t = 8000)]
+    pub translategemma_timeout_ms: u64,
+    /// Process-wide cap on concurrent `translate-backend` calls (clamped to `[1, 64]`).
+    #[arg(long, env = "TRANSLATE_MAX_CONCURRENCY", default_value_t = 4)]
+    pub translate_max_concurrency: usize,
     /// S3 endpoint of the bundle bucket (SeaweedFS) the `media` capability writes
     /// finished products to, under the media-harness prefix (credentials come
     /// from `MEDIA_BUCKET_ACCESS_KEY_ID` / `MEDIA_BUCKET_SECRET_ACCESS_KEY`).
@@ -685,6 +709,21 @@ impl CliConfig {
         std::time::Duration::from_millis(self.ai_timeout_ms.clamp(100, 10_000))
     }
 
+    /// [`Self::libretranslate_timeout_ms`] clamped to `[200ms, 15s]`.
+    pub fn libretranslate_call_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.libretranslate_timeout_ms.clamp(200, 15_000))
+    }
+
+    /// [`Self::translategemma_timeout_ms`] clamped to `[500ms, 30s]`.
+    pub fn translategemma_call_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.translategemma_timeout_ms.clamp(500, 30_000))
+    }
+
+    /// [`Self::translate_max_concurrency`] clamped to `[1, 64]`.
+    pub fn translate_max_concurrency(&self) -> usize {
+        self.translate_max_concurrency.clamp(1, 64)
+    }
+
     /// [`Self::bundle_config_full_reconcile_minutes`] clamped to a 1-minute
     /// floor -- a misconfigured `0`/negative value must never hot-loop the
     /// full active-set re-read against the reader database.
@@ -760,6 +799,12 @@ pub struct Config {
     /// unprovisioned deployment must start; the capability then denies
     /// `not_implemented`. Empty is treated as unset.
     pub bundle_platform_table_password: Option<Secret>,
+    /// Optional API key sent to `LIBRETRANSLATE_BASE_URL` when authentication is enabled on the
+    /// in-cluster LibreTranslate deployment. Empty is treated as unset.
+    pub libretranslate_api_key: Option<Secret>,
+    /// Optional bearer token sent to `TRANSLATEGEMMA_BASE_URL` (e.g., WaddleAI internal auth).
+    /// Empty is treated as unset.
+    pub translategemma_api_key: Option<Secret>,
     /// The tenant stream-DEK source shared by every consumer (`crate::identity_crypto`),
     /// built ONCE at startup by `crate::run_with_shutdown` (`crate::build_dek_provider`) --
     /// it needs a live tokio runtime to open its lazy hub-api channel, so it cannot exist at
@@ -799,6 +844,14 @@ impl fmt::Debug for Config {
                     .bundle_platform_table_password
                     .as_ref()
                     .map(|_| Secret::new("")),
+            )
+            .field(
+                "libretranslate_api_key",
+                &self.libretranslate_api_key.as_ref().map(|_| Secret::new("")),
+            )
+            .field(
+                "translategemma_api_key",
+                &self.translategemma_api_key.as_ref().map(|_| Secret::new("")),
             )
             .field(
                 "bundle_economy_password",
@@ -863,6 +916,14 @@ impl Config {
             .ok()
             .filter(|s| !s.is_empty())
             .map(Secret::new);
+        let libretranslate_api_key = std::env::var("LIBRETRANSLATE_API_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(Secret::new);
+        let translategemma_api_key = std::env::var("TRANSLATEGEMMA_API_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(Secret::new);
         Ok(Self {
             cli,
             db_password,
@@ -874,6 +935,8 @@ impl Config {
             bundle_reputation_password,
             bundle_economy_password,
             bundle_platform_table_password,
+            libretranslate_api_key,
+            translategemma_api_key,
             identity_dek: std::sync::Arc::default(),
         })
     }
@@ -927,6 +990,8 @@ mod tests {
             "BUNDLE_REPUTATION_PASSWORD",
             "BUNDLE_ECONOMY_PASSWORD",
             "BUNDLE_PLATFORM_TABLE_PASSWORD",
+            "LIBRETRANSLATE_API_KEY",
+            "TRANSLATEGEMMA_API_KEY",
         ] {
             // SAFETY: serialized by ENV_LOCK, no concurrent readers/writers
             // of these specific variables within the test process.
@@ -1316,13 +1381,73 @@ mod tests {
         unsafe {
             std::env::set_var("DB_PASSWORD", "super-secret-db-pass");
             std::env::set_var("SERVICE_API_KEY", "super-secret-api-key");
+            std::env::set_var("LIBRETRANSLATE_API_KEY", "super-secret-lt-key");
+            std::env::set_var("TRANSLATEGEMMA_API_KEY", "super-secret-gemma-key");
         }
         let cli = CliConfig::parse_from(["svc-process"]);
         let cfg = Config::from_cli(cli).expect("secrets are set");
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("super-secret-db-pass"));
         assert!(!rendered.contains("super-secret-api-key"));
+        assert!(!rendered.contains("super-secret-lt-key"));
+        assert!(!rendered.contains("super-secret-gemma-key"));
         clear_secret_env();
+    }
+
+    #[test]
+    fn translate_knobs_default_and_clamp() {
+        let cli = CliConfig::parse_from(["svc-process"]);
+        assert!(cli.libretranslate_base_url.is_none());
+        assert!(cli.translategemma_base_url.is_none());
+        assert_eq!(cli.translategemma_model, "translategemma:4b");
+        assert_eq!(cli.translategemma_api_style, "ollama");
+        assert_eq!(
+            cli.libretranslate_call_timeout(),
+            std::time::Duration::from_millis(5000)
+        );
+        assert_eq!(
+            cli.translategemma_call_timeout(),
+            std::time::Duration::from_millis(8000)
+        );
+        assert_eq!(cli.translate_max_concurrency(), 4);
+
+        let clamped_low = CliConfig::parse_from([
+            "svc-process",
+            "--libretranslate-timeout-ms",
+            "1",
+            "--translategemma-timeout-ms",
+            "1",
+            "--translate-max-concurrency",
+            "0",
+        ]);
+        assert_eq!(
+            clamped_low.libretranslate_call_timeout(),
+            std::time::Duration::from_millis(200)
+        );
+        assert_eq!(
+            clamped_low.translategemma_call_timeout(),
+            std::time::Duration::from_millis(500)
+        );
+        assert_eq!(clamped_low.translate_max_concurrency(), 1);
+
+        let clamped_high = CliConfig::parse_from([
+            "svc-process",
+            "--libretranslate-timeout-ms",
+            "999999",
+            "--translategemma-timeout-ms",
+            "999999",
+            "--translate-max-concurrency",
+            "999",
+        ]);
+        assert_eq!(
+            clamped_high.libretranslate_call_timeout(),
+            std::time::Duration::from_millis(15_000)
+        );
+        assert_eq!(
+            clamped_high.translategemma_call_timeout(),
+            std::time::Duration::from_millis(30_000)
+        );
+        assert_eq!(clamped_high.translate_max_concurrency(), 64);
     }
 
     /// regression: the watermark read must never resolve to the replica host (-ro).

@@ -62,6 +62,15 @@ pub const FIRST_PARTY_GRANTS: &[FirstPartyGrant] = &[
         ],
         unfollowed_redirect_hosts: &[],
     },
+    FirstPartyGrant {
+        app_id: "penguintechinc.waddles.translate-service",
+        refs: &[
+            // Paid Google Cloud Translation API key (optional community BYOK `google_translate` connection),
+            // raw -- injected host-side into the `?key` query slot.
+            ("GOOGLE_TRANSLATE_API_KEY", "connection:google_translate#raw"),
+        ],
+        unfollowed_redirect_hosts: &[],
+    },
 ];
 
 /// The grant entry for `app_id`, if it is a first-party bundle.
@@ -390,5 +399,35 @@ mod tests {
             .resolve_for(&sc(1, 5), "penguintechinc.waddles.music-soundcloud")
             .unwrap();
         assert!(r.unfollowed_redirect_hosts.contains("api.soundcloud.com"));
+    }
+
+    #[test]
+    fn translate_service_receives_google_translate_api_key_grant_only() {
+        let s = ActiveEgressSnapshot::default();
+        s.replace_scope(
+            1,
+            5,
+            [
+                (
+                    "penguintechinc.waddles.translate-service".to_string(),
+                    eg("translation.googleapis.com"),
+                    None,
+                ),
+                (
+                    "acme.other-translator".to_string(),
+                    eg("translation.googleapis.com"),
+                    None,
+                ),
+            ],
+        );
+        let core = s
+            .resolve_for(&sc(1, 5), "penguintechinc.waddles.translate-service")
+            .unwrap();
+        assert_eq!(
+            core.granted_secret_refs["GOOGLE_TRANSLATE_API_KEY"],
+            "connection:google_translate#raw"
+        );
+        let third_party = s.resolve_for(&sc(1, 5), "acme.other-translator").unwrap();
+        assert!(third_party.granted_secret_refs.is_empty());
     }
 }
