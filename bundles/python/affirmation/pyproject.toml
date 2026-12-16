@@ -1,6 +1,6 @@
 [project]
 name = "waddle-bundle-affirmation"
-version = "1.0.5"
+version = "1.0.6"
 description = "`!affirmation` -> a random positive affirmation from a static built-in list. Static, SFW, stateless."
 requires-python = ">=3.13"
 dependencies = []
