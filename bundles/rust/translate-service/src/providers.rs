@@ -167,12 +167,9 @@ pub fn google_cloud_translate(
     }
     let parsed: Resp = serde_json::from_slice(&resp.body)
         .map_err(|_| BackendFail::Backend("google_cloud returned malformed JSON".to_string()))?;
-    let row = parsed
-        .data
-        .translations
-        .into_iter()
-        .next()
-        .ok_or_else(|| BackendFail::Backend("google_cloud returned zero translations".to_string()))?;
+    let row = parsed.data.translations.into_iter().next().ok_or_else(|| {
+        BackendFail::Backend("google_cloud returned zero translations".to_string())
+    })?;
     Ok(ProviderTranslation {
         text: row.translated_text,
         detected_source_lang: row.detected_source_language,
@@ -180,10 +177,7 @@ pub fn google_cloud_translate(
 }
 
 /// Paid Google Cloud Translation v2 language detection (`/detect`).
-pub fn google_cloud_detect(
-    http: &dyn HttpHost,
-    text: &str,
-) -> Result<BackendDetect, BackendFail> {
+pub fn google_cloud_detect(http: &dyn HttpHost, text: &str) -> Result<BackendDetect, BackendFail> {
     #[derive(Serialize)]
     struct Req<'a> {
         q: &'a str,
@@ -277,13 +271,15 @@ pub fn parse_googletrans_payload(raw: &[u8]) -> Result<ProviderTranslation, Back
     let arr = root
         .as_array()
         .ok_or_else(|| BackendFail::Backend("googletrans root is not an array".to_string()))?;
-    let segments = arr
-        .first()
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| BackendFail::Backend("googletrans missing translation segments".to_string()))?;
+    let segments = arr.first().and_then(|v| v.as_array()).ok_or_else(|| {
+        BackendFail::Backend("googletrans missing translation segments".to_string())
+    })?;
     let mut joined = String::new();
     for seg in segments {
-        if let Some(piece) = seg.as_array().and_then(|pair| pair.first()).and_then(|s| s.as_str())
+        if let Some(piece) = seg
+            .as_array()
+            .and_then(|pair| pair.first())
+            .and_then(|s| s.as_str())
         {
             joined.push_str(piece);
         }
@@ -293,10 +289,7 @@ pub fn parse_googletrans_payload(raw: &[u8]) -> Result<ProviderTranslation, Back
             "googletrans returned empty translation".to_string(),
         ));
     }
-    let detected = arr
-        .get(2)
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+    let detected = arr.get(2).and_then(|v| v.as_str()).map(ToString::to_string);
     Ok(ProviderTranslation {
         text: joined,
         detected_source_lang: detected,

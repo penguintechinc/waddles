@@ -226,10 +226,10 @@ pub mod stage_tools_translate_world {
 
 /// Links the `stage-tools-translate`-only host import (`translate-backend`).
 fn link_stage_tools_translate_imports(linker: &mut Linker<ExecState>) -> Result<(), ExecutorError> {
-    stage_tools_translate_world::waddle::bundle::translate_backend::add_to_linker::<
-        _,
-        HasExecState,
-    >(linker, |s| s)?;
+    stage_tools_translate_world::waddle::bundle::translate_backend::add_to_linker::<_, HasExecState>(
+        linker,
+        |s| s,
+    )?;
     Ok(())
 }
 

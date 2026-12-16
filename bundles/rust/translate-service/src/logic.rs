@@ -10,11 +10,11 @@ use serde_json::Value;
 use waddle_sdk::tool::{ToolContext, ToolError, ToolRegistry};
 
 use crate::prompt::{
-    build_refine_prompt, verify_placeholders_preserved, PlaceholderSpec, TranslationCandidate,
+    PlaceholderSpec, TranslationCandidate, build_refine_prompt, verify_placeholders_preserved,
 };
 use crate::providers::{
-    google_cloud_detect, google_cloud_translate, googletrans_translate, BackendFail, HttpHost,
-    KvHost, TranslateBackendHost,
+    BackendFail, HttpHost, KvHost, TranslateBackendHost, google_cloud_detect,
+    google_cloud_translate, googletrans_translate,
 };
 
 const MAX_MASKED_TEXT_CHARS: usize = 4_000;
@@ -293,7 +293,8 @@ where
         let lt_res = self
             .backend
             .libretranslate_translate(masked_text, source_lang, target_lang);
-        let gt_res = googletrans_translate(self.http.as_ref(), masked_text, source_lang, target_lang);
+        let gt_res =
+            googletrans_translate(self.http.as_ref(), masked_text, source_lang, target_lang);
 
         let lt_err = match lt_res {
             Ok(text) => {
@@ -331,11 +332,9 @@ where
         };
 
         if candidates.is_empty() {
-            return Err(map_backend_fail(
-                lt_err.or(gt_err).unwrap_or_else(|| {
-                    BackendFail::Unavailable("no free translation library succeeded".to_string())
-                }),
-            ));
+            return Err(map_backend_fail(lt_err.or(gt_err).unwrap_or_else(|| {
+                BackendFail::Unavailable("no free translation library succeeded".to_string())
+            })));
         }
         Ok(())
     }
@@ -369,32 +368,32 @@ where
                 let res = googletrans_translate(self.http.as_ref(), masked_text, None, "en")
                     .map_err(map_backend_fail)?;
                 Ok(DetectReply {
-                    language: res.detected_source_lang.unwrap_or_else(|| "und".to_string()),
+                    language: res
+                        .detected_source_lang
+                        .unwrap_or_else(|| "und".to_string()),
                     confidence: 0.7,
                     provider_used: "googletrans".to_string(),
                 })
             }
-            ProviderMode::Auto => {
-                match google_cloud_detect(self.http.as_ref(), masked_text) {
-                    Ok(d) => Ok(DetectReply {
+            ProviderMode::Auto => match google_cloud_detect(self.http.as_ref(), masked_text) {
+                Ok(d) => Ok(DetectReply {
+                    language: d.language,
+                    confidence: d.confidence,
+                    provider_used: "google_cloud".to_string(),
+                }),
+                Err(BackendFail::Denied(_)) => {
+                    let d = self
+                        .backend
+                        .libretranslate_detect(masked_text)
+                        .map_err(map_backend_fail)?;
+                    Ok(DetectReply {
                         language: d.language,
                         confidence: d.confidence,
-                        provider_used: "google_cloud".to_string(),
-                    }),
-                    Err(BackendFail::Denied(_)) => {
-                        let d = self
-                            .backend
-                            .libretranslate_detect(masked_text)
-                            .map_err(map_backend_fail)?;
-                        Ok(DetectReply {
-                            language: d.language,
-                            confidence: d.confidence,
-                            provider_used: "libretranslate".to_string(),
-                        })
-                    }
-                    Err(other) => Err(map_backend_fail(other)),
+                        provider_used: "libretranslate".to_string(),
+                    })
                 }
-            }
+                Err(other) => Err(map_backend_fail(other)),
+            },
         }
     }
 }
@@ -416,12 +415,16 @@ where
         let reply = svc_text.translate_text(parsed)?;
         serde_json::to_value(reply).map_err(|e| ToolError::InvalidArgs(e.to_string()))
     });
-    reg.register("translate.detect", move |_ctx: &ToolContext, args: Value| {
-        let parsed: DetectArgs = serde_json::from_value(args)
-            .map_err(|e| ToolError::InvalidArgs(format!("invalid translate.detect args: {e}")))?;
-        let reply = svc_detect.detect(parsed)?;
-        serde_json::to_value(reply).map_err(|e| ToolError::InvalidArgs(e.to_string()))
-    });
+    reg.register(
+        "translate.detect",
+        move |_ctx: &ToolContext, args: Value| {
+            let parsed: DetectArgs = serde_json::from_value(args).map_err(|e| {
+                ToolError::InvalidArgs(format!("invalid translate.detect args: {e}"))
+            })?;
+            let reply = svc_detect.detect(parsed)?;
+            serde_json::to_value(reply).map_err(|e| ToolError::InvalidArgs(e.to_string()))
+        },
+    );
     reg
 }
 
@@ -490,9 +493,10 @@ fn map_backend_fail(err: BackendFail) -> ToolError {
         }
         BackendFail::Denied(msg) => ToolError::InvalidArgs(format!("denied:{msg}")),
         BackendFail::Invalid(msg) => ToolError::InvalidArgs(msg),
-        BackendFail::RateLimited | BackendFail::Unavailable(_) | BackendFail::Backend(_) | BackendFail::ContentFiltered => {
-            ToolError::TargetUnavailable
-        }
+        BackendFail::RateLimited
+        | BackendFail::Unavailable(_)
+        | BackendFail::Backend(_)
+        | BackendFail::ContentFiltered => ToolError::TargetUnavailable,
     }
 }
 
@@ -547,7 +551,9 @@ pub(crate) mod tests {
     impl FakeHttp {
         pub(crate) fn with_fn<F>(f: F) -> Arc<Self>
         where
-            F: Fn(&str, &str, &[(String, String)]) -> Result<HttpResp, crate::providers::HttpFail> + Send + 'static,
+            F: Fn(&str, &str, &[(String, String)]) -> Result<HttpResp, crate::providers::HttpFail>
+                + Send
+                + 'static,
         {
             Arc::new(Self {
                 handler: Mutex::new(Box::new(f)),
@@ -630,7 +636,10 @@ pub(crate) mod tests {
         }
 
         fn set(&self, key: &str, value: &[u8], _ttl_seconds: u32) -> Result<(), String> {
-            self.store.lock().unwrap().insert(key.to_string(), value.to_vec());
+            self.store
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_vec());
             Ok(())
         }
     }
@@ -638,7 +647,9 @@ pub(crate) mod tests {
     fn googletrans_ok_http() -> Arc<FakeHttp> {
         FakeHttp::with_fn(|_, url, _| {
             if url.contains("translation.googleapis.com") {
-                return Err(crate::providers::HttpFail::Denied("missing_secret".to_string()));
+                return Err(crate::providers::HttpFail::Denied(
+                    "missing_secret".to_string(),
+                ));
             }
             Ok(HttpResp {
                 status: 200,
@@ -741,7 +752,9 @@ pub(crate) mod tests {
     #[test]
     fn google_cloud_paid_mode_fails_loud_without_key_and_succeeds_with_secret_ref() {
         let http_no_key = FakeHttp::with_fn(|_, _, _| {
-            Err(crate::providers::HttpFail::Denied("missing_secret".to_string()))
+            Err(crate::providers::HttpFail::Denied(
+                "missing_secret".to_string(),
+            ))
         });
         let backend = Arc::new(FakeBackend::default());
         let kv = Arc::new(FakeKv::default());
@@ -753,10 +766,16 @@ pub(crate) mod tests {
             "provider_mode": "google_cloud"
         }))
         .unwrap();
-        assert!(matches!(reg.call("translate.text", &args), Err(ToolError::NotGranted)));
+        assert!(matches!(
+            reg.call("translate.text", &args),
+            Err(ToolError::NotGranted)
+        ));
 
         let http_ok = FakeHttp::with_fn(|_, url, refs| {
-            assert_eq!(url, "https://translation.googleapis.com/language/translate/v2");
+            assert_eq!(
+                url,
+                "https://translation.googleapis.com/language/translate/v2"
+            );
             assert_eq!(
                 refs,
                 &[("?key".to_string(), "GOOGLE_TRANSLATE_API_KEY".to_string())]
@@ -802,7 +821,10 @@ pub(crate) mod tests {
             Err(ToolError::InvalidArgs(_))
         ));
         assert!(matches!(
-            reg.call("translate.text", b"{\"masked_text\":\"hi\",\"target_lang\":\"auto\"}"),
+            reg.call(
+                "translate.text",
+                b"{\"masked_text\":\"hi\",\"target_lang\":\"auto\"}"
+            ),
             Err(ToolError::InvalidArgs(_))
         ));
     }

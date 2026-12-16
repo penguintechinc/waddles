@@ -68,7 +68,11 @@ fn detect_args(text: &str) -> serde_json::Value {
     serde_json::json!({ "text": text })
 }
 
-fn refine_args(prompt: &str, max_tokens: Option<u32>, temperature: Option<f32>) -> serde_json::Value {
+fn refine_args(
+    prompt: &str,
+    max_tokens: Option<u32>,
+    temperature: Option<f32>,
+) -> serde_json::Value {
     serde_json::json!({
         "prompt": prompt,
         "max_tokens": max_tokens,
@@ -100,18 +104,29 @@ impl tb::Host for ExecState {
         target_lang: String,
     ) -> Result<String, tb::Error> {
         let args = translate_args(&text, source_lang.as_deref(), &target_lang);
-        match call(self, CapabilityKind::Db, "translate.libretranslate.translate", args).await {
+        match call(
+            self,
+            CapabilityKind::Db,
+            "translate.libretranslate.translate",
+            args,
+        )
+        .await
+        {
             Ok(value) => decode_translated_text(value),
             Err(e) => Err(translate_error_from(e)),
         }
     }
 
-    async fn libretranslate_detect(
-        &mut self,
-        text: String,
-    ) -> Result<tb::DetectResult, tb::Error> {
+    async fn libretranslate_detect(&mut self, text: String) -> Result<tb::DetectResult, tb::Error> {
         let args = detect_args(&text);
-        match call(self, CapabilityKind::Db, "translate.libretranslate.detect", args).await {
+        match call(
+            self,
+            CapabilityKind::Db,
+            "translate.libretranslate.detect",
+            args,
+        )
+        .await
+        {
             Ok(value) => decode_detect(value),
             Err(e) => Err(translate_error_from(e)),
         }
@@ -170,7 +185,12 @@ mod tests {
             translate_error_from(denied("backend", "bad json")),
             tb::Error::Backend(m) if m == "bad json"
         ));
-        for code in ["not_granted", "quota_exceeded", "instance_denied", "contains_pii"] {
+        for code in [
+            "not_granted",
+            "quota_exceeded",
+            "instance_denied",
+            "contains_pii",
+        ] {
             assert!(matches!(
                 translate_error_from(denied(code, "m")),
                 tb::Error::Denied(c) if c == code
@@ -196,17 +216,33 @@ mod tests {
             "refined"
         );
 
-        for bad in [serde_json::json!({}), serde_json::json!(null), serde_json::json!({"text": 123})] {
-            assert!(matches!(decode_translated_text(bad.clone()), Err(tb::Error::Backend(_))));
-            assert!(matches!(decode_detect(bad.clone()), Err(tb::Error::Backend(_))));
-            assert!(matches!(decode_refined_text(bad), Err(tb::Error::Backend(_))));
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!({"text": 123}),
+        ] {
+            assert!(matches!(
+                decode_translated_text(bad.clone()),
+                Err(tb::Error::Backend(_))
+            ));
+            assert!(matches!(
+                decode_detect(bad.clone()),
+                Err(tb::Error::Backend(_))
+            ));
+            assert!(matches!(
+                decode_refined_text(bad),
+                Err(tb::Error::Backend(_))
+            ));
         }
     }
 
     #[test]
     fn wire_args_carry_only_expected_fields() {
         let tr = translate_args("hi", Some("en"), "es");
-        assert_eq!(tr, serde_json::json!({"text": "hi", "source_lang": "en", "target_lang": "es"}));
+        assert_eq!(
+            tr,
+            serde_json::json!({"text": "hi", "source_lang": "en", "target_lang": "es"})
+        );
         let dt = detect_args("hola");
         assert_eq!(dt, serde_json::json!({"text": "hola"}));
         let rf = refine_args("prompt", Some(128), Some(0.2));

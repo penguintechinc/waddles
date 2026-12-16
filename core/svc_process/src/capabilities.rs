@@ -1011,7 +1011,11 @@ impl<K: KvBackend> StageCapabilities<K> {
 
     /// Validates an operator-supplied or guest-supplied language code (`2..=16`
     /// ASCII alphanumeric/`-`/`_` chars, or `"auto"` when `allow_auto`).
-    fn validate_lang_code(raw: &str, field: &str, allow_auto: bool) -> Result<String, HostResultError> {
+    fn validate_lang_code(
+        raw: &str,
+        field: &str,
+        allow_auto: bool,
+    ) -> Result<String, HostResultError> {
         let trimmed = raw.trim();
         let valid_chars = trimmed
             .bytes()
@@ -1037,11 +1041,21 @@ impl<K: KvBackend> StageCapabilities<K> {
         let elapsed = started.elapsed().as_secs_f64();
         match refusal {
             PromptRefusal::Empty => {
-                crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, elapsed);
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::INVALID,
+                    elapsed,
+                );
                 denied("invalid_args", "text/prompt must not be empty")
             }
             PromptRefusal::TooManyTokens(bound) => {
-                crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, elapsed);
+                crate::translate::record_call(
+                    op,
+                    provider,
+                    crate::translate::outcome::INVALID,
+                    elapsed,
+                );
                 denied(
                     "invalid_args",
                     format!("prompt exceeds token bound ({bound})"),
@@ -1212,7 +1226,9 @@ impl<K: KvBackend> StageCapabilities<K> {
                 );
                 Err(denied("unavailable", "translate-backend call timed out"))
             }
-            Ok(Err(err)) => Err(Self::translate_map_backend_error(op, provider, started, err)),
+            Ok(Err(err)) => Err(Self::translate_map_backend_error(
+                op, provider, started, err,
+            )),
             Ok(Ok(val)) => Ok(val),
         }
     }
@@ -1255,11 +1271,25 @@ impl<K: KvBackend> StageCapabilities<K> {
                 let provider = crate::translate::provider_label::LIBRETRANSLATE;
                 let args: LtTranslateArgs =
                     serde_json::from_value(call.args.clone()).map_err(|_| {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
-                        denied("invalid_args", "malformed translate.libretranslate.translate args")
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
+                        denied(
+                            "invalid_args",
+                            "malformed translate.libretranslate.translate args",
+                        )
                     })?;
-                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty() {
-                    crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty()
+                {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::INVALID,
+                        0.0,
+                    );
                     return Err(denied(
                         "invalid_args",
                         "text must be non-empty and within 8192 bytes",
@@ -1290,12 +1320,16 @@ impl<K: KvBackend> StageCapabilities<K> {
                         crate::translate::outcome::UNAVAILABLE,
                         started.elapsed().as_secs_f64(),
                     );
-                    return Err(denied("unavailable", "LibreTranslate endpoint is not configured"));
+                    return Err(denied(
+                        "unavailable",
+                        "LibreTranslate endpoint is not configured",
+                    ));
                 };
-                let translated = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
-                    backend.translate(&args.text, source.as_deref(), &target)
-                })
-                .await?;
+                let translated =
+                    Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                        backend.translate(&args.text, source.as_deref(), &target)
+                    })
+                    .await?;
                 crate::translate::record_call(
                     op,
                     provider,
@@ -1317,11 +1351,25 @@ impl<K: KvBackend> StageCapabilities<K> {
                 let provider = crate::translate::provider_label::LIBRETRANSLATE;
                 let args: LtDetectArgs =
                     serde_json::from_value(call.args.clone()).map_err(|_| {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
-                        denied("invalid_args", "malformed translate.libretranslate.detect args")
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
+                        denied(
+                            "invalid_args",
+                            "malformed translate.libretranslate.detect args",
+                        )
                     })?;
-                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty() {
-                    crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                if args.text.len() > crate::translate::MAX_TEXT_BYTES || args.text.trim().is_empty()
+                {
+                    crate::translate::record_call(
+                        op,
+                        provider,
+                        crate::translate::outcome::INVALID,
+                        0.0,
+                    );
                     return Err(denied(
                         "invalid_args",
                         "text must be non-empty and within 8192 bytes",
@@ -1347,12 +1395,16 @@ impl<K: KvBackend> StageCapabilities<K> {
                         crate::translate::outcome::UNAVAILABLE,
                         started.elapsed().as_secs_f64(),
                     );
-                    return Err(denied("unavailable", "LibreTranslate endpoint is not configured"));
+                    return Err(denied(
+                        "unavailable",
+                        "LibreTranslate endpoint is not configured",
+                    ));
                 };
-                let detected = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
-                    backend.detect(&args.text)
-                })
-                .await?;
+                let detected =
+                    Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                        backend.detect(&args.text)
+                    })
+                    .await?;
                 crate::translate::record_call(
                     op,
                     provider,
@@ -1375,23 +1427,35 @@ impl<K: KvBackend> StageCapabilities<K> {
                 let provider = crate::translate::provider_label::TRANSLATEGEMMA;
                 let args: LlmRefineArgs =
                     serde_json::from_value(call.args.clone()).map_err(|_| {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
                         denied("invalid_args", "malformed translate.llm.refine args")
                     })?;
                 let max_tokens = match args.max_tokens {
                     None => crate::translate::DEFAULT_REFINE_TOKENS,
                     Some(0) => {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
                         return Err(denied("invalid_args", "max_tokens must be >= 1"));
                     }
                     Some(n) if n > crate::translate::MAX_REFINE_TOKENS => {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
                         return Err(denied(
                             "invalid_args",
-                            format!(
-                                "max_tokens exceeds {}",
-                                crate::translate::MAX_REFINE_TOKENS
-                            ),
+                            format!("max_tokens exceeds {}", crate::translate::MAX_REFINE_TOKENS),
                         ));
                     }
                     Some(n) => n,
@@ -1405,7 +1469,12 @@ impl<K: KvBackend> StageCapabilities<K> {
                         t
                     }
                     Some(_) => {
-                        crate::translate::record_call(op, provider, crate::translate::outcome::INVALID, 0.0);
+                        crate::translate::record_call(
+                            op,
+                            provider,
+                            crate::translate::outcome::INVALID,
+                            0.0,
+                        );
                         return Err(denied(
                             "invalid_args",
                             format!(
@@ -1439,17 +1508,21 @@ impl<K: KvBackend> StageCapabilities<K> {
                         crate::translate::outcome::UNAVAILABLE,
                         started.elapsed().as_secs_f64(),
                     );
-                    return Err(denied("unavailable", "TranslateGemma endpoint is not configured"));
+                    return Err(denied(
+                        "unavailable",
+                        "TranslateGemma endpoint is not configured",
+                    ));
                 };
                 let req = crate::translate::RefineRequest {
                     messages: prepared.messages,
                     max_tokens,
                     temperature,
                 };
-                let raw = Self::run_guarded_translate(wiring, budget, op, provider, started, || {
-                    backend.refine(&req)
-                })
-                .await?;
+                let raw =
+                    Self::run_guarded_translate(wiring, budget, op, provider, started, || {
+                        backend.refine(&req)
+                    })
+                    .await?;
                 let text = ai::sanitize_completion(&raw).map_err(|_| {
                     crate::translate::record_call(
                         op,
@@ -1472,12 +1545,7 @@ impl<K: KvBackend> StageCapabilities<K> {
                     ));
                 }
                 let seconds = started.elapsed().as_secs_f64();
-                crate::translate::record_call(
-                    op,
-                    provider,
-                    crate::translate::outcome::OK,
-                    seconds,
-                );
+                crate::translate::record_call(op, provider, crate::translate::outcome::OK, seconds);
                 tracing::debug!(
                     op,
                     provider,

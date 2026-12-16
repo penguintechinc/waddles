@@ -109,7 +109,10 @@ pub trait LibreTranslateBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<String, TranslateBackendError>>;
 
     /// Detects the primary language of masked `text`.
-    fn detect<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<DetectOutput, TranslateBackendError>>;
+    fn detect<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> BoxFuture<'a, Result<DetectOutput, TranslateBackendError>>;
 }
 
 /// Object-safe TranslateGemma LLM refinement backend seam.
@@ -195,7 +198,11 @@ impl fmt::Debug for TranslateGemmaConfig {
 }
 
 /// Normalizes a validated base URL so `.join("rel")` preserves any path prefix.
-fn join_subpath(mut base: reqwest::Url, subpath: &str, label: &str) -> Result<reqwest::Url, String> {
+fn join_subpath(
+    mut base: reqwest::Url,
+    subpath: &str,
+    label: &str,
+) -> Result<reqwest::Url, String> {
     if !base.path().ends_with('/') {
         let with_slash = format!("{}/", base.path());
         base.set_path(&with_slash);
@@ -246,11 +253,7 @@ async fn read_capped_body(
         }
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| transport_error(label, &e))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| transport_error(label, &e))? {
         if body.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES {
             return Err(TranslateBackendError::Backend(format!(
                 "{label} response exceeds the size bound"
@@ -341,7 +344,9 @@ impl LibreTranslateBackend for HttpLibreTranslateBackend {
             }
             let bytes = read_capped_body(resp, "libretranslate").await?;
             let parsed: LibreTranslateResponse = serde_json::from_slice(&bytes).map_err(|_| {
-                TranslateBackendError::Backend("libretranslate returned a malformed response".to_string())
+                TranslateBackendError::Backend(
+                    "libretranslate returned a malformed response".to_string(),
+                )
             })?;
             Ok(parsed.translated_text)
         })
@@ -368,7 +373,9 @@ impl LibreTranslateBackend for HttpLibreTranslateBackend {
             }
             let bytes = read_capped_body(resp, "libretranslate").await?;
             let entries: Vec<LibreDetectEntry> = serde_json::from_slice(&bytes).map_err(|_| {
-                TranslateBackendError::Backend("libretranslate detect returned a malformed response".to_string())
+                TranslateBackendError::Backend(
+                    "libretranslate detect returned a malformed response".to_string(),
+                )
             })?;
             let best = entries
                 .into_iter()
@@ -551,7 +558,13 @@ impl TranslateLlmBackend for TranslateGemmaBackend {
                         })?;
                     let msg = parsed
                         .choices
-                        .and_then(|mut c| if c.is_empty() { None } else { Some(c.remove(0)) })
+                        .and_then(|mut c| {
+                            if c.is_empty() {
+                                None
+                            } else {
+                                Some(c.remove(0))
+                            }
+                        })
                         .and_then(|choice| choice.message)
                         .ok_or_else(|| {
                             TranslateBackendError::Backend(
@@ -754,12 +767,7 @@ pub mod outcome {
 }
 
 /// Records one translate-backend outcome & latency using bounded labels only.
-pub fn record_call(
-    op: &'static str,
-    provider: &'static str,
-    outcome: &'static str,
-    seconds: f64,
-) {
+pub fn record_call(op: &'static str, provider: &'static str, outcome: &'static str, seconds: f64) {
     let attrs = [
         KeyValue::new("op", op),
         KeyValue::new("provider", provider),
@@ -935,8 +943,7 @@ mod tests {
             "--translategemma-base-url",
             "http://ollama:11434",
         ]);
-        let wiring =
-            build_translate_wiring(&configured, None, None, gate).expect("wiring builds");
+        let wiring = build_translate_wiring(&configured, None, None, gate).expect("wiring builds");
         assert!(wiring.libretranslate.is_some());
         assert_eq!(wiring.llm.as_ref().unwrap().model(), "translategemma:4b");
     }

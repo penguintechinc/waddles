@@ -22,7 +22,10 @@ fn contract_and_manifests_agree_on_exported_tools() {
     // Lightweight exact-presence agreement checks without adding a YAML parser dep.
     for tool_name in tools.keys() {
         let needle = format!("- name: {tool_name}");
-        assert!(BUNDLE_YAML.contains(&needle), "bundle.yaml missing {tool_name}");
+        assert!(
+            BUNDLE_YAML.contains(&needle),
+            "bundle.yaml missing {tool_name}"
+        );
         assert!(
             HUB_MANIFEST.contains(&needle),
             "hub-manifest.yaml missing {tool_name}"

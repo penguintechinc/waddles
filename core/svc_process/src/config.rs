@@ -392,7 +392,11 @@ pub struct CliConfig {
     #[arg(long, env = "TRANSLATEGEMMA_BASE_URL")]
     pub translategemma_base_url: Option<String>,
     /// Model name passed to Ollama/WaddleAI for `translate.llm.refine`.
-    #[arg(long, env = "TRANSLATEGEMMA_MODEL", default_value = "translategemma:4b")]
+    #[arg(
+        long,
+        env = "TRANSLATEGEMMA_MODEL",
+        default_value = "translategemma:4b"
+    )]
     pub translategemma_model: String,
     /// Wire protocol spoken to `TRANSLATEGEMMA_BASE_URL`: `"ollama"` (`/api/chat`) or `"openai"`
     /// (`/v1/chat/completions`).
@@ -847,11 +851,17 @@ impl fmt::Debug for Config {
             )
             .field(
                 "libretranslate_api_key",
-                &self.libretranslate_api_key.as_ref().map(|_| Secret::new("")),
+                &self
+                    .libretranslate_api_key
+                    .as_ref()
+                    .map(|_| Secret::new("")),
             )
             .field(
                 "translategemma_api_key",
-                &self.translategemma_api_key.as_ref().map(|_| Secret::new("")),
+                &self
+                    .translategemma_api_key
+                    .as_ref()
+                    .map(|_| Secret::new("")),
             )
             .field(
                 "bundle_economy_password",

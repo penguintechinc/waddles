@@ -67,7 +67,10 @@ pub const FIRST_PARTY_GRANTS: &[FirstPartyGrant] = &[
         refs: &[
             // Paid Google Cloud Translation API key (optional community BYOK `google_translate` connection),
             // raw -- injected host-side into the `?key` query slot.
-            ("GOOGLE_TRANSLATE_API_KEY", "connection:google_translate#raw"),
+            (
+                "GOOGLE_TRANSLATE_API_KEY",
+                "connection:google_translate#raw",
+            ),
         ],
         unfollowed_redirect_hosts: &[],
     },

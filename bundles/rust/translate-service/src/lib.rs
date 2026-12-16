@@ -16,7 +16,9 @@ use std::sync::{Arc, OnceLock};
 use bindings::exports::waddle::bundle::tool_provider::Guest;
 use bindings::waddle::bundle::tool::ToolError as WitError;
 use bindings::waddle::bundle::{http, kv, log, translate_backend};
-use providers::{BackendDetect, BackendFail, HttpFail, HttpHost, HttpResp, KvHost, TranslateBackendHost};
+use providers::{
+    BackendDetect, BackendFail, HttpFail, HttpHost, HttpResp, KvHost, TranslateBackendHost,
+};
 use waddle_sdk::tool::{ToolError, ToolRegistry};
 
 struct Component;
