@@ -17,6 +17,7 @@ persistence:
 
 network:
   modelRegistryFQDNs:
+    - argos-net.com
     - www.argosopentech.com
     - data.argosopentech.com
     - raw.githubusercontent.com

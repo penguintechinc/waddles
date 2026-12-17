@@ -41,10 +41,16 @@ spec:
               value: /home/libretranslate
             - name: TMPDIR
               value: /tmp
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: XDG_CONFIG_HOME
+              value: /home/libretranslate/.config
             - name: XDG_CACHE_HOME
-              value: /home/libretranslate/.local/cache
+              value: /home/libretranslate/.cache
             - name: XDG_DATA_HOME
               value: /home/libretranslate/.local/share
+            - name: XDG_STATE_HOME
+              value: /home/libretranslate/.local/state
             - name: ARGOS_PACKAGES_DIR
               value: /home/libretranslate/.local/share/argos-translate/packages
             - name: LT_HOST
@@ -85,7 +91,7 @@ spec:
             failureThreshold: 5
           volumeMounts:
             - name: data
-              mountPath: /home/libretranslate/.local
+              mountPath: /home/libretranslate
             - name: tmp
               mountPath: /tmp
       volumes:

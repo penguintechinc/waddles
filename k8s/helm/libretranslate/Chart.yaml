@@ -2,6 +2,6 @@ apiVersion: v2
 name: libretranslate
 description: Self-hosted in-cluster LibreTranslate (machine translation comparison backend for Waddles), hardened with L7 CiliumNetworkPolicy, Tetragon TracingPolicy, and rootless StatefulSet.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "1.11.0"
 keywords: [libretranslate, translation, argos, waddles]
