@@ -1833,3 +1833,50 @@ bundles:
     activation_targets:
       - tenant_slug: default
         community_id: null
+
+  # External KMS SERVICE bundles (#1565): reusable, cross-product data-plane KMS/signing/PKI
+  # bundles (`kind: service`, world stage-tools) implementing bundles/contracts/kms-tools.v1.json.
+  - app_id: penguintechinc.waddles.kms-cfssl
+    version: "1.0.0"
+    language: rust
+    wit_world: stage-tools
+    kind: service
+    source_dir: rust/kms-cfssl
+    manifest_path: kms-cfssl.manifest.yaml
+    artifact_path: kms-cfssl.wasm
+    activation_targets:
+      - tenant_slug: default
+        community_id: null
+  - app_id: penguintechinc.waddles.kms-aws
+    version: "1.0.0"
+    language: rust
+    wit_world: stage-tools
+    kind: service
+    source_dir: rust/kms-aws
+    manifest_path: kms-aws.manifest.yaml
+    artifact_path: kms-aws.wasm
+    activation_targets:
+      - tenant_slug: default
+        community_id: null
+  - app_id: penguintechinc.waddles.kms-azure
+    version: "1.0.0"
+    language: rust
+    wit_world: stage-tools
+    kind: service
+    source_dir: rust/kms-azure
+    manifest_path: kms-azure.manifest.yaml
+    artifact_path: kms-azure.wasm
+    activation_targets:
+      - tenant_slug: default
+        community_id: null
+  - app_id: penguintechinc.waddles.kms-gcp
+    version: "1.0.0"
+    language: rust
+    wit_world: stage-tools
+    kind: service
+    source_dir: rust/kms-gcp
+    manifest_path: kms-gcp.manifest.yaml
+    artifact_path: kms-gcp.wasm
+    activation_targets:
+      - tenant_slug: default
+        community_id: null

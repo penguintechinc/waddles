@@ -1,0 +1,633 @@
+schema_version: 2
+app_id: penguintechinc.waddles.kms-cfssl
+name: CFSSL / Cloudflare KMS Service Bundle (Rust)
+version: 1.0.0
+module: core
+provider: builtin
+author: github:penguintechinc
+language: rust
+artifact: prebuilt
+execution_model: native
+is_default: false
+kind: service
+stages:
+  action:
+    entry: "waddle:bundle/tool-provider#call"
+egress:
+  - host: api.cloudflare.com
+    methods: ["POST", "GET"]
+data:
+  tables: []
+limits:
+  timeout_ms: 10000
+  memory_mb: 64
+  egress_rps: 20
+permissions:
+  - id: net.http.fqdn:api.cloudflare.com
+    justification: "calls CFSSL / Cloudflare KMS Service Bundle (Rust) API; credentials are injected host-side via secret_refs"
+    params:
+      methods: ["POST", "GET"]
+routes_to: []
+exported_tools:
+  - name: kms.capabilities
+    access: read
+    risk: normal
+    input_schema:
+      {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "professional",
+              "enterprise"
+            ]
+          },
+          "supports_ml_dsa": {
+            "type": "boolean"
+          },
+          "supports_pqc_ca": {
+            "type": "boolean"
+          },
+          "supported_algorithms": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "ml-dsa-44",
+                "ml-dsa-65",
+                "ml-dsa-87",
+                "ecdsa-p521",
+                "rsa-4096"
+              ]
+            }
+          },
+          "default_algorithm": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "supports_dek_wrap": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "tier",
+          "supports_ml_dsa",
+          "supports_pqc_ca",
+          "supported_algorithms",
+          "default_algorithm",
+          "supports_dek_wrap"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.wrap_dek
+    access: write
+    risk: normal
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "purpose": {
+            "enum": [
+              "database-envelope",
+              "object-storage",
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "plaintext_dek_b64": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 256
+          },
+          "aad": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "purpose",
+          "plaintext_dek_b64"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "wrapped_dek_b64": {
+            "type": "string"
+          },
+          "key_ref": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "key_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "wrapped_dek_b64",
+          "key_ref",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.unwrap_dek
+    access: read
+    risk: normal
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "purpose": {
+            "enum": [
+              "database-envelope",
+              "object-storage",
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "wrapped_dek_b64": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 4096
+          },
+          "aad": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "purpose",
+          "wrapped_dek_b64"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "plaintext_dek_b64": {
+            "type": "string"
+          },
+          "key_ref": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plaintext_dek_b64",
+          "key_ref",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.sign
+    access: write
+    risk: normal
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "purpose": {
+            "enum": [
+              "database-envelope",
+              "object-storage",
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "payload_b64": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536
+          },
+          "requested_algorithm": {
+            "enum": [
+              "auto",
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "purpose",
+          "payload_b64"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "signature_b64": {
+            "type": "string"
+          },
+          "algorithm_used": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "key_ref": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "signature_b64",
+          "algorithm_used",
+          "key_ref",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.verify
+    access: read
+    risk: normal
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "purpose": {
+            "enum": [
+              "database-envelope",
+              "object-storage",
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "payload_b64": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536
+          },
+          "signature_b64": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768
+          },
+          "algorithm": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "purpose",
+          "payload_b64",
+          "signature_b64",
+          "algorithm"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "algorithm": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "key_ref": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid",
+          "algorithm",
+          "key_ref",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.issue_cert
+    access: write
+    risk: high
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "identity_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "purpose": {
+            "enum": [
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "common_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "requested_algorithm": {
+            "enum": [
+              "auto",
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "ttl_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 87600
+          }
+        },
+        "required": [
+          "tenant_id",
+          "identity_id",
+          "purpose",
+          "common_name"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "cert_pem": {
+            "type": "string"
+          },
+          "ca_chain_pem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serial_number": {
+            "type": "string"
+          },
+          "algorithm_used": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "purpose": {
+            "enum": [
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cert_pem",
+          "serial_number",
+          "algorithm_used",
+          "purpose",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.rotate_key
+    access: write
+    risk: high
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "purpose": {
+            "enum": [
+              "database-envelope",
+              "object-storage",
+              "document-signing",
+              "wallet-signing",
+              "data-plane"
+            ]
+          },
+          "requested_algorithm": {
+            "enum": [
+              "auto",
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "purpose"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "new_key_ref": {
+            "type": "string"
+          },
+          "key_version": {
+            "type": "string"
+          },
+          "algorithm_used": {
+            "enum": [
+              "ml-dsa-44",
+              "ml-dsa-65",
+              "ml-dsa-87",
+              "ecdsa-p521",
+              "rsa-4096"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "new_key_ref",
+          "key_version",
+          "algorithm_used",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
+  - name: kms.revoke_key
+    access: write
+    risk: high
+    input_schema:
+      {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "reason": {
+            "enum": [
+              "unspecified",
+              "key_compromise",
+              "affiliation_changed",
+              "superseded",
+              "cessation"
+            ]
+          }
+        },
+        "required": [
+          "tenant_id",
+          "key_ref",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    output_schema:
+      {
+        "type": "object",
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          },
+          "key_ref": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "revoked",
+          "key_ref",
+          "provider"
+        ],
+        "additionalProperties": false
+      }
