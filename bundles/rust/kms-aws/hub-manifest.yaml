@@ -1,7 +1,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.kms-aws
 name: AWS KMS & Private CA Service Bundle (Rust)
-version: 1.0.0
+version: 1.0.1
 module: core
 provider: builtin
 author: github:penguintechinc

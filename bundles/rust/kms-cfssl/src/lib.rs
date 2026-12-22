@@ -6,19 +6,21 @@
 pub mod backend;
 
 #[cfg(target_arch = "wasm32")]
-mod wasm_component {
-    #[allow(warnings)]
-    #[rustfmt::skip]
-    mod bindings;
+#[allow(warnings)]
+#[rustfmt::skip]
+mod bindings;
 
+#[cfg(target_arch = "wasm32")]
+mod wasm_component {
     use std::sync::{Arc, OnceLock};
 
+    use super::bindings::exports::waddle::bundle::tool_provider::Guest;
+    use super::bindings::waddle::bundle::http;
+    use super::bindings::waddle::bundle::tool::ToolError as WitError;
     use crate::backend::{
-        AUTH_HEADER_NAME, HttpFailure, HttpResponse, HttpTransport, ProviderBackend, SECRET_REF_NAME,
+        AUTH_HEADER_NAME, HttpFailure, HttpResponse, HttpTransport, ProviderBackend,
+        SECRET_REF_NAME,
     };
-    use bindings::exports::waddle::bundle::tool_provider::Guest;
-    use bindings::waddle::bundle::http;
-    use bindings::waddle::bundle::tool::ToolError as WitError;
     use waddle_sdk::kms::register_kms_tools;
     use waddle_sdk::tool::{ToolError, ToolRegistry};
 
@@ -79,5 +81,5 @@ mod wasm_component {
         }
     }
 
-    bindings::export!(Component with_types_in bindings);
+    super::bindings::export!(Component with_types_in super::bindings);
 }
