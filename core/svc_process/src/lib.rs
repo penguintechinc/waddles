@@ -4082,8 +4082,8 @@ mod tests {
         assert_eq!(metrics.active_consumers.get(), 0);
     }
 
-    #[test]
-    fn build_identity_minter_respects_replica_vs_unset_db() {
+    #[tokio::test]
+    async fn build_identity_minter_respects_replica_vs_unset_db() {
         let client = Arc::new(
             hub_client::HubClient::connect_lazy(
                 "http://127.0.0.1:1",
