@@ -26,7 +26,7 @@ data:
 limits:
   timeout_ms: 10000
   memory_mb: 64
-  egress_rps: 20
+  egress_rps: 10
 permissions:
   - id: net.http.fqdn:api.cloudflare.com
     justification: "calls CFSSL / Cloudflare KMS Service Bundle (Rust) API; credentials are injected host-side via secret_refs"

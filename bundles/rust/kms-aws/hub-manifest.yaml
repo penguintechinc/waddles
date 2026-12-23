@@ -25,7 +25,7 @@ data:
 limits:
   timeout_ms: 10000
   memory_mb: 64
-  egress_rps: 20
+  egress_rps: 10
 permissions:
   - id: net.http.fqdn:kms.us-east-1.amazonaws.com
     justification: "calls AWS KMS & Private CA Service Bundle (Rust) API; credentials are injected host-side via secret_refs"
