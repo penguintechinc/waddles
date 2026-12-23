@@ -10,10 +10,12 @@ class TenantDekPurpose(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     TENANT_DEK_PURPOSE_UNSPECIFIED: _ClassVar[TenantDekPurpose]
     TENANT_DEK_PURPOSE_AT_REST: _ClassVar[TenantDekPurpose]
     TENANT_DEK_PURPOSE_INGEST_STREAM: _ClassVar[TenantDekPurpose]
+    TENANT_DEK_PURPOSE_STREAM_RELAY: _ClassVar[TenantDekPurpose]
 
 TENANT_DEK_PURPOSE_UNSPECIFIED: TenantDekPurpose
 TENANT_DEK_PURPOSE_AT_REST: TenantDekPurpose
 TENANT_DEK_PURPOSE_INGEST_STREAM: TenantDekPurpose
+TENANT_DEK_PURPOSE_STREAM_RELAY: TenantDekPurpose
 
 class GetTenantDekRequest(_message.Message):
     __slots__ = ("tenant_id", "purpose", "dek_version", "caller_ephemeral_public_key")

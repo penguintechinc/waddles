@@ -107,9 +107,7 @@ def _seed_user(auth_db: Any, *, email: str, username: str, email_verified: bool 
     return user_id
 
 
-def _seed_community(
-    auth_db: Any, *, visibility: str = "public", owner_id: str | None = None
-) -> int:
+def _seed_community(auth_db: Any, *, visibility: str = "public") -> int:
     community_id: int = auth_db.dal.communities.insert(
         name=f"acme-{visibility}-{uuid.uuid4()}",
         display_name="Acme",
@@ -118,7 +116,6 @@ def _seed_community(
         is_public=True,
         join_mode="open",
         visibility=visibility,
-        owner_id=owner_id,
         config={},
     )
     auth_db.dal.commit()
@@ -143,7 +140,6 @@ def _seed_member(auth_db: Any, *, community_id: int, user_id: int, role_id: int)
     auth_db.dal.community_members.insert(
         community_id=community_id,
         user_id=str(user_id),
-        role="member",
         is_active=True,
         joined_at=datetime.now(UTC),
         community_role_id=role_id,
@@ -503,7 +499,10 @@ class TestServiceLayerValidation:
 
     async def test_get_profile_resolves_owner_username(self, auth_db: Any) -> None:
         owner_id = _seed_user(auth_db, email="owner@example.com", username="theowner")
-        community_id = _seed_community(auth_db, visibility="public", owner_id=str(owner_id))
+        community_id = _seed_community(auth_db, visibility="public")
+        # The owner is the member LINKED to the system owner role (never `communities.owner_id`).
+        role_id = _seed_role(auth_db, community_id=community_id, name="community-owner", scopes=[])
+        _seed_member(auth_db, community_id=community_id, user_id=owner_id, role_id=role_id)
         profile = await svc.get_community_profile(
             auth_db, auth_db.dal, community_id=community_id, viewer_id=None
         )

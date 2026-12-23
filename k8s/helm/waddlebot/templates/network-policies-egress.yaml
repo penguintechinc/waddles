@@ -421,3 +421,41 @@ spec:
             - port: {{ .Values.pipeline.svcPresentation.port | quote }}
               protocol: TCP
 {{- end }}
+{{- $tb := .Values.pipeline.rustDataPlane.svcProcess.translateBackend }}
+{{- if and .Values.egressPolicy.enabled .Values.pipeline.rustDataPlane.enabled .Values.pipeline.rustDataPlane.svcProcess.enabled $tb $tb.enabled (or $tb.libretranslateBaseUrl $tb.translategemmaBaseUrl) }}
+---
+# Self-hosted translate-backend egress for svc-process-rust ONLY (LibreTranslate + Ollama/TranslateGemma).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-svc-process-translate-egress
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "waddlebot.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: svc-process-rust
+  egress:
+    {{- if $tb.libretranslateBaseUrl }}
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ $tb.libretranslateNamespace | default "libretranslate" | quote }}
+            "app.kubernetes.io/name": "libretranslate"
+      toPorts:
+        - ports:
+            - port: {{ $tb.libretranslatePort | default 5000 | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if $tb.translategemmaBaseUrl }}
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": {{ $tb.translategemmaNamespace | default "waddleai" | quote }}
+            "app.kubernetes.io/name": "ollama"
+      toPorts:
+        - ports:
+            - port: {{ $tb.translategemmaPort | default 11434 | quote }}
+              protocol: TCP
+    {{- end }}
+{{- end }}

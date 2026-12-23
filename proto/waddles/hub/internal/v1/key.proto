@@ -21,7 +21,10 @@ service KeyService {
   // svc-action) holds the unwrapped key in memory and does the AEAD itself; hub-api hands out the
   // HKDF-derived data subkey, never the raw DEK. Required scope: "keys:tenant-dek:read"; a
   // tenant-bound token may only ask for its own tenant, the `system` tenant for any existing one.
-  // Only TENANT_DEK_PURPOSE_AT_REST is served (INGEST_STREAM keys come from GetStreamDek).
+  // Served purposes: TENANT_DEK_PURPOSE_AT_REST (bundle kv; svc-ingest/gateway/process/action)
+  // and TENANT_DEK_PURPOSE_STREAM_RELAY (owner-entered relay destination secrets; svc-streaming
+  // ONLY). Each purpose has its own holder allowlist and its own HKDF subkey domain, so a holder
+  // of one can never open the other's data. INGEST_STREAM keys come from GetStreamDek.
   // Errors: INVALID_ARGUMENT (bad request/purpose), PERMISSION_DENIED (caller service not
   // allowed / tenant mismatch), NOT_FOUND (no such key version), UNAVAILABLE (key provider down
   // or revoked -- retryable, never a fallback key; also when the audit write fails: the key is
@@ -30,11 +33,14 @@ service KeyService {
 }
 
 // Which lineage a caller is asking for. The value is bound into the seal context so a response
-// cannot be replayed across purposes. Only AT_REST is served by GetTenantDek.
+// cannot be replayed across purposes. AT_REST and STREAM_RELAY are served by GetTenantDek.
 enum TenantDekPurpose {
   TENANT_DEK_PURPOSE_UNSPECIFIED = 0;
   TENANT_DEK_PURPOSE_AT_REST = 1;
   TENANT_DEK_PURPOSE_INGEST_STREAM = 2;
+  // HKDF(tenant at-rest DEK, "...|tenant:<id>|lineage:stream-relay"): seals
+  // streaming_destinations secrets (seal_format = 2). Seal context label "stream-relay".
+  TENANT_DEK_PURPOSE_STREAM_RELAY = 3;
 }
 
 message GetTenantDekRequest {
@@ -53,7 +59,7 @@ message GetTenantDekRequest {
 //   shared  = X25519(server_one_time_private, caller_ephemeral_public_key)
 //   key||nonce (44 bytes) = HKDF-SHA256(salt = none, ikm = shared, info = context)
 //   ciphertext = AES-256-GCM(key, nonce, aad = context, plaintext = 32-byte data subkey)
-//   context = "<service_id>|<tenant_id>|at-rest|<dek_version>" (UTF-8), where service_id is the
+//   context = "<service_id>|<tenant_id>|<purpose>|<dek_version>" (UTF-8; purpose "at-rest" or "stream-relay"), where service_id is the
 //   verified caller's service name (last path segment of the JWT `sub` SPIFFE id, e.g.
 //   "svc-process"), tenant_id is the decimal numeric tenant id and dek_version is the version in
 //   the response (the caller reads it from the response before opening).

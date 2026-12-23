@@ -143,7 +143,7 @@ def _define_communities(dal: Any, *, migrate: bool, redefine: bool = False) -> N
         # is bound once, here, by M1; every column any later group needs
         # joins this same Field list rather than a second define_table()
         # call (pydal allows exactly one per table name per DAL instance).
-        # `tenant_id`, `description`, `platform`, `owner_id`, `join_mode`,
+        # `tenant_id`, `description`, `platform`, `join_mode`,
         # `is_public`, `deleted_at` match 000_create_base_schema.sql +
         # 058_tenants_and_claims.sql's `ALTER TABLE communities ADD COLUMN
         # tenant_id` verbatim. `tenant_id` is NOT NULL in Postgres -- every
@@ -183,9 +183,6 @@ def _define_communities(dal: Any, *, migrate: bool, redefine: bool = False) -> N
         Field("primary_platform", "string", length=50),
         Field("platform", "string", length=50, default="discord"),
         Field("platform_server_id", "string", length=255),
-        # VARCHAR in Postgres, not a hub_users.id FK -- see community_members.user_id below.
-        Field("owner_id", "string", length=255),
-        Field("owner_name", "string", length=255),
         Field("community_type", "string", length=50, default="creator"),
         Field("join_mode", "string", length=50, default="open"),
         Field("is_public", "boolean", default=True),
@@ -293,6 +290,8 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("platform", "string", length=50, notnull=True),
         Field("user_id", "integer"),
         Field("redirect_uri", "text"),
+        # Alembic 0146: PKCE S256 challenge for the desktop (`waddles://`) login flow.
+        Field("code_challenge", "string", length=64),
         Field("expires_at", "datetime", notnull=True),
         Field("created_at", "datetime"),
         migrate=migrate,
@@ -313,6 +312,8 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("platform", "string", length=50),
         Field("used", "boolean", default=False),
         Field("used_at", "datetime"),
+        # Alembic 0146: PKCE S256 challenge carried from the desktop OAuth state.
+        Field("code_challenge", "string", length=64),
         Field("expires_at", "datetime", notnull=True),
         Field("created_at", "datetime"),
         migrate=migrate,
@@ -323,6 +324,8 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("user_identifier", "string", length=255, notnull=True),
         Field("password_hash", "string", length=255, notnull=True),
         Field("community_id", "integer"),
+        # The ONE hub user this temp password authenticates as (alembic 0147).
+        Field("hub_user_id", "integer"),
         Field("force_oauth_link", "boolean", default=False),
         Field("linked_oauth_platform", "string", length=50),
         Field("linked_oauth_user_id", "string", length=255),
@@ -411,8 +414,13 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("bio", "text"),
         Field("social_links", "json"),
         Field("reputation", "integer", default=600),
-        Field("role", "string", length=50, default="member"),
         Field("is_active", "boolean", default=True),
+        # Int-enum standing (`services.membership_state.MembershipState`, alembic 0146): a ban is
+        # a membership STATE (2), never a role name; authority lives on `community_role_id`.
+        Field("membership_state", "integer", default=1),
+        # Why the row is BANNED (`membership_state.BanSource` bitmask, alembic 0148): BANNED while
+        # any bit remains; each lift clears only its own bit (`ban_suppression`).
+        Field("ban_sources", "integer", default=0),
         Field("joined_at", "datetime"),
         # Gap (4): platformController.js's getUsers()/getUser()/getStats()
         # all reference `community_members.last_activity`/`created_at`, but
@@ -527,6 +535,60 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
     # tables every one of those paths already depends on (idempotent; same `migrate` flag).
     bind_erasure_reputation_tables(dal, migrate=migrate)
     bind_suppression_tables(dal, migrate=migrate)
+    bind_mfa_tables(dal, migrate=migrate)
+
+
+def bind_mfa_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the account-MFA tables (alembic `0145_hub_user_mfa`; `services/mfa_service.py`).
+
+    Bound with the identity tables because the password-login path (`auth_service.login`) asks
+    `mfa_service` whether a second factor is required before it mints a session. Idempotent.
+    """
+    if "hub_user_mfa" in dal.tables:
+        return
+    dal.define_table(
+        "hub_user_mfa",
+        Field("user_id", "integer", notnull=True, unique=True),
+        Field("totp_secret_enc", "text"),
+        Field("totp_status", "integer", notnull=True, default=0),
+        Field("totp_last_step", "bigint"),
+        Field("totp_confirmed_at", "datetime"),
+        Field("email_status", "integer", notnull=True, default=0),
+        Field("email_confirmed_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "hub_user_mfa_recovery_codes",
+        Field("user_id", "integer", notnull=True),
+        Field("code_hash", "string", length=64, notnull=True),
+        # Envelope DEK version whose derived pepper keyed `code_hash` (alembic 0146).
+        Field("key_version", "integer", notnull=True),
+        Field("used_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "hub_mfa_challenges",
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        Field("user_id", "integer", notnull=True),
+        Field("purpose", "integer", notnull=True),
+        Field("token_hash", "string", length=64, notnull=True, unique=True),
+        Field("tenant_id", "integer"),
+        Field("tenant_slug", "string", length=100),
+        Field("auth_method", "string", length=32),
+        Field("attempts", "integer", notnull=True, default=0),
+        Field("email_code_hash", "string", length=64),
+        Field("email_code_salt", "string", length=32),
+        Field("email_code_expires_at", "datetime"),
+        Field("email_sends", "integer", notnull=True, default=0),
+        Field("email_last_sent_at", "datetime"),
+        Field("expires_at", "datetime", notnull=True),
+        Field("consumed_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
 
 
 def bind_support_token_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -2425,10 +2487,9 @@ def bind_marketplace_billing_tables(dal: Any, *, migrate: bool = False) -> None:
     not `bind_auth_tables`'s single-table early-return) -- this group shares
     `communities`/`hub_users`/`community_members` with the Core/Community
     groups, and `bind_auth_tables()` (called first, itself idempotent) is
-    the one that actually defines them with the `role` string column this
-    group's `is_community_admin()` check needs (`community_common.py`'s own
-    `community_members` binding omits `role` -- it never needed it). Calling
-    `bind_auth_tables()` here guarantees that column exists regardless of
+    the one that actually defines them (with `community_role_id`, which
+    this group's `is_community_admin()` check resolves authority through).
+    Calling `bind_auth_tables()` here guarantees that regardless of
     which group's blueprint handles the first request in a given process.
 
     Schema provenance: `config/postgres/migrations/017_add_marketplace.sql`
@@ -2866,6 +2927,54 @@ def bind_token_billing_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("idempotency_key", "string", length=255, unique=True),
         Field("actor_user_id", "integer"),
         Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_token_pool_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the tenant weekly token pool tables (alembic 0147); idempotent.
+
+    `tenant_token_pools` (one per tenant), `tenant_token_caps` (tier cap overrides; NULL cap =
+    unlimited) and `community_token_weekly_spend` (per-community draw per token week). Called
+    lazily from `services/token_pool_service.py` and the reset CLI, so it guards re-definition.
+    """
+    if "tenant_token_pools" in dal.tables:
+        return
+    dal.define_table(
+        "tenant_token_pools",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True, unique=True),
+        Field("week_id", "integer", notnull=True),
+        Field("pool_size", "integer", notnull=True),
+        Field("granted_balance", "integer", notnull=True),
+        Field("purchased_balance", "integer", notnull=True, default=0),
+        Field("pool_source_code", "integer", notnull=True),
+        Field("licensed_pool_size", "integer"),
+        Field("licensed_observed_at", "datetime"),
+        Field("reset_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "tenant_token_caps",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_tier_code", "integer", notnull=True),
+        Field("weekly_cap", "integer"),
+        Field("updated_by", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "community_token_weekly_spend",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("week_id", "integer", notnull=True),
+        Field("spent", "integer", notnull=True, default=0),
+        Field("updated_at", "datetime"),
         migrate=migrate,
     )
 
@@ -3375,6 +3484,12 @@ def bind_stream_keys_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("video_codec", "string", length=8, notnull=True, default="h264"),
         Field("enabled", "boolean", notnull=True, default=True),
         Field("force_cut", "boolean", notnull=True, default=False),
+        # alembic 0146: 1 = legacy platform-key seal, 2 = tenant stream-relay envelope.
+        Field("seal_format", "integer", notnull=True, default=1),
+        Field("dek_version", "integer"),
+        Field("platform_code", "integer"),
+        Field("last_result_code", "integer"),
+        Field("last_checked_at", "datetime"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
         migrate=migrate,

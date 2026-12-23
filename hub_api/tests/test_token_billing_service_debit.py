@@ -3,6 +3,10 @@
 svc-streaming authenticates as ITSELF (community-bound machine JWT, scope `token.billing:debit`)
 and names the acting member; hub-api verifies that member's active membership. Real ES256
 issuer/verifier and the real `authorize_community` / membership DB -- no mocked guards.
+
+Since alembic 0147 the debit draws from the community's TENANT weekly pool (Free tenant 10,000)
+capped per community tier (Free default 100); the license tier and fetcher are the only seams.
+The legacy per-community balance path is reachable only via the opt-out kill-switch.
 """
 
 from __future__ import annotations
@@ -22,6 +26,8 @@ from quart import Quart
 from quart_schema import QuartSchema
 
 from blueprints.v1.token_billing import tokens_bp, tokens_internal_bp
+from services import token_pool_service
+from services.schema import bind_community_tier_tables, bind_token_pool_tables
 from tests.community_ids import UNKNOWN_PUBLIC_ID, cpath, install_community_ids, public_id
 from tests.conftest import make_user_token
 from tests.test_v1_token_billing_blueprint import (
@@ -53,8 +59,47 @@ def issuer() -> ServiceJwtIssuer:
 
 
 @pytest.fixture
-def app(token_billing_db: Any, issuer: ServiceJwtIssuer) -> Quart:
+def kill_switch(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """The `waddles.disable-tenant-token-pool` opt-out (default OFF = tenant pool ON)."""
+    state = {"on": False}
+
+    async def _enabled(key: str, **_: Any) -> bool:
+        assert key == "waddles.disable-tenant-token-pool"
+        return state["on"]
+
+    monkeypatch.setattr("blueprints.v1.token_billing.feature_enabled", _enabled)
+    return state
+
+
+@pytest.fixture
+def licensed_pool(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Tenant tier (default free) and the licensed weekly pool the fetcher returns."""
+    state: dict[str, Any] = {"tier": "free", "pool": None}
+
+    async def _get_tier(**_: Any) -> str:
+        return str(state["tier"])
+
+    monkeypatch.setattr(token_pool_service, "get_tier", _get_tier)
+    return state
+
+
+@pytest.fixture
+def app(
+    token_billing_db: Any,
+    issuer: ServiceJwtIssuer,
+    kill_switch: dict[str, bool],
+    licensed_pool: dict[str, Any],
+) -> Quart:
+    dal = token_billing_db.dal
+    bind_community_tier_tables(dal, migrate=True)
+    bind_token_pool_tables(dal, migrate=True)
+    dal.commit()
+
+    async def _fetch(_tenant_id: int) -> int | None:
+        return licensed_pool["pool"]  # type: ignore[no-any-return]
+
     quart_app = Quart(__name__)
+    quart_app.config[token_pool_service.FETCHER_CONFIG_KEY] = _fetch
     QuartSchema(quart_app)
     install_community_ids(quart_app, token_billing_db.dal)
     quart_app.register_blueprint(tokens_bp)
@@ -98,6 +143,14 @@ def _balance(db: Any, community_id: int) -> int:
     return int(row.balance)
 
 
+def _pool_granted(db: Any, community_id: int) -> int | None:
+    """The community's tenant pool `granted_balance` (None = no pool row yet)."""
+    tenant_id = db.dal.communities[community_id].tenant_id
+    row = db.dal(db.dal.tenant_token_pools.tenant_id == tenant_id).select().first()
+    db.dal.commit()
+    return None if row is None else int(row.granted_balance)
+
+
 def _seeded(db: Any) -> int:
     product_id = _seed_product(db)
     community_id = _seed_community(db)
@@ -114,8 +167,10 @@ async def test_service_debit_for_active_member_succeeds(
         _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2)
     )
     assert resp.status_code == 200
-    assert (await resp.get_json())["balance_after"] == 7
-    assert _balance(token_billing_db, cid) == 7
+    # Community-scoped position: Free cap 100 - 3 spent -- never the tenant pool (9,997).
+    assert (await resp.get_json())["balance_after"] == 97
+    assert _pool_granted(token_billing_db, cid) == 10_000 - 3
+    assert _balance(token_billing_db, cid) == 10  # legacy per-community balance untouched
 
 
 async def test_service_debit_for_non_member_is_403_and_does_not_mutate(
@@ -185,15 +240,72 @@ async def test_service_debit_rejects_a_member_user_jwt(client: Any, token_billin
     assert _balance(token_billing_db, cid) == 10
 
 
-async def test_service_debit_insufficient_balance_is_402(
+async def test_service_debit_over_community_cap_is_402_cap_reached(
     client: Any, token_billing_db: Any, issuer: ServiceJwtIssuer
 ) -> None:
+    """Free community default cap 100: a 150 debit is a 402 CAP_REACHED upsell, nothing spent."""
     cid = _seeded(token_billing_db)
     _seed_member(token_billing_db, community_id=cid, user_id=2)
     resp = await client.post(
-        _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2, amount=50)
+        _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2, amount=150)
     )
     assert resp.status_code == 402
+    body = await resp.get_json()
+    assert body["blocked_reason"] == "cap_reached" and body["code"] == "CAP_REACHED"
+    assert body["upsell"] is True and "tokens/caps" in body["upgrade_path"]
+    assert _pool_granted(token_billing_db, cid) == 10_000
+
+
+async def test_service_debit_empty_tenant_pool_is_402_pool_empty(
+    client: Any,
+    token_billing_db: Any,
+    issuer: ServiceJwtIssuer,
+    licensed_pool: dict[str, Any],
+) -> None:
+    """Licensed tenant pool of 5: a 6-token debit is a 402 POOL_EMPTY upsell (buy tokens)."""
+    licensed_pool.update(tier="professional", pool=5)
+    cid = _seeded(token_billing_db)
+    _seed_member(token_billing_db, community_id=cid, user_id=2)
+    resp = await client.post(
+        _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2, amount=6)
+    )
+    assert resp.status_code == 402
+    body = await resp.get_json()
+    assert body["blocked_reason"] == "pool_empty" and body["code"] == "POOL_EMPTY"
+    assert body["upgrade_path"] == "/api/v1/marketplace/token-products"
+    assert _pool_granted(token_billing_db, cid) == 5
+
+
+async def test_service_debit_response_exposes_no_tenant_pool_numbers(
+    client: Any, token_billing_db: Any, issuer: ServiceJwtIssuer
+) -> None:
+    """Regression: the community-scoped response has EXACTLY these fields, no pool numbers."""
+    cid = _seeded(token_billing_db)
+    _seed_member(token_billing_db, community_id=cid, user_id=2)
+    resp = await client.post(
+        _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2, amount=1)
+    )
+    body = await resp.get_json()
+    assert set(body) == {"success", "balance_after", "transaction_id"}
+    assert body["balance_after"] == 99
+
+
+async def test_service_debit_kill_switch_uses_legacy_balance(
+    client: Any,
+    token_billing_db: Any,
+    issuer: ServiceJwtIssuer,
+    kill_switch: dict[str, bool],
+) -> None:
+    """Opt-out ON: the legacy per-community balance is debited; no tenant pool row is created."""
+    kill_switch["on"] = True
+    cid = _seeded(token_billing_db)
+    _seed_member(token_billing_db, community_id=cid, user_id=2)
+    resp = await client.post(
+        _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2)
+    )
+    assert resp.status_code == 200
+    assert (await resp.get_json())["balance_after"] == 7
+    assert _pool_granted(token_billing_db, cid) is None
 
 
 # ---- the user-facing route keeps its stricter contract -------------------------------------
@@ -280,5 +392,8 @@ async def test_service_debit_uuid_resolves_end_to_end(
         _debit_url(token_billing_db, cid), headers=_svc(issuer, cid), json=_body(2, amount=4)
     )
     assert resp.status_code == 200
-    assert (await resp.get_json())["balance_after"] == 6
-    assert _balance(token_billing_db, cid) == 6
+    assert (await resp.get_json())["balance_after"] == 96
+    spend = token_billing_db.dal(
+        token_billing_db.dal.community_token_weekly_spend.community_id == cid
+    ).select()
+    assert [int(r.spent) for r in spend] == [4]

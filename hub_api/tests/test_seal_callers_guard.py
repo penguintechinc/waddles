@@ -213,6 +213,7 @@ CRYPTO_IMPORT_BASELINE = frozenset(
         "services/stream_dek_broker.py",
         "services/stripe_service.py",
         "services/suppression_keys.py",
+        "services/totp.py",
         "services/youtube_install.py",
     }
 )

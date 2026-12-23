@@ -54,6 +54,7 @@ pub mod db;
 pub mod error;
 pub mod flags;
 pub mod http;
+pub mod kms;
 pub mod kv;
 pub mod log;
 pub mod relay;

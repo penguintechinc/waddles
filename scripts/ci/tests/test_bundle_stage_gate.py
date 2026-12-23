@@ -271,7 +271,7 @@ def test_denominator_the_scan_found_the_bundles() -> None:
     )
     assert KNOWN_PROCESS_BUNDLES <= set(SCAN), sorted(KNOWN_PROCESS_BUNDLES - set(SCAN))
     assert KNOWN_PROCESS_BUNDLES <= WITH_MONEY_OR_IDENTITY_CALLS
-    assert {"ask", "translate"} <= WITH_PROCESS_CALLS, (
+    assert {"ask", "summarize"} <= WITH_PROCESS_CALLS, (
         "the ai.generate bundles must be seen"
     )
 

@@ -1,0 +1,69 @@
+package waddle:bundle@1.0.0;
+
+// `translate-backend` host capability + `stage-tools-translate` world, for the
+// `translate-service` bundle (`bundles/rust/translate-service`). Own file,
+// additive: the FROZEN `stage`/`stage-next`/`stage-v2`/`stage-tools` worlds are
+// untouched; this world is `stage-tools` plus ONE import, so only the first-party
+// translation service bundle links it.
+
+/// Host-mediated translation backend for in-cluster LibreTranslate and opt-in
+/// self-hosted TranslateGemma (`translategemma:4b` on Ollama/WaddleAI).
+///
+/// Why host-mediated: WASM bundle `http.send` unconditionally blocks
+/// cluster-internal / private IPs and CIDRs, and self-hosted LLM calls require
+/// host-side PII rejection, prompt-injection framing, token bounds, and output
+/// sanitization. All endpoints and credentials remain operator-configured on the
+/// host (`svc_process`), never supplied by a guest bundle.
+///
+/// Wire note: like `ai`/`reputation`/`economy`/`webrtc`, calls cross the
+/// executor bridge as `capability = db`, `op = "translate.<op>"` with canonical
+/// JSON args; `svc_process` dispatches on the prefix and authorizes
+/// `translate.backend` first.
+interface translate-backend {
+  variant error {
+    /// The gate denied the call (not granted, rate limited, instance policy)
+    /// or the host rejected raw PII in the input (`contains_pii`).
+    denied(string),
+    /// Malformed or oversized argument.
+    invalid(string),
+    /// Per-app or host rate limit reached.
+    rate-limited,
+    /// The LLM output was empty or filtered by output sanitization.
+    content-filtered,
+    /// The capability is disabled/unconfigured or the backend is unreachable/timed out.
+    unavailable(string),
+    /// Any other backend error (fixed, content-free detail).
+    backend(string),
+  }
+
+  record detect-result {
+    language: string,
+    confidence: f32,
+  }
+
+  /// Translate placeholder-masked text via operator-configured in-cluster LibreTranslate.
+  libretranslate-translate: func(
+    text: string,
+    source-lang: option<string>,
+    target-lang: string,
+  ) -> result<string, error>;
+
+  /// Detect language of placeholder-masked text via in-cluster LibreTranslate.
+  libretranslate-detect: func(text: string) -> result<detect-result, error>;
+
+  /// Run an opt-in TranslateGemma refinement prompt via operator-configured Ollama/WaddleAI.
+  /// Host enforces PII rejection, prompt-injection framing, token bounds, and output sanitization.
+  llm-refine: func(
+    prompt: string,
+    max-tokens: option<u32>,
+    temperature: option<f32>,
+  ) -> result<string, error>;
+}
+
+/// `stage-tools` (kv, db, log, tool-provider export, ...) plus the
+/// `translate-backend` import. Whoever extends `stage-tools` with a capability
+/// MUST mirror it here.
+world stage-tools-translate {
+  include stage-tools;
+  import translate-backend;
+}

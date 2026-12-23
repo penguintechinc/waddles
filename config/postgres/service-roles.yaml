@@ -253,9 +253,16 @@ roles:
     tables:
       streaming_configs: [SELECT, INSERT, UPDATE, DELETE]
       streaming_targets: [SELECT, INSERT, UPDATE, DELETE]
+      # hub-api-owned relay destinations (0077/0146): read-only except the two health columns.
+      # Secrets are sealed per tenant (seal_format 2, `stream-relay` subkey from
+      # KeyService.GetTenantDek); format-1 rows are refused by svc-streaming.
+      streaming_destinations: [SELECT]
       tenants: [SELECT]
       communities: [SELECT]
       community_servers: [SELECT]
+    columns:
+      streaming_destinations:
+        UPDATE: [last_result_code, last_checked_at]
 
   waddles_svc_analytics:
     description: svc-analytics stream consumer (analytics_fp DML + data_use_exclusions SELECT via analytics_writer)

@@ -98,3 +98,21 @@ together -- a disable never strands stream DEKs under a dropped customer key.
 Every decision (issued or refused) writes `keystore.stream_dek_issuances` (alembic 0101); a
 sealed key is returned only after its `issued` row commits. Rotate with
 `runtime.stream_service.rotate_dek(tenant_id)`; old versions stay retrievable.
+
+## Relay-destination key (`stream-relay`, `KeyService.GetTenantDek(STREAM_RELAY)`)
+
+Owner-entered restream credentials (`streaming_destinations`, alembic 0146 `seal_format = 2`)
+are sealed under a **derived** lineage -- no new key rows:
+
+| Field | Contract |
+|---|---|
+| Key rows | the tenant's `at-rest` rows (same DEK, same KEK/BYOK) |
+| Subkey | `HKDF(DEK, info="waddles-envelope-data-v1\|tenant:<id>\|lineage:stream-relay")` |
+| Runtime | `EnvelopeRuntime.relay_service`; the at-rest service's rotate/revoke evicts its cache |
+| Holder | `svc-streaming` ONLY (`STREAM_RELAY_SERVICES`); bundle holders are refused, and svc-streaming is refused `at-rest` |
+| Scope / RPC | `keys:tenant-dek:read`, `GetTenantDek(purpose = TENANT_DEK_PURPOSE_STREAM_RELAY)` |
+| ctx | `svc-streaming\|<tenant_id>\|stream-relay\|<dek_version>` |
+| Value format | `services/stream_destination_crypto.py` (Rust `envelope.rs` layout + `build_aad`); golden vector `tests/fixtures/stream_relay_golden_vector.json` |
+
+Legacy `seal_format = 1` rows (platform key) stay readable by hub-api only and report
+`key_reentry_required = true`; svc-streaming refuses them.

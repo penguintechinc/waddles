@@ -7,13 +7,16 @@ image:
   digest: sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429
   pullPolicy: IfNotPresent
 
-# Model pulled by the one-shot Job. gemma4:e4b is the approved JSON-capable model.
-# Never Qwen/PRC models.
+# Models pulled by the one-shot Jobs (one Job per model).
+# gemma4:e4b is the approved JSON-capable model; translategemma:4b serves opt-in
+# translation refinement (`waddles.translate-backend`). Never Qwen/PRC models.
 model: gemma4:e4b
+extraModels:
+  - translategemma:4b
 
 ollama:
   numParallel: 1
-  maxLoadedModels: 1
+  maxLoadedModels: 2
   keepAlive: 30m
   noCloud: true
 

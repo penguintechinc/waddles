@@ -49,7 +49,7 @@ UNREGISTERED_EXEMPT = {
 }
 
 #: The economy bundles (economy.* / identity.resolve) and AI bundles (ai.generate) of the hardened
-#: batch -- the 12 that MUST be built against `stage-next`.
+#: batch -- the 11 that MUST be built against `stage-next`.
 STAGE_NEXT_BATCH = frozenset(
     {
         "steal",
@@ -63,9 +63,11 @@ STAGE_NEXT_BATCH = frozenset(
         "sentiment",
         "summarize",
         "tldr",
-        "translate",
     }
 )
+
+#: App bundles from the hardened batch upgraded to call service tools over `tool.invoke`.
+STAGE_NEXT_TOOLS_BATCH = frozenset({"translate"})
 
 #: The other 25 bundles of the batch: no stage-next capability, so they stay on the default world.
 STAGE_BATCH = frozenset(
@@ -151,8 +153,9 @@ def test_scan_denominators_are_non_trivial() -> None:
     dirs = [p for p in BUNDLES_DIR.iterdir() if (p / "hub-manifest.yaml").is_file()]
     assert len(rows) >= 100, f"only {len(rows)} python catalog rows scanned"
     assert len(dirs) >= 100, f"only {len(dirs)} bundle directories scanned"
-    assert len(STAGE_NEXT_BATCH) == 12 and len(STAGE_BATCH) == 25
+    assert len(STAGE_NEXT_BATCH) == 11 and len(STAGE_NEXT_TOOLS_BATCH) == 1 and len(STAGE_BATCH) == 25
     assert not STAGE_NEXT_BATCH & STAGE_BATCH
+    assert not STAGE_NEXT_TOOLS_BATCH & (STAGE_NEXT_BATCH | STAGE_BATCH)
 
 
 def test_every_bundle_directory_is_registered_in_the_catalog() -> None:
@@ -170,11 +173,12 @@ def test_every_bundle_directory_is_registered_in_the_catalog() -> None:
 
 
 def test_batch_of_37_is_registered() -> None:
-    """The hardened batch (12 stage-next + 25 stage) is fully present in the catalog."""
+    """The hardened batch (11 stage-next + 1 stage-next-tools + 25 stage) is registered."""
     registered = {_name(row) for row in _python_rows()}
-    missing = (STAGE_NEXT_BATCH | STAGE_BATCH) - registered
+    all_batch = STAGE_NEXT_BATCH | STAGE_NEXT_TOOLS_BATCH | STAGE_BATCH
+    missing = all_batch - registered
     assert not missing, f"batch bundles missing from bundles/core-bundles.yaml: {sorted(missing)}"
-    assert len(STAGE_NEXT_BATCH | STAGE_BATCH) == 37
+    assert len(all_batch) == 37
 
 
 def test_catalog_rows_agree_with_their_manifests_and_are_unique() -> None:
@@ -221,10 +225,12 @@ def test_every_row_resolves_to_exactly_the_world_its_permissions_need() -> None:
 
 
 def test_the_twelve_economy_and_ai_bundles_build_on_stage_next() -> None:
-    """steal/defuse/jackpot/top + the 8 AI bundles say `stage-next`; the other 25 stay default."""
+    """steal/defuse/jackpot/top + 7 AI bundles say `stage-next`, `translate` says `stage-next-tools`, other 25 stay default."""
     by_name = {_name(row): row for row in _python_rows()}
     for name in sorted(STAGE_NEXT_BATCH):
         assert by_name[name].get("wit_world") == "stage-next", f"{name}: missing wit_world"
+    for name in sorted(STAGE_NEXT_TOOLS_BATCH):
+        assert by_name[name].get("wit_world") == "stage-next-tools", f"{name}: missing stage-next-tools"
     for name in sorted(STAGE_BATCH):
         assert by_name[name].get("wit_world") in (None, "stage"), f"{name}: must stay on stage"
 

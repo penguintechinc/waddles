@@ -1,0 +1,78 @@
+# Weekly tenant token-pool reset (hub_api/cli/reset_token_pools.py): every tenant's granted
+# balance resets to its weekly pool size (no carryover; purchased tokens untouched). Idempotent
+# per tenant per token week; exits non-zero on any failure or when it examined zero tenants.
+# Default Sunday 00:00 UTC -- keep `schedule` aligned with tokens.reset.weekday/hourUtc.
+{{- if .Values.pipeline.hubApi.tokenPoolReset.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-token-pool-reset
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: token-pool-reset
+spec:
+  schedule: {{ .Values.pipeline.hubApi.tokenPoolReset.schedule | quote }}
+  concurrencyPolicy: {{ .Values.pipeline.hubApi.tokenPoolReset.concurrencyPolicy }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.pipeline.hubApi.tokenPoolReset.backoffLimit }}
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            {{- include "waddlebot.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: token-pool-reset
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "waddlebot.serviceAccountName" . }}
+          {{- include "waddlebot.imagePullSecrets" . | nindent 10 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+          - name: token-pool-reset
+            image: "{{ include "waddlebot.legacyModuleImage" (dict "root" . "module" "hub-api" "imageTag" .Values.hubApi.imageTag) }}"
+            imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+            command: ["python3", "-m", "cli.reset_token_pools"]
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 1000
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+              seccompProfile:
+                type: RuntimeDefault
+            envFrom:
+            - configMapRef:
+                name: {{ include "waddlebot.fullname" . }}-config
+            - secretRef:
+                name: {{ include "waddlebot.fullname" . }}-secrets
+            env:
+            # H-1/H-3 -- this workload's OWN least-privilege database identity (role waddles_hub_api;
+            # config/postgres/service-roles.yaml). Overrides the envFrom block above; the database
+            # owner/superuser credential is NOT in waddlebot-secrets any more.
+{{- include "waddlebot.dbEnv" (dict "root" . "role" "waddles_hub_api") | nindent 12 }}
+{{- include "waddlebot.transitTls.clientEnv" . | nindent 12 }}
+            - name: MODULE_NAME
+              value: "token-pool-reset"
+            resources:
+              {{- toYaml .Values.pipeline.hubApi.tokenPoolReset.resources | nindent 14 }}
+            volumeMounts:
+            {{- include "waddlebot.transitTls.caVolumeMount" . | nindent 12 }}
+            {{- include "waddlebot.valkeyTlsCaVolumeMount" . | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+          volumes:
+          {{- include "waddlebot.transitTls.caVolume" . | nindent 10 }}
+          {{- include "waddlebot.valkeyTlsCaVolume" . | nindent 10 }}
+          - name: tmp
+            emptyDir: {}
+{{- end }}

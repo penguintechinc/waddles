@@ -1,0 +1,167 @@
+schema_version: 2
+app_id: penguintechinc.waddles.translate-service
+name: Translate Service Bundle (Rust)
+version: 1.0.1
+module: core
+provider: builtin
+author: github:penguintechinc
+license: AGPL-3.0-or-later
+source_url: https://github.com/penguintechinc/waddles/tree/main/bundles/rust/translate-service
+language: rust
+artifact: component
+execution_model: wasi-component
+is_default: false
+kind: service
+stages:
+  action:
+    entry: "waddle:bundle/tool-provider#call"
+    config: {}
+    spec:
+      required_config: []
+egress:
+  - host: translation.googleapis.com
+    methods: ["POST"]
+  - host: translate.googleapis.com
+    methods: ["GET"]
+data:
+  tables: []
+limits:
+  timeout_ms: 10000
+  memory_mb: 64
+  egress_rps: 10
+permissions:
+  - id: translate.backend
+    justification: "routes masked translation and language-detection calls to host-managed in-cluster LibreTranslate and opt-in TranslateGemma LLM refinement"
+  - id: storage.kv
+    justification: "caches placeholder-masked translations per community with a configurable TTL"
+  - id: net.http.fqdn:translation.googleapis.com
+    justification: "calls paid Google Cloud Translation v2 API when configured; GOOGLE_TRANSLATE_API_KEY is injected host-side via secret refs"
+    params:
+      methods: ["POST"]
+  - id: net.http.fqdn:translate.googleapis.com
+    justification: "calls free GoogleTrans endpoint to produce a comparison candidate alongside LibreTranslate when paid Google Cloud is not selected"
+    params:
+      methods: ["GET"]
+exported_tools:
+  - name: translate.text
+    access: read
+    risk: normal
+    input_schema:
+      type: object
+      properties:
+        masked_text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        placeholders:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            properties:
+              token:
+                type: string
+                minLength: 1
+                maxLength: 32
+              kind:
+                type: string
+                minLength: 1
+                maxLength: 32
+            required: ["token", "kind"]
+            additionalProperties: false
+        target_lang:
+          type: string
+          minLength: 2
+          maxLength: 16
+        source_lang:
+          type: ["string", "null"]
+          minLength: 2
+          maxLength: 16
+        provider_mode:
+          enum:
+            - auto
+            - google_cloud
+            - free_compare
+            - libretranslate
+            - googletrans
+        enable_translategemma:
+          type: boolean
+        cache_ttl_secs:
+          type: integer
+          minimum: 0
+          maximum: 86400
+      required: ["masked_text", "target_lang"]
+      additionalProperties: false
+    output_schema:
+      type: object
+      properties:
+        translated_text:
+          type: string
+        detected_source_lang:
+          type: ["string", "null"]
+        target_lang:
+          type: string
+        provider_used:
+          enum:
+            - google_cloud
+            - translategemma
+            - libretranslate
+            - googletrans
+        candidates:
+          type: array
+          items:
+            type: object
+            properties:
+              provider:
+                type: string
+              text:
+                type: string
+            required: ["provider", "text"]
+        gemma_used:
+          type: boolean
+        cached:
+          type: boolean
+      required:
+        - translated_text
+        - target_lang
+        - provider_used
+        - candidates
+        - gemma_used
+        - cached
+  - name: translate.detect
+    access: read
+    risk: normal
+    input_schema:
+      type: object
+      properties:
+        masked_text:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        provider_mode:
+          enum:
+            - auto
+            - google_cloud
+            - free_compare
+            - libretranslate
+            - googletrans
+      required: ["masked_text"]
+      additionalProperties: false
+    output_schema:
+      type: object
+      properties:
+        language:
+          type: string
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+        provider_used:
+          type: string
+      required: ["language", "confidence", "provider_used"]
+config_schema: {}
+compatible_with: []
+incompatible_with: []
+platform_compatibility:
+  tested_with: "1.0.0"
+  min_version: "1.0.0"

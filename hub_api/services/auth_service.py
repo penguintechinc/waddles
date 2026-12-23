@@ -32,8 +32,8 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from datetime import UTC, datetime
+from typing import Any, Final, cast
 from urllib.parse import urlencode
 
 import bcrypt
@@ -50,16 +50,20 @@ from opentelemetry import metrics
 from quart import has_request_context
 
 from config import HubAPIConfig
-from services import session_service
+from services import email_service, mfa_service, session_service
+from services import email_verification as ev
 from services.audit_http import record_session_issued, record_session_revoked
-from services.errors import ApiError, bad_request, conflict, forbidden, not_found, unauthorized
+from services.community_authz import member_role_scopes
+from services.errors import ApiError, bad_request, forbidden, not_found, unauthorized
 from services.global_identity import is_global_admin
+from services.member_roles import COMMUNITY_MEMBER_ROLE, set_member_role_async
+from services.membership_state import MembershipState
+from services.scope_registry import all_scopes
 from services.session_cookie import issue_refresh_cookie
 
 logger = logging.getLogger(__name__)
 
 SALT_ROUNDS = 12  # matches authController.js's SALT_ROUNDS
-_VERIFICATION_TTL = timedelta(hours=24)
 
 
 @dataclass(slots=True, frozen=True)
@@ -471,11 +475,15 @@ async def add_user_to_global_community(async_dal: Any, dal: Any, *, user_id: int
         if not rows:
             return
         community_id = rows[0][0]
-        await async_dal.executesql_async(
-            "INSERT INTO community_members (community_id, user_id, role, is_active, joined_at) "
-            "VALUES (%s, %s, 'member', true, NOW()) "
-            "ON CONFLICT (community_id, user_id) DO NOTHING",
-            [community_id, str(user_id)],
+        # Linked to the seeded `member` role (scopes resolve through `community_role_id`); an
+        # existing membership is left as is (joining never demotes).
+        await set_member_role_async(
+            async_dal,
+            dal,
+            community_id=community_id,
+            role=COMMUNITY_MEMBER_ROLE,
+            user_id=user_id,
+            add=True,
         )
         await async_dal.executesql_async(
             "UPDATE communities SET member_count = ("
@@ -491,6 +499,41 @@ async def add_user_to_global_community(async_dal: Any, dal: Any, *, user_id: int
         )
 
 
+async def _register_pending_job(
+    async_dal: Any,
+    dal: Any,
+    cfg: HubAPIConfig,
+    *,
+    email: str,
+    password_hash: str,
+    username: str | None,
+) -> None:
+    """Background half of a verification-required signup (everything that depends on existence).
+
+    Existing address: mail its owner a "someone tried to register" notice, create nothing.
+    New address: create the pending account and mail the verification + "not me" links.
+    """
+    existing = await async_dal.select_async(dal(dal.hub_users.email == email))
+    if existing:
+        ev.verification_events.add(1, {"event": "register", "outcome": "existing_notified"})
+        await ev.send_existing_account_notice(cfg, to_email=email)
+        return
+    user_id = await async_dal.insert_async(
+        dal.hub_users,
+        email=email,
+        password_hash=password_hash,
+        username=username or email,
+        is_active=True,
+        email_verified=False,
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    # add_user_to_global_community() never raises -- it logs internally and returns.
+    await add_user_to_global_community(async_dal, dal, user_id=int(user_id))
+    ev.verification_events.add(1, {"event": "register", "outcome": "pending_created"})
+    await ev.issue_and_send(async_dal, dal, cfg, user_id=int(user_id), email=email)
+
+
 async def register(
     async_dal: Any,
     dal: Any,
@@ -503,7 +546,12 @@ async def register(
     remote_ip: str | None,
     altcha_store: Any = None,
 ) -> tuple[bool, LoginResult | None]:
-    """Register a local user. Returns `(requires_verification, result)`."""
+    """Register a local user. Returns `(requires_verification, result)`.
+
+    With verification enforced the answer is ALWAYS `(True, None)` (the route's fixed 202) for
+    new and already-registered addresses alike: the existence-dependent work (lookup, insert,
+    mail) runs in a background job so neither the body nor the latency reveals the account.
+    """
     if not email or not password:
         raise bad_request("Email and password required")
 
@@ -527,54 +575,58 @@ async def register(
         ):
             raise bad_request("CAPTCHA verification failed")
 
-    allowed_domains = [
-        d.strip().lower()
-        for d in settings.get("signup_allowed_domains", "").split(",")
-        if d.strip()
-    ]
-    email_lower = email.lower()
-    domain = email_lower.rsplit("@", 1)[-1] if "@" in email_lower else ""
-    if allowed_domains and domain not in allowed_domains:
-        raise forbidden("Registration is restricted to specific email domains")
+    email_lower = ev.normalize_email(email)
+    if not email_lower or "@" not in email_lower:
+        raise bad_request("A valid email address is required")
+    policy = await ev.resolve_signup_policy(async_dal, dal)  # platform ∩ default tenant
+    if not policy.allows(email_lower):
+        raise ApiError("Registration is restricted to specific email domains", 403, ev.ERR_DOMAIN)
 
+    # Local signups are always pending until verified (services/email_verification.py); only
+    # the platform-wide `waddles.disable-email-verification` kill switch restores the legacy
+    # opt-in setting.
+    require_verification = (
+        await ev.enforced() or settings.get("signup_require_email_verification") == "true"
+    )
+    if require_verification:
+        ev.require_configured()  # global config, not account-dependent: fail loud up front
+        # Hashed for EVERY request so the expensive step costs the same for known addresses.
+        password_hash = await _hash_password(password)
+        if await ev.charge_send_budget(cfg):
+            ev.schedule(
+                _register_pending_job(
+                    async_dal,
+                    dal,
+                    cfg,
+                    email=email_lower,
+                    password_hash=password_hash,
+                    username=username,
+                ),
+                name="register",
+            )
+        return True, None
+
+    # Legacy path (kill switch ON and opt-in setting OFF): an immediate session for a new
+    # account. An existing address still gets the uniform 202 and its owner a notice.
     existing = await async_dal.select_async(dal(dal.hub_users.email == email_lower))
     if existing:
-        raise conflict("Email already registered")
-
+        if email_service.is_configured() and await ev.charge_send_budget(cfg):
+            ev.schedule(
+                ev.send_existing_account_notice(cfg, to_email=email_lower), name="register_notice"
+            )
+        return True, None
     password_hash = await _hash_password(password)
-    require_verification = settings.get("signup_require_email_verification") == "true"
-
-    verification_token: str | None = None
-    verification_expires: datetime | None = None
-    if require_verification:
-        verification_token = secrets.token_urlsafe(32)
-        verification_expires = datetime.now(UTC) + _VERIFICATION_TTL
-
     user_id = await async_dal.insert_async(
         dal.hub_users,
         email=email_lower,
         password_hash=password_hash,
         username=username or email_lower,
         is_active=True,
-        email_verified=not require_verification,
-        email_verification_token=verification_token,
-        email_verification_expires=verification_expires,
+        email_verified=True,
         created_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
     )
-
-    # add_user_to_global_community() never raises -- it logs internally and
-    # returns, matching Node's "don't fail registration, but log loudly" path.
     await add_user_to_global_community(async_dal, dal, user_id=user_id)
-
-    if require_verification:
-        # Email delivery (Node's sendVerificationEmail()) is out of scope --
-        # hub-api has no SMTP/email client wired in yet; that's a dependency
-        # M1 doesn't own (not in this PR's service list). The token is
-        # generated and stored regardless, so verify_email() below is fully
-        # functional the moment a caller has the token (email delivery is
-        # the only missing leg, tracked in hub_api/PORTING.md).
-        return True, None
 
     user = SessionUser(id=user_id, email=email_lower, username=username or email_lower)
     token = await create_session_token(async_dal, dal, cfg, user=user, auth_method="register")
@@ -590,67 +642,167 @@ async def register(
     )
 
 
-async def verify_email(async_dal: Any, dal: Any, cfg: HubAPIConfig, *, token: str) -> LoginResult:
-    """Verify email."""
+async def _row_for_token(async_dal: Any, dal: Any, token: str) -> Any:
+    """Resolve a live (unexpired, constant-time-matched) verification token to its user row.
+
+    Tampered, reused and oversize tokens all raise the same 400; expiry has its own message.
+    """
     if not token:
         raise bad_request("Verification token required")
-
-    rows = await async_dal.select_async(dal(dal.hub_users.email_verification_token == token))
-    if not rows:
-        raise bad_request("Invalid or expired verification token")
-    row = rows.first()
-
+    invalid = bad_request("Invalid or expired verification token")
+    if len(token) > 256:
+        raise invalid
+    rows = await async_dal.select_async(
+        dal(dal.hub_users.email_verification_token == ev.hash_token(token))
+    )
+    row = rows.first() if rows else None
+    if row is None or not ev.token_matches(token, row.email_verification_token):
+        ev.verification_events.add(1, {"event": "verify", "outcome": "invalid"})
+        raise invalid
     expires = row.email_verification_expires
     if expires is not None:
         expires_utc = expires if expires.tzinfo else expires.replace(tzinfo=UTC)
         if datetime.now(UTC) > expires_utc:
+            ev.verification_events.add(1, {"event": "verify", "outcome": "expired"})
             raise bad_request("Verification token has expired")
+    return row
+
+
+async def verify_email(
+    async_dal: Any,
+    dal: Any,
+    *,
+    token: str,
+    install_dal: Any = None,
+) -> None:
+    """Consume a single-use verification token. Confirms the address only -- NO session.
+
+    The token is looked up by its SHA-256 digest (never stored raw) and re-checked in constant
+    time; expired, reused or tampered tokens fail, and so does an inactive account (same 400).
+    The address must still satisfy the effective signup policy (platform ∩ tenant) of the
+    tenant the account signed up into: the SSO connection's tenant for an SSO-provisioned
+    account (resolved through `install_dal`), else the default tenant. The user then logs in.
+    """
+    row = await _row_for_token(async_dal, dal, token)
+    if not row.is_active:
+        ev.verification_events.add(1, {"event": "verify", "outcome": "inactive"})
+        raise bad_request("Invalid or expired verification token")
+
+    tenant_slug = DEFAULT_TENANT_SLUG
+    if install_dal is not None:
+        from services.sso_service import signup_tenant_slug  # lazy: sso_service imports us
+
+        tenant_slug = (
+            await signup_tenant_slug(install_dal, async_dal, dal, user_id=int(row.id))
+            or DEFAULT_TENANT_SLUG
+        )
+    policy = await ev.resolve_signup_policy(async_dal, dal, tenant_slug=tenant_slug)
+    if not policy.allows(row.email):
+        ev.verification_events.add(1, {"event": "verify", "outcome": "domain_refused"})
+        raise ApiError("This email domain is not allowed to sign up", 403, ev.ERR_DOMAIN)
 
     await async_dal.update_async(
         dal.hub_users.id == row.id,
         email_verified=True,
         email_verification_token=None,
         email_verification_expires=None,
+        updated_at=datetime.now(UTC),
     )
-
-    user = SessionUser(id=row.id, email=row.email, username=row.username)
-    session_token = await create_session_token(
-        async_dal, dal, cfg, user=user, auth_method="email_verification"
-    )
-    return LoginResult(
-        token=session_token,
-        user_id=user.id,
-        email=user.email,
-        username=user.username,
-        avatar_url=None,
-        is_super_admin=False,
-        is_vendor=False,
-        is_analytics_consumer=False,
-    )
+    ev.verification_events.add(1, {"event": "verify", "outcome": "verified"})
 
 
-async def resend_verification(async_dal: Any, dal: Any, *, email: str) -> None:
-    """Resend verification."""
+async def cancel_signup(async_dal: Any, dal: Any, *, token: str) -> None:
+    """The "this wasn't me" link: cancel and DELETE a still-unverified pending account.
+
+    Same token rules as `verify_email`. A verified account is never deleted here (its token was
+    cleared on verification, so the link reads as invalid).
+    """
+    row = await _row_for_token(async_dal, dal, token)
+    if bool(row.email_verified):
+        raise bad_request("Invalid or expired verification token")
+    await delete_pending_account(async_dal, dal, user_id=int(row.id))
+    ev.verification_events.add(1, {"event": "cancel", "outcome": "deleted"})
+    logger.info("email_verification.pending_account_cancelled")
+
+
+async def delete_pending_account(async_dal: Any, dal: Any, *, user_id: int) -> None:
+    """Remove an unverified pending account and every row its signup created.
+
+    Postgres also cascades `sso_identities`/`hub_user_identities` on the FK; the explicit deletes
+    keep the guarantee on every backend. Affected communities get their member count recomputed.
+    """
+    member_rows = await async_dal.select_async(
+        dal(dal.community_members.user_id == str(user_id)), dal.community_members.community_id
+    )
+    community_ids = {int(r.community_id) for r in member_rows if r.community_id is not None}
+    await async_dal.delete_async(dal.community_members.user_id == str(user_id))
+    await async_dal.delete_async(dal.hub_user_identities.hub_user_id == user_id)
+    await async_dal.delete_async(dal.hub_sessions.user_id == user_id)
+    await async_dal.delete_async(dal.tenant_members.user_id == user_id)
+    await async_dal.delete_async(dal.hub_user_profiles.hub_user_id == user_id)
+    await async_dal.delete_async(dal.hub_users.id == user_id)
+    if "communities" in dal.tables:
+        for community_id in community_ids:
+            count = await async_dal.count_async(
+                (dal.community_members.community_id == community_id)
+                & (dal.community_members.is_active == True)  # noqa: E712
+            )
+            await async_dal.update_async(dal.communities.id == community_id, member_count=count)
+
+
+async def _resend_job(async_dal: Any, dal: Any, cfg: HubAPIConfig, *, email: str) -> None:
+    """Background half of resend: lookup, silent cooldown, rotate + mail."""
+    rows = await async_dal.select_async(dal(dal.hub_users.email == email))
+    row = rows.first() if rows else None
+    if row is None or row.email_verified or not row.is_active:
+        ev.verification_events.add(1, {"event": "resend", "outcome": "no_pending_account"})
+        return
+    if ev.resend_wait_seconds(row.email_verification_expires) > 0:
+        ev.verification_events.add(1, {"event": "resend", "outcome": "cooldown"})
+        return
+    await ev.issue_and_send(async_dal, dal, cfg, user_id=int(row.id), email=str(row.email))
+
+
+async def resend_verification(async_dal: Any, dal: Any, cfg: HubAPIConfig, *, email: str) -> None:
+    """Queue a fresh verification link (old one invalidated) for a pending account.
+
+    Returns normally with the same answer for known, unknown, verified and cooled-down
+    addresses: the per-user cooldown is enforced silently inside the background job, and the
+    mail goes out off the request path. SMTP unset fails loud (`email_not_configured`).
+    """
     if not email:
         raise bad_request("Email required")
-
-    rows = await async_dal.select_async(dal(dal.hub_users.email == email.lower()))
-    if not rows:
-        return  # don't reveal whether the account exists
-    row = rows.first()
-    if row.email_verified:
-        raise bad_request("Email is already verified")
-
-    await async_dal.update_async(
-        dal.hub_users.id == row.id,
-        email_verification_token=secrets.token_urlsafe(32),
-        email_verification_expires=datetime.now(UTC) + _VERIFICATION_TTL,
-    )
-    # Email delivery is out of scope here too -- same gap noted in register() above.
+    ev.require_configured()
+    normalized = ev.normalize_email(email)
+    if not normalized or not await ev.charge_send_budget(cfg):
+        return
+    ev.schedule(_resend_job(async_dal, dal, cfg, email=normalized), name="resend")
 
 
 class RequiresVerificationError(Exception):
     """Sentinel for login()'s 403 requiresVerification branch (distinct JSON shape)."""
+
+
+async def _resolve_login_tenant(async_dal: Any, dal: Any, tenant_slug: str) -> int | None:
+    """`tenants.id` for a login's requested tenant; unknown or inactive slugs are rejected.
+
+    Runs before the password and any MFA decision, so a request can never steer login (or a
+    tenant-scoped flag lookup) with a tenant that does not exist. The reserved catch-all
+    ``default`` tenant is the one exception when it has no row at all (fresh installs, tests):
+    the session is then minted untenanted-to-default as before; an INACTIVE ``default`` row is
+    still refused.
+    """
+    rows = await async_dal.select_async(dal(dal.tenants.slug == tenant_slug))
+    row = rows.first() if rows else None
+    if row is None:
+        if tenant_slug == DEFAULT_TENANT_SLUG:
+            return None
+        logger.info("login refused: unknown tenant slug")
+        raise unauthorized("Invalid credentials")
+    if not row.is_active:
+        logger.info("login refused: inactive tenant tenant_id=%s", row.id)
+        raise unauthorized("Invalid credentials")
+    return int(row.id)
 
 
 async def login(
@@ -666,24 +818,120 @@ async def login(
     if not email or not password:
         raise bad_request("Email and password required")
 
-    tenant_rows = await async_dal.select_async(
-        dal((dal.tenants.slug == tenant_slug) & (dal.tenants.is_active == True))  # noqa: E712
-    )
-    tenant_id = tenant_rows.first().id if tenant_rows else None
+    tenant_id = await _resolve_login_tenant(async_dal, dal, tenant_slug)
 
-    rows = await async_dal.select_async(dal(dal.hub_users.email == email.lower()))
+    rows = await async_dal.select_async(
+        dal(dal.hub_users.email == (ev.normalize_email(email) or email.lower()))
+    )
     if not rows:
         raise unauthorized("Invalid credentials")
     row = rows.first()
 
     if not row.is_active:
         raise unauthorized("Account is inactive")
-    if row.email_verified is False:
-        raise RequiresVerificationError()
 
     if not row.password_hash or not await _verify_password(password, row.password_hash):
         raise unauthorized("Invalid credentials")
+    # After the password check, so verification state never leaks to a wrong-password caller.
+    if row.email_verified is False:
+        raise RequiresVerificationError()
 
+    await _require_mfa_if_enrolled(
+        async_dal,
+        dal,
+        user_id=row.id,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+        auth_method="password",
+    )
+    return await _finish_login(
+        async_dal,
+        dal,
+        cfg,
+        row=row,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+        auth_method="password",
+        amr=["pwd"],
+    )
+
+
+class MfaRequiredError(Exception):
+    """Primary auth succeeded but a second factor is enrolled: answer with the MFA-pending state."""
+
+    def __init__(self, challenge: mfa_service.LoginChallenge) -> None:
+        """Carry the opaque challenge (token + methods) to the route."""
+        super().__init__("mfa required")
+        self.challenge = challenge
+
+
+#: Webui route that finishes a federated (OAuth / SSO) sign-in held at the MFA step.
+MFA_STEP_PATH: Final = "/auth/mfa"
+
+
+def mfa_pending_redirect_url(frontend_origin: str, challenge: mfa_service.LoginChallenge) -> str:
+    """Webui MFA-step URL for a federated sign-in, the pending token in the URL FRAGMENT.
+
+    A fragment is never sent to a server, so the token stays out of access/proxy logs and the
+    `Referer` header (a query string would leak into both). `methods` is non-secret UI state
+    (which factor tabs to offer); `expiresIn` lets the page show the expiry without a round trip.
+    """
+    fragment = urlencode(
+        {
+            "pending": challenge.token,
+            "methods": ",".join(challenge.methods),
+            "expiresIn": str(challenge.expires_in),
+        }
+    )
+    return f"{frontend_origin.rstrip('/')}{MFA_STEP_PATH}#{fragment}"
+
+
+async def _require_mfa_if_enrolled(
+    async_dal: Any,
+    dal: Any,
+    *,
+    user_id: int,
+    tenant_id: int | None,
+    tenant_slug: str,
+    auth_method: str,
+) -> None:
+    """Raise :class:`MfaRequiredError` (no session minted) when the user has an active factor.
+
+    The MFA decision itself takes no tenant input (kill switches are global); `tenant_slug` /
+    `tenant_id` are only carried on the challenge so the post-MFA session gets the tenant the
+    first factor already validated (:func:`_resolve_login_tenant`).
+    """
+    methods = await mfa_service.login_methods(async_dal, dal, user_id=user_id)
+    if not methods:
+        return
+    challenge = await mfa_service.start_login_challenge(
+        async_dal,
+        dal,
+        user_id=user_id,
+        methods=methods,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+        auth_method=auth_method,
+    )
+    raise MfaRequiredError(challenge)
+
+
+async def _finish_login(
+    async_dal: Any,
+    dal: Any,
+    cfg: HubAPIConfig,
+    *,
+    row: Any,
+    tenant_id: int | None,
+    tenant_slug: str | None,
+    auth_method: str,
+    amr: list[str] | None,
+) -> LoginResult:
+    """Mint the session for a fully authenticated `hub_users` row (shared by every password path).
+
+    Runs only once every required factor passed: directly after the password when no MFA is
+    enrolled, or from :func:`complete_mfa_login` after the second factor.
+    """
     await async_dal.update_async(dal.hub_users.id == row.id, last_login=datetime.now(UTC))
 
     linked_rows = await async_dal.select_async(
@@ -709,8 +957,8 @@ async def login(
         user=user,
         tenant_id=tenant_id,
         tenant_slug=tenant_slug,
-        auth_method="password",
-        amr=["pwd"],
+        auth_method=auth_method,
+        amr=amr,
     )
     return LoginResult(
         token=token,
@@ -722,6 +970,63 @@ async def login(
         is_vendor=user.is_vendor,
         is_analytics_consumer=user.is_analytics_consumer,
         linked_platforms=linked_platforms,
+    )
+
+
+async def complete_mfa_login(
+    async_dal: Any,
+    dal: Any,
+    cfg: HubAPIConfig,
+    envelope_runtime: Any | None,
+    *,
+    token: str,
+    method: str,
+    code: str,
+) -> LoginResult:
+    """Second step of an MFA login: verify the factor, then mint the real session.
+
+    The session carries the same tenant the password step resolved, and `amr` records both
+    factors (`pwd` + `otp`/`mfa`) with `auth_time` = now.
+    """
+    done = await mfa_service.complete_login(
+        async_dal, dal, envelope_runtime, token=token, method=method, code=code
+    )
+    rows = await async_dal.select_async(dal(dal.hub_users.id == done.user_id))
+    if not rows or not rows.first().is_active:
+        raise unauthorized("Account is inactive")
+    if done.auth_method in (TEMP_PASSWORD, TEMP_PASSWORD_LINK):
+        # Same pending-link session the temp password alone would have opened (no `sub`, no
+        # refresh token) -- MFA never upgrades a temp password into the user's full session.
+        ident = _temp_identifier(rows.first())
+        temp_token = await create_session_token(
+            async_dal,
+            dal,
+            cfg,
+            user=None,
+            username_override=ident,
+            requires_oauth_link=done.auth_method == TEMP_PASSWORD_LINK,
+            auth_method="temp_password_mfa",
+            amr=done.amr,
+        )
+        return LoginResult(
+            token=temp_token,
+            user_id=0,
+            email=None,
+            username=ident,
+            avatar_url=None,
+            is_super_admin=False,
+            is_vendor=False,
+            is_analytics_consumer=False,
+        )
+    return await _finish_login(
+        async_dal,
+        dal,
+        cfg,
+        row=rows.first(),
+        tenant_id=done.tenant_id,
+        tenant_slug=done.tenant_slug,
+        auth_method=f"{done.auth_method}_mfa",
+        amr=done.amr,
     )
 
 
@@ -745,27 +1050,23 @@ async def admin_login(
     if not row.password_hash or not await _verify_password(password, row.password_hash):
         raise unauthorized("Invalid credentials")
 
-    await async_dal.update_async(dal.hub_users.id == row.id, last_login=datetime.now(UTC))
-
-    user = SessionUser(
-        id=row.id,
-        email=row.email,
-        username=row.username,
-        avatar_url=row.avatar_url,
-        is_super_admin=await is_global_admin(async_dal, dal, user_id=row.id),
-        is_vendor=bool(row.is_vendor),
-        is_analytics_consumer=bool(row.is_analytics_consumer),
+    await _require_mfa_if_enrolled(
+        async_dal,
+        dal,
+        user_id=row.id,
+        tenant_id=None,
+        tenant_slug=DEFAULT_TENANT_SLUG,
+        auth_method="admin_password",
     )
-    token = await create_session_token(async_dal, dal, cfg, user=user, auth_method="admin_password")
-    return LoginResult(
-        token=token,
-        user_id=user.id,
-        email=user.email,
-        username=user.username,
-        avatar_url=user.avatar_url,
-        is_super_admin=user.is_super_admin,
-        is_vendor=user.is_vendor,
-        is_analytics_consumer=user.is_analytics_consumer,
+    return await _finish_login(
+        async_dal,
+        dal,
+        cfg,
+        row=row,
+        tenant_id=None,
+        tenant_slug=None,
+        auth_method="admin_password",
+        amr=None,
     )
 
 
@@ -777,10 +1078,39 @@ class TempLoginResult:
     requires_oauth_link: bool
 
 
+async def _temp_password_bound_username(async_dal: Any, dal: Any, row: Any) -> str | None:
+    """The bound user's username, or None (the login then fails closed).
+
+    Requires the user active AND an active, unbanned member of the row's community.
+    """
+    users = await async_dal.select_async(
+        dal((dal.hub_users.id == int(row.hub_user_id)) & (dal.hub_users.is_active == True))  # noqa: E712
+    )
+    if not users or row.community_id is None:
+        return None
+    cm = dal.community_members
+    state = cm.membership_state
+    members = await async_dal.select_async(
+        dal(
+            (cm.community_id == int(row.community_id))
+            & (cm.user_id == str(int(row.hub_user_id)))
+            & (cm.is_active == True)  # noqa: E712
+            & ((state == None) | (state != MembershipState.BANNED))  # noqa: E711
+        ),
+        cm.id,
+    )
+    return str(users.first().username) if members else None
+
+
 async def temp_password_login(
     async_dal: Any, dal: Any, cfg: HubAPIConfig, *, identifier: str, password: str
 ) -> TempLoginResult:
-    """Temp password login."""
+    """Temp password login -- honors the row's binding to ONE hub user (alembic 0147).
+
+    Only a row bound to a hub user is accepted (legacy unbound rows fail closed), and only while
+    that user is still active and an active, non-banned member of the row's community; the
+    session names that user's own username, never the caller-supplied identifier.
+    """
     if not identifier or not password:
         raise bad_request("Identifier and password required")
 
@@ -788,6 +1118,7 @@ async def temp_password_login(
         dal(
             (dal.hub_temp_passwords.user_identifier == identifier)
             & (dal.hub_temp_passwords.is_used == False)  # noqa: E712
+            & (dal.hub_temp_passwords.hub_user_id != None)  # noqa: E711
             & (dal.hub_temp_passwords.expires_at > datetime.now(UTC))
         )
     )
@@ -798,20 +1129,55 @@ async def temp_password_login(
     if not await _verify_password(password, row.password_hash):
         raise unauthorized("Invalid credentials")
 
+    bound_username = await _temp_password_bound_username(async_dal, dal, row)
+    if bound_username is None:
+        raise unauthorized("Invalid credentials or expired")
+
     await async_dal.update_async(
         dal.hub_temp_passwords.id == row.id, is_used=True, used_at=datetime.now(UTC)
     )
+
+    account = await _temp_password_account(async_dal, dal, identifier)
+    if account is not None:
+        # A temp password must not bypass the account's own second factor.
+        await _require_mfa_if_enrolled(
+            async_dal,
+            dal,
+            user_id=int(account.id),
+            tenant_id=None,
+            tenant_slug=DEFAULT_TENANT_SLUG,
+            auth_method=TEMP_PASSWORD_LINK if row.force_oauth_link else TEMP_PASSWORD,
+        )
 
     token = await create_session_token(
         async_dal,
         dal,
         cfg,
         user=None,
-        username_override=identifier,
+        username_override=bound_username,
         requires_oauth_link=bool(row.force_oauth_link),
         auth_method="temp_password",
     )
     return TempLoginResult(token=token, requires_oauth_link=bool(row.force_oauth_link))
+
+
+#: `hub_mfa_challenges.auth_method` for an MFA-gated temp-password login (pending-link variant).
+TEMP_PASSWORD: Final = "temp_password"  # noqa: S105 -- an auth-method identifier
+TEMP_PASSWORD_LINK: Final = "temp_password_link"  # noqa: S105 -- an auth-method identifier
+
+
+async def _temp_password_account(async_dal: Any, dal: Any, identifier: str) -> Any | None:
+    """The `hub_users` row a temp-password identifier names (email or username), if any."""
+    t = dal.hub_users
+    rows = await async_dal.select_async(
+        dal((t.email == identifier.lower()) | (t.username == identifier))
+    )
+    return rows.first() if rows else None
+
+
+def _temp_identifier(user_row: Any) -> str:
+    """Display identifier re-minted into a post-MFA temp session (email, else username)."""
+    return str(user_row.email or user_row.username or "")
 
 
 @dataclass(slots=True, frozen=True)
@@ -972,6 +1338,10 @@ class CommunityMembership:
     license_tier: int = 1
     #: `communities.public_id` UUID: the only community id that crosses the API boundary.
     public_id: str = ""
+    #: `community_roles.public_id` of the member's role (None when the member has no role row).
+    role_id: str | None = None
+    #: Effective scopes (sorted): full registry for global/tenant admins, else the role's scopes.
+    scopes: tuple[str, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -1085,10 +1455,17 @@ async def get_current_user(
         for r in identity_rows
     ]
 
+    is_global = await is_global_admin(async_dal, dal, user_id=row.id)
+    admin_tenants = {
+        int(r.tenant_id)
+        for r in await async_dal.select_async(dal(dal.tenant_admins.user_id == user_id))
+    }
+    state = dal.community_members.membership_state
     community_rows = await async_dal.select_async(
         dal(
             (dal.community_members.user_id == str(user_id))
             & (dal.community_members.is_active == True)  # noqa: E712 - pydal Field comparison
+            & ((state == None) | (state != MembershipState.BANNED))  # noqa: E711
             & (dal.communities.id == dal.community_members.community_id)
             & (dal.communities.is_active == True)  # noqa: E712 - pydal Field comparison
         ),
@@ -1097,7 +1474,11 @@ async def get_current_user(
         dal.communities.name,
         dal.communities.display_name,
         dal.communities.tenant_id,
-        dal.community_members.role,
+        dal.community_members.ALL,
+        dal.community_roles.ALL,
+        left=dal.community_roles.on(
+            dal.community_members.community_role_id == dal.community_roles.id
+        ),
     )
     tiers = await _community_tier_codes(
         async_dal,
@@ -1109,14 +1490,29 @@ async def get_current_user(
             if r.communities.tenant_id is not None
         },
     )
+
+    def _role(r: Any) -> Any:
+        """The joined `community_roles` row, or None when the member has no role row."""
+        role_row = r.community_roles
+        return role_row if role_row is not None and role_row.id else None
+
+    def _scopes(r: Any) -> tuple[str, ...]:
+        """Effective scopes of one membership row (admins hold the full registry)."""
+        tenant_id = r.communities.tenant_id
+        if is_global or (tenant_id is not None and int(tenant_id) in admin_tenants):
+            return tuple(sorted(all_scopes()))
+        return tuple(sorted(member_role_scopes(r.community_members, _role(r))))
+
     communities = [
         CommunityMembership(
             id=r.communities.id,
             name=r.communities.name,
             display_name=r.communities.display_name or r.communities.name,
-            role=r.community_members.role,
+            role=(_role(r).name if _role(r) else None) or "member",
             license_tier=tiers.get(int(r.communities.id), 1),
             public_id=_require_public_id(r.communities.public_id),
+            role_id=str(_role(r).public_id) if _role(r) else None,
+            scopes=_scopes(r),
         )
         for r in community_rows
     ]
@@ -1126,7 +1522,7 @@ async def get_current_user(
         email=row.email,
         username=row.username,
         avatar_url=row.avatar_url,
-        is_super_admin=await is_global_admin(async_dal, dal, user_id=row.id),
+        is_super_admin=is_global,
         is_vendor=bool(row.is_vendor),
         is_analytics_consumer=bool(row.is_analytics_consumer),
         has_password=row.password_hash is not None,

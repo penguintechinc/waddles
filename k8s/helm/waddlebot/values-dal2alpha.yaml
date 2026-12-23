@@ -226,6 +226,9 @@ pipeline:
       FLAG_WADDLES_STREAMING_OVERLAYS: "true"
       FLAG_WADDLES_STREAMING_OVERLAY_BUILDER: "true"
       FLAG_WADDLES_STREAMING_RTC: "true"
+      # Relay destinations kill-switch (plain feature flag, default OFF, not in tier_catalog):
+      # replaces the old Professional `streaming.broadcast` 402; the cap is per community tier.
+      FLAG_WADDLES_STREAMING_RELAY: "true"
       FLAG_WADDLES_COMMUNITY_CHAT: "true"
       FLAG_WADDLES_COMMUNITY_INTERACTIONS: "true"
       FLAG_WADDLES_COMMUNITY_FORUMS: "true"
@@ -447,6 +450,19 @@ pipeline:
       # the 300s chart default so hot-swap changes are noticed without a
       # multi-minute wait.
       bundleConfigPollSeconds: 30
+      translateBackend:
+        enabled: true
+        libretranslateBaseUrl: "http://libretranslate.libretranslate.svc:5000"
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: "http://ollama.waddleai.svc:11434"
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       # feature/alpha-command-flag-envs -- Docker ENV baseline for the 4 command
       # bundle flags (process-stage `transform()` only; action-stage `dispatch()`
       # has no flag check), now that posthog.enabled is false below. Convention:
@@ -477,6 +493,19 @@ pipeline:
       # when unset.
       # Multi-tenant changelog consumer -- see svcProcess's identical comment above.
       bundleConfigPollSeconds: 30
+      translateBackend:
+        enabled: true
+        libretranslateBaseUrl: "http://libretranslate.libretranslate.svc:5000"
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: "http://ollama.waddleai.svc:11434"
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       resources:
         requests: { cpu: "100m", memory: "128Mi" }
         limits: { cpu: "2000m", memory: "512Mi" }
@@ -802,6 +831,7 @@ config:
     FLAG_WADDLES_CONNECTOR_TOOLS: "true"
     FLAG_WADDLES_CORE_OVERLAY_IMAGE_UPLOAD: "true"
     FLAG_WADDLES_CORE_OVERLAY_CAPTIONS: "true"
+    FLAG_WADDLES_TRANSLATE_BACKEND: "true"
 
 # Command-latency canary against the DEDICATED TESTING DISCORD GUILD (owner decision 2026-11-15).
 # OWNER: fill the three placeholders below, then flip `enabled: true`. Runbook:
@@ -816,3 +846,14 @@ latencyCanary:
   commandText: "!ping"
   sinkMode: "post"
   intervalSeconds: 60
+
+# Outbound email (hub-api): Google Workspace SMTP relay, authenticated by our static egress IP --
+# no AUTH, so no Secret. EHLO name is what the relay checks; STARTTLS mandatory.
+smtp:
+  host: "smtp-relay.gmail.com"
+  port: 587
+  tls: "starttls"
+  ehloName: "waddles-alpha.penguintech.cloud"
+  from: "no-reply@penguintech.io"
+  fromName: "Waddles"
+  timeoutSeconds: 30

@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Outlet, useParams } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext';
+import { hasAdminSurface } from './lib/communityScopes';
 import { LoadingState, ServedFeature } from './components/ui';
 
 // Every page is route-level code-split: the shell (layouts) ships in the main
@@ -29,6 +30,8 @@ const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const RegisterPage = lazy(() => import('./pages/auth/RegisterPage'));
 const PasswordRecoveryUnavailablePage = lazy(() => import('./pages/auth/PasswordRecoveryUnavailablePage'));
 const OAuthCallback = lazy(() => import('./pages/auth/OAuthCallback'));
+const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage'));
+const MfaStepPage = lazy(() => import('./pages/auth/MfaStepPage'));
 
 // Cookie Policy page
 const CookiePolicy = lazy(() => import('./pages/CookiePolicy'));
@@ -230,8 +233,7 @@ export function ProtectedRoute({ children, requireCommunityAdmin = false, requir
   if (requireCommunityAdmin) {
     // Super admins always have access; community-level admins checked per-community
     const isSuperAdmin = hasRole('admin') || hasRole('super_admin');
-    const communityAdminRoles = ['community-owner', 'community-admin', 'moderator'];
-    const hasCommunityAdmin = user.communities?.some(c => communityAdminRoles.includes(c.role));
+    const hasCommunityAdmin = user.communities?.some(c => hasAdminSurface(c.scopes));
     if (!isSuperAdmin && !hasCommunityAdmin) {
       return <Navigate to="/dashboard" replace />;
     }
@@ -279,6 +281,8 @@ function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<PasswordRecoveryUnavailablePage />} />
         <Route path="/auth/callback" element={<OAuthCallback />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/auth/mfa" element={<MfaStepPage />} />
         {DesignSystem && <Route path="/design-system" element={<DesignSystem />} />}
         <Route path="/cookie-policy" element={<CookiePolicy />} />
         <Route path="/privacy-rights" element={<PrivacyRights />} />
