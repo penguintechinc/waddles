@@ -61,14 +61,20 @@ class KeyServiceServicer:
         raise NotImplementedError("Method not implemented!")
 
     def GetTenantDek(self, request, context):
-        """Returns a tenant's at-rest DEK sealed to the caller's ephemeral X25519 key. The data
-        plane (svc-ingest/svc-process/svc-action) holds the unwrapped DEK in memory and does the
-        AEAD itself (spec 2026-11-08-tenant-at-rest-encryption). Required scope:
-        "keys:tenant-dek:read"; the token's tenant claim must be "system" (operator plane).
-        Errors: INVALID_ARGUMENT (bad request), PERMISSION_DENIED (caller not allow-listed / SVID
-        mismatch / non-system tenant), NOT_FOUND (no usable key for the tenant), UNAVAILABLE (key
-        provider down or revoked -- retryable, never a fallback key), RESOURCE_EXHAUSTED (rate
-        limit), INTERNAL (audit write failed; the key is withheld).
+        """Returns a tenant's at-rest data key sealed to the caller's ephemeral X25519 key. Served by
+        the same broker as GetStreamDek (services/stream_dek_broker.py): same authorization, seal and
+        audit path, different key lineage (`at-rest`). The data plane (svc-ingest/svc-process/
+        svc-action) holds the unwrapped key in memory and does the AEAD itself; hub-api hands out the
+        HKDF-derived data subkey, never the raw DEK. Required scope: "keys:tenant-dek:read"; a
+        tenant-bound token may only ask for its own tenant, the `system` tenant for any existing one.
+        Served purposes: TENANT_DEK_PURPOSE_AT_REST (bundle kv; svc-ingest/gateway/process/action)
+        and TENANT_DEK_PURPOSE_STREAM_RELAY (owner-entered relay destination secrets; svc-streaming
+        ONLY). Each purpose has its own holder allowlist and its own HKDF subkey domain, so a holder
+        of one can never open the other's data. INGEST_STREAM keys come from GetStreamDek.
+        Errors: INVALID_ARGUMENT (bad request/purpose), PERMISSION_DENIED (caller service not
+        allowed / tenant mismatch), NOT_FOUND (no such key version), UNAVAILABLE (key provider down
+        or revoked -- retryable, never a fallback key; also when the audit write fails: the key is
+        withheld), UNAUTHENTICATED (no verified claims).
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")

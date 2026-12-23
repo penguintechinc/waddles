@@ -32,7 +32,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -42,8 +42,17 @@ import httpx
 from flask_core.feature_flags import feature_enabled
 
 from config import HubAPIConfig
-from services import sso_crypto, sso_saml, sso_state
-from services.auth_service import SessionUser, add_user_to_global_community, create_session_token
+from services import email_verification as ev
+from services import mfa_service, sso_crypto, sso_saml, sso_state
+from services.audit_events import AuditAction, AuditCategory, AuditOutcome
+from services.audit_http import record_mfa_event
+from services.auth_service import (
+    MfaRequiredError,
+    SessionUser,
+    _require_mfa_if_enrolled,
+    add_user_to_global_community,
+    create_session_token,
+)
 from services.errors import ApiError, bad_request, not_found, payment_required, unprocessable
 from services.global_identity import is_global_admin
 from services.sso_http import SsoHttp, check_outbound_url
@@ -181,11 +190,31 @@ class BeginResult:
 
 @dataclass(slots=True, frozen=True)
 class TenantRef:
-    """The three tenant facts the SSO flows need."""
+    """The tenant facts the SSO flows need."""
 
     id: int
     slug: str
     is_active: bool
+    #: `tenants.config.ssoTrustIdpMfa` -- accept an OIDC IdP's MFA `amr` as the second factor.
+    trust_idp_mfa: bool = False
+
+
+#: `tenants.config` key of the "trust IdP MFA" opt-in (default off: always challenge locally).
+TRUST_IDP_MFA_KEY: Final = "ssoTrustIdpMfa"
+
+#: RFC 8176 `amr` values that assert a multi-factor / possession-factor sign-in at the IdP.
+IDP_MFA_AMR_VALUES: Final = frozenset({"mfa", "otp", "hwk", "swk"})
+
+
+def _tenant_ref(row: Any) -> TenantRef:
+    """Build a :class:`TenantRef` from a `tenants` row (`config` may be NULL or non-dict)."""
+    config = row.config if isinstance(row.config, dict) else {}
+    return TenantRef(
+        id=int(row.id),
+        slug=str(row.slug),
+        is_active=bool(row.is_active),
+        trust_idp_mfa=config.get(TRUST_IDP_MFA_KEY) is True,
+    )
 
 
 def sp_urls(cfg: HubAPIConfig, public_id: str) -> SpUrls:
@@ -309,16 +338,14 @@ async def _tenant_by_id(ctx: SsoContext, tenant_id: int) -> TenantRef | None:
     rows = await ctx.async_dal.select_async(ctx.dal(ctx.dal.tenants.id == tenant_id))
     if not rows:
         return None
-    row = rows.first()
-    return TenantRef(id=int(row.id), slug=str(row.slug), is_active=bool(row.is_active))
+    return _tenant_ref(rows.first())
 
 
 async def _tenant_by_slug(ctx: SsoContext, slug: str) -> TenantRef | None:
     rows = await ctx.async_dal.select_async(ctx.dal(ctx.dal.tenants.slug == slug))
     if not rows:
         return None
-    row = rows.first()
-    return TenantRef(id=int(row.id), slug=str(row.slug), is_active=bool(row.is_active))
+    return _tenant_ref(rows.first())
 
 
 async def load_connection(ctx: SsoContext, public_id: str) -> SsoConnection | None:
@@ -1068,6 +1095,9 @@ async def complete_oidc(
         if conn.protocol == PROTOCOL_GOOGLE:
             _enforce_google_policy(conn, identity)
         outcome = await _finish_login(ctx, conn, tenant, identity)
+    except MfaRequiredError:
+        _record(protocol, started, outcome="mfa_required")
+        raise
     except SsoError as exc:
         _record(protocol, started, outcome="failure", reason=exc.code)
         log_sso_error(logger, "sso.login.failed", exc, connection=public_id)
@@ -1115,6 +1145,9 @@ async def complete_saml(
         if not fresh:
             raise SsoProtocolError("saml_replay", "assertion has already been used")
         outcome = await _finish_login(ctx, conn, tenant, validated.identity)
+    except MfaRequiredError:
+        _record(PROTOCOL_SAML, started, outcome="mfa_required")
+        raise
     except SsoError as exc:
         _record(PROTOCOL_SAML, started, outcome="failure", reason=exc.code)
         log_sso_error(logger, "sso.login.failed", exc, connection=public_id)
@@ -1164,10 +1197,55 @@ def _enforce_domain_policy(conn: SsoConnection, identity: ExternalIdentity) -> N
 async def _finish_login(
     ctx: SsoContext, conn: SsoConnection, tenant: TenantRef, identity: ExternalIdentity
 ) -> LoginOutcome:
-    """Resolve or provision the hub user for `identity`, then mint the tenant session."""
+    """Resolve or provision the hub user for `identity`, then mint the tenant session.
+
+    A user with an active local MFA factor gets NO session: the shared password-path gate raises
+    `MfaRequiredError` (pending token, auth method `sso_<protocol>`, this tenant), unless the
+    tenant opted in to trusting an OIDC IdP's own MFA `amr` (:func:`_idp_mfa_trusted`).
+    """
     with sso_span("sso.login.provision", **{"sso.protocol": conn.protocol}):
         _enforce_domain_policy(conn, identity)
-        user_row, created = await _resolve_user(ctx, conn, identity)
+        # Tenant signup-domain restriction (services/email_verification.py): a NEW user of a
+        # restricted tenant is created unverified, mailed a link and gets no session; an
+        # existing unverified user is held at login. Unrestricted tenants: IdP email suffices.
+        is_new = await _find_identity_link(ctx, conn.id, identity.subject) is None
+        needs_verification = is_new and await _email_gate(
+            ev.external_signup_needs_verification(
+                ctx.async_dal, ctx.dal, email=identity.email, tenant_slug=tenant.slug
+            )
+        )
+        user_row, created = await _resolve_user(
+            ctx, conn, identity, email_verified=not needs_verification
+        )
+        if created and needs_verification:
+            await _email_gate(
+                ev.send_external_hold(
+                    ctx.async_dal, ctx.dal, ctx.cfg, user_id=int(user_row.id), email=user_row.email
+                )
+            )
+            raise _sso_pending()
+        if not created:
+            await _email_gate(
+                ev.hold_unverified_external_login(
+                    ctx.async_dal, ctx.dal, ctx.cfg, row=user_row, tenant_slug=tenant.slug
+                )
+            )
+
+    user_id = int(user_row.id)
+    auth_method = f"sso_{conn.protocol}"
+    amr: list[str] | None = None
+    if await _idp_mfa_trusted(ctx, conn, tenant, identity, user_id=user_id):
+        amr = sorted((set(identity.amr) & IDP_MFA_AMR_VALUES) | {"mfa"})
+        auth_method = f"sso_{conn.protocol}_idp_mfa"
+    else:
+        await _require_mfa_if_enrolled(
+            ctx.async_dal,
+            ctx.dal,
+            user_id=user_id,
+            tenant_id=tenant.id,
+            tenant_slug=tenant.slug,
+            auth_method=auth_method,
+        )
 
     user = SessionUser(
         id=int(user_row.id),
@@ -1186,6 +1264,8 @@ async def _finish_login(
         user=user,
         tenant_id=tenant.id,
         tenant_slug=tenant.slug,
+        auth_method=auth_method,
+        amr=amr,
     )
     user_uuid = str(user_row.uuid)
     logger.info(
@@ -1204,6 +1284,45 @@ async def _finish_login(
     )
 
 
+async def _idp_mfa_trusted(
+    ctx: SsoContext,
+    conn: SsoConnection,
+    tenant: TenantRef,
+    identity: ExternalIdentity,
+    *,
+    user_id: int,
+) -> bool:
+    """True when an OIDC IdP's asserted MFA may stand in for the user's local factor.
+
+    Needs ALL of: the tenant opt-in (`tenants.config.ssoTrustIdpMfa`, default off), an OIDC /
+    Google connection (SAML carries no `amr`), an `amr` naming an MFA value, and a user who has a
+    local factor at all (otherwise there is nothing to stand in for). The skip is audited like a
+    verified factor (method `idp_amr`) so it is never silent.
+    """
+    if not tenant.trust_idp_mfa or conn.protocol == PROTOCOL_SAML:
+        return False
+    if not set(identity.amr) & IDP_MFA_AMR_VALUES:
+        return False
+    if not await mfa_service.login_methods(ctx.async_dal, ctx.dal, user_id=user_id):
+        return False
+    await record_mfa_event(
+        user_id=user_id,
+        category=AuditCategory.AUTHN,
+        action=AuditAction.MFA_VERIFIED,
+        outcome=AuditOutcome.SUCCESS,
+        method="idp_amr",
+        tenant_slug=tenant.slug,
+        auth_method=f"sso_{conn.protocol}",
+    )
+    logger.info(
+        "sso.login.idp_mfa_trusted connection=%s protocol=%s user_id=%d",
+        conn.public_id,
+        conn.protocol,
+        user_id,
+    )
+    return True
+
+
 async def _find_identity_link(ctx: SsoContext, conn_id: int, subject: str) -> Any | None:
     table = _table(ctx, "sso_identities")
     rows = list(
@@ -1214,15 +1333,60 @@ async def _find_identity_link(ctx: SsoContext, conn_id: int, subject: str) -> An
     return rows[0] if rows else None
 
 
+async def signup_tenant_slug(
+    install_dal: Any, async_dal: Any, dal: Any, *, user_id: int
+) -> str | None:
+    """Slug of the tenant whose SSO connection provisioned `user_id`, or None if not SSO-linked.
+
+    Used by `/verify-email` so the domain re-check applies the policy of the tenant the account
+    actually signed up into. Missing SSO tables fail loudly (`sso_schema_missing`).
+    """
+    identities = getattr(install_dal, "sso_identities", None)
+    connections = getattr(install_dal, "sso_connections", None)
+    if identities is None or connections is None:
+        raise SsoConfigError(
+            "sso_schema_missing", "SSO tables are not present -- run the 0049 migration"
+        )
+    links = list(await install_dal(identities.hub_user_id == user_id).select())
+    if not links:
+        return None
+    conns = list(await install_dal(connections.id == links[0].connection_id).select())
+    if not conns:
+        return None
+    tenant = await async_dal.select_async(dal(dal.tenants.id == int(conns[0].tenant_id)))
+    return str(tenant.first().slug) if tenant else None
+
+
 async def _user_row(ctx: SsoContext, user_id: int) -> Any | None:
     rows = await ctx.async_dal.select_async(ctx.dal(ctx.dal.hub_users.id == user_id))
     return rows.first() if rows else None
 
 
+async def _email_gate[T](step: Coroutine[Any, Any, T]) -> T:
+    """Run an email-verification step, re-raising its `ApiError` as a browser-safe SSO refusal."""
+    try:
+        return await step
+    except ApiError as exc:
+        raise SsoPolicyError(exc.code, exc.message, reason=exc.code) from None
+
+
+def _sso_pending() -> SsoPolicyError:
+    """No session until the emailed link is used (login page renders the typed reason)."""
+    err = ev.verification_required()
+    return SsoPolicyError(err.code, err.message, reason=err.code)
+
+
 async def _resolve_user(
-    ctx: SsoContext, conn: SsoConnection, identity: ExternalIdentity
+    ctx: SsoContext,
+    conn: SsoConnection,
+    identity: ExternalIdentity,
+    *,
+    email_verified: bool = True,
 ) -> tuple[Any, bool]:
-    """Return `(hub_users row, created)` for `identity` on `conn`; JIT-provision on first login."""
+    """Return `(hub_users row, created)` for `identity` on `conn`; JIT-provision on first login.
+
+    `email_verified=False` provisions the user pending OUR verification (restricted tenant).
+    """
     link = await _find_identity_link(ctx, conn.id, identity.subject)
     if link is not None:
         return await _existing_user(ctx, conn, link), False
@@ -1258,7 +1422,7 @@ async def _resolve_user(
         display_name=identity.display_name,
         username=None,
         is_active=True,
-        email_verified=True,
+        email_verified=email_verified,
         created_at=now,
         updated_at=now,
     )

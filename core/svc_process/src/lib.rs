@@ -66,6 +66,7 @@ pub mod surface;
 pub mod telemetry;
 pub mod timefmt;
 pub mod tokenize_memo;
+pub mod translate;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1819,6 +1820,7 @@ fn try_start_process_loop(
                 ai_wiring: None,
                 media_wiring: None,
                 surface_wiring: None,
+                translate_wiring: None,
                 // Env-only legacy mode has no `BUNDLE_SCOPE_TENANT_ID`/DB
                 // reader to resolve a real tenant from -- `(0, 0)` fails
                 // closed (denies every non-platform permission) rather than
@@ -2410,6 +2412,14 @@ fn try_start_changelog_consumer(
                             std::sync::Arc::new(license::OverlaySurfacesGate::new(client.clone())),
                         )
                     });
+                    deps.translate_wiring = bundle_db_license_client.as_ref().and_then(|client| {
+                        translate::build_translate_wiring(
+                            &config.cli,
+                            config.libretranslate_api_key.as_ref().map(|s| s.expose()),
+                            config.translategemma_api_key.as_ref().map(|s| s.expose()),
+                            std::sync::Arc::new(license::TranslateBackendGate::new(client.clone())),
+                        )
+                    });
                     // Live per-community bundle config (`get-context().config_json`): hub-api
                     // gRPC + Valkey version-key invalidation; non-fatal when unconfigured.
                     // The version key lives on hub-api's own (durable spine) Valkey, not the
@@ -2645,6 +2655,7 @@ async fn build_source_supervisor_deps(
         ai_wiring: None,
         media_wiring: None,
         surface_wiring: None,
+        translate_wiring: None,
         // The shared, once-built tenant stream-DEK source (`build_dek_provider`); `None`
         // only before `run_with_shutdown` has installed it, in which case every event that
         // carries an encrypted identity field is dead-lettered (fail closed).
@@ -2964,6 +2975,8 @@ mod tests {
             bundle_reputation_password: None,
             bundle_economy_password: None,
             bundle_platform_table_password: None,
+            libretranslate_api_key: None,
+            translategemma_api_key: None,
             identity_dek: Default::default(),
         }
     }
@@ -3815,6 +3828,8 @@ mod tests {
             bundle_reputation_password: None,
             bundle_economy_password: None,
             bundle_platform_table_password: None,
+            libretranslate_api_key: None,
+            translategemma_api_key: None,
             identity_dek: Default::default(),
         };
         let state = crate::http::AppState::new(

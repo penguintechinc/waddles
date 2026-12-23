@@ -32,6 +32,10 @@ pub enum WitWorld {
     /// `world stage-tools` (P3b): `stage-v2`'s imports plus the `tool` host
     /// import (bundle-to-bundle tool invoke); exports `tool-provider`.
     StageTools,
+    /// `world stage-tools-translate`: `stage-tools` plus the
+    /// `translate-backend` host import (`wit/waddle-bundle/translate.wit`).
+    /// Core-only service bundle world for `penguintechinc.waddles.translate-service`.
+    StageToolsTranslate,
     Connector,
     /// `world connector-tools` (P6a T4): `connector` plus the `tool` import and
     /// the `tool-provider` export, so a connector service bundle can expose and call
@@ -57,6 +61,8 @@ pub use bundle_capability_gate::{is_core_namespace, CORE_NAMESPACE_PREFIX};
 
 /// Gates `identity.lookup` (spec S1, S3.1, S3.2.1 gate 2).
 pub const PERM_CONNECTOR_PII_READ: &str = "connector.pii.read";
+/// Gates `translate-backend` (`wit/waddle-bundle/translate.wit`).
+pub const PERM_TRANSLATE_BACKEND: &str = "translate.backend";
 
 /// The already-signature-verified permission set for one component
 /// instantiation -- see this module's doc comment for what "verified"
@@ -106,6 +112,15 @@ impl VerifiedManifest {
         self.world.is_connector()
             && self.is_core_namespace()
             && self.has_permission(PERM_CONNECTOR_PII_READ)
+    }
+
+    /// `translate-backend` links only for a `stage-tools-translate` component
+    /// that is BOTH first-party core-namespaced AND granted `translate.backend`.
+    #[must_use]
+    pub fn may_link_translate_backend(&self) -> bool {
+        self.world == WitWorld::StageToolsTranslate
+            && self.is_core_namespace()
+            && self.has_permission(PERM_TRANSLATE_BACKEND)
     }
 
     /// Cache key for `crate::engine::LinkerCache`'s per-(digest,
@@ -227,9 +242,45 @@ mod tests {
             WitWorld::StageNext,
             WitWorld::StageV2,
             WitWorld::StageTools,
+            WitWorld::StageToolsTranslate,
         ] {
             assert!(!w.is_connector(), "{w:?}");
         }
+    }
+
+    #[test]
+    fn stage_tools_translate_links_only_for_core_with_grant() {
+        let granted = VerifiedManifest::new(
+            "penguintechinc.waddles.translate-service",
+            "sha256:t1",
+            WitWorld::StageToolsTranslate,
+            perms(&[PERM_TRANSLATE_BACKEND]),
+        );
+        assert!(granted.may_link_translate_backend());
+
+        let ungranted = VerifiedManifest::new(
+            "penguintechinc.waddles.translate-service",
+            "sha256:t2",
+            WitWorld::StageToolsTranslate,
+            perms(&[]),
+        );
+        assert!(!ungranted.may_link_translate_backend());
+
+        let vendor = VerifiedManifest::new(
+            "vendor.acme.translate-service",
+            "sha256:t3",
+            WitWorld::StageToolsTranslate,
+            perms(&[PERM_TRANSLATE_BACKEND]),
+        );
+        assert!(!vendor.may_link_translate_backend());
+
+        let wrong_world = VerifiedManifest::new(
+            "penguintechinc.waddles.translate-service",
+            "sha256:t4",
+            WitWorld::StageTools,
+            perms(&[PERM_TRANSLATE_BACKEND]),
+        );
+        assert!(!wrong_world.may_link_translate_backend());
     }
 
     #[test]

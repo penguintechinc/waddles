@@ -23,6 +23,8 @@ from services.errors import unauthorized
 def get_current_user_id(request: Request) -> int:
     """Return the authenticated caller's `hub_users.id` as an int, or raise 401.
 
+    A Community Access Token (`wdl_c_...`) is ALWAYS 401 here -- it is not a user.
+
     Re-validates the bearer token via the same `verify_jwt_token` helper
     `tenant_middleware`/`require_scope` use. Safe to call after
     `tenant_middleware` has already run (token is known-valid at that
@@ -34,6 +36,12 @@ def get_current_user_id(request: Request) -> int:
         raise unauthorized("Authentication required")
 
     token = auth_header[7:]
+    if token.startswith("wdl_c_"):
+        # SECURITY: a Community Access Token is a community-scoped machine credential, never a
+        # user session -- it must NEVER resolve to the human who minted it. Routes that accept
+        # CATs opt in via `flask_core.cat_auth.allow_cat` and read `request.cat_principal`.
+        raise unauthorized("Community access tokens cannot act as a user")
+
     payload = verify_jwt_token(token)
     if payload is None:
         raise unauthorized("Invalid or expired token")

@@ -19,6 +19,8 @@ Core dependency introduced.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import os
 import re
@@ -28,10 +30,16 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+from flask_core.auth import DEFAULT_TENANT_SLUG
 
 from config import HubAPIConfig
 from services import ban_suppression, identity_audit, login_providers, session_service
-from services.auth_service import SessionUser, create_session_token
+from services import email_verification as ev
+from services.auth_service import (
+    SessionUser,
+    _require_mfa_if_enrolled,
+    create_session_token,
+)
 from services.errors import ApiError, bad_request, conflict, not_found
 from services.global_identity import is_global_admin
 from services.install_state_binding import (
@@ -148,6 +156,57 @@ async def exchange_code(
     return await _exchange_code(platform, creds, code, redirect_uri)
 
 
+DESKTOP_STATE_PREFIX = "desktop_"
+DESKTOP_MODE_LOGIN = "desktop_login"
+
+#: RFC 7636 S256 challenge: base64url(SHA-256(verifier)) without padding = exactly 43 chars.
+_PKCE_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+#: RFC 7636 §4.1 verifier: 43-128 chars from the unreserved set.
+_PKCE_VERIFIER_RE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+ERR_PKCE_REQUIRED = "pkce_required"
+ERR_PKCE_MISMATCH = "pkce_verifier_mismatch"
+
+
+def validate_pkce_challenge(code_challenge: str | None, method: str | None) -> str:
+    """Return a well-formed S256 `code_challenge` or raise 400 (`pkce_required`).
+
+    Only S256 is supported -- `plain` (and any other method) is refused, so an omitted method is
+    treated as S256 rather than RFC 7636's `plain` default.
+    """
+    if method is not None and method != "S256":
+        raise ApiError("code_challenge_method must be S256", 400, ERR_PKCE_REQUIRED)
+    if not code_challenge or not _PKCE_CHALLENGE_RE.fullmatch(code_challenge):
+        raise ApiError("A valid S256 code_challenge is required", 400, ERR_PKCE_REQUIRED)
+    return code_challenge
+
+
+def pkce_s256(code_verifier: str) -> str:
+    """RFC 7636 S256 transform: base64url(SHA-256(ascii(verifier))) without padding."""
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+async def desktop_code_challenge(async_dal: Any, dal: Any, *, state: str, platform: str) -> str:
+    """Return the PKCE challenge stored on a live desktop OAuth state, or raise 400.
+
+    Read BEFORE `oauth_callback` consumes the state row so the challenge can be carried onto the
+    exchange-code row. A desktop state without a challenge is refused (fail closed).
+    """
+    rows = await async_dal.select_async(
+        dal(
+            (dal.hub_oauth_states.state == state)
+            & (dal.hub_oauth_states.platform == platform)
+            & (dal.hub_oauth_states.mode == DESKTOP_MODE_LOGIN)
+            & (dal.hub_oauth_states.expires_at > datetime.now(UTC))
+        )
+    )
+    row = rows.first() if rows else None
+    challenge = getattr(row, "code_challenge", None) if row is not None else None
+    if not challenge:
+        raise ApiError("Invalid or expired OAuth state", 400, ERR_STATE)
+    return str(challenge)
+
+
 async def start_oauth(
     async_dal: Any,
     dal: Any,
@@ -156,10 +215,17 @@ async def start_oauth(
     mode: str,
     callback_base_url: str,
     binding_nonce: str,
+    desktop: bool = False,
+    code_challenge: str | None = None,
 ) -> tuple[str, str]:
     """Start an OAuth login/link flow. Returns `(authorize_url, state)`.
 
-    The state embeds the SHA-256 of `binding_nonce` (the initiating browser's cookie).
+    The state embeds the SHA-256 of `binding_nonce` (the initiating browser's cookie),
+    unless `desktop=True` (in which case the desktop client holds `state` directly
+    across the system-browser hop and `mode="desktop_login"` is recorded server-side).
+    A desktop flow has no browser binding, so it REQUIRES a PKCE S256 `code_challenge`
+    (stored on the state row and carried onto the exchange code; see
+    `redeem_oauth_exchange_code`).
 
     `hub_oauth_states` has no `metadata` column (see `schema.py`'s module
     docstring gap 2) -- the tenant-scoped `metadata` insert Node performs
@@ -170,14 +236,22 @@ async def start_oauth(
     """
     _require_valid_platform(platform)
     await login_providers.require_enabled(platform)
-    state = bound_state(secrets.token_hex(16), binding_nonce)
+    if desktop:
+        code_challenge = validate_pkce_challenge(code_challenge, "S256")
+        state = f"{DESKTOP_STATE_PREFIX}{secrets.token_hex(24)}"
+        stored_mode = DESKTOP_MODE_LOGIN
+    else:
+        code_challenge = None
+        state = bound_state(secrets.token_hex(16), binding_nonce)
+        stored_mode = mode or "login"
     redirect_uri = f"{callback_base_url}/api/v1/auth/oauth/{platform}/callback"
 
     await async_dal.insert_async(
         dal.hub_oauth_states,
         state=state,
-        mode=mode or "login",
+        mode=stored_mode,
         platform=platform,
+        code_challenge=code_challenge,
         expires_at=datetime.now(UTC) + timedelta(minutes=10),
         created_at=datetime.now(UTC),
     )
@@ -224,6 +298,8 @@ async def _exchange_code(
                 "id": u["id"],
                 "username": u["username"],
                 "email": u.get("email"),
+                # Discord asserts address verification with `verified: true`.
+                "email_verified": u.get("verified") is True,
                 "avatar_url": avatar,
             }
 
@@ -256,6 +332,8 @@ async def _exchange_code(
                 "id": u["id"],
                 "username": u["login"],
                 "email": u.get("email"),
+                # Helix carries no explicit verification assertion: treated as unverified.
+                "email_verified": False,
                 "avatar_url": u.get("profile_image_url"),
             }
 
@@ -286,6 +364,8 @@ async def _exchange_code(
                 "id": identity["id"],
                 "username": identity["name"],
                 "email": identity.get("email"),
+                # users.identity carries no explicit verification assertion: unverified.
+                "email_verified": False,
                 "avatar_url": identity.get("image_192") or identity.get("image_72"),
             }
 
@@ -311,13 +391,14 @@ async def _exchange_code(
             )
             user_resp.raise_for_status()
             u = user_resp.json()
-            # Only trust an email Google has verified; otherwise treat as absent
-            # (caller falls back to a synthetic `<name>@google.local`).
-            email = u.get("email") if u.get("email_verified") else None
+            # OIDC sends a boolean; some deployments send the string "true". An address Google
+            # has not verified is dropped outright (caller falls back to a placeholder).
+            verified = u.get("email_verified") in (True, "true")
             return {
                 "id": u["sub"],
                 "username": u.get("name") or (u.get("email") or u["sub"]).split("@")[0],
-                "email": email,
+                "email": u.get("email") if verified else None,
+                "email_verified": verified,
                 "avatar_url": u.get("picture"),
             }
 
@@ -325,7 +406,12 @@ async def _exchange_code(
 
 
 async def _find_or_create_user_from_oauth(
-    async_dal: Any, dal: Any, *, platform: str, user_data: dict[str, Any]
+    async_dal: Any,
+    dal: Any,
+    *,
+    platform: str,
+    user_data: dict[str, Any],
+    cfg: HubAPIConfig | None = None,
 ) -> Any:
     """Resolve the hub user for an OAuth login. Never adopts an existing row by email.
 
@@ -344,6 +430,14 @@ async def _find_or_create_user_from_oauth(
     already proven who they are via their own session. See
     `hub_api/PORTING.md` for the writeup; this is a real, exploitable gap
     in the current Node source, not just a hypothetical one.
+
+    Signup-domain policy (`services/email_verification.py`; applied when `cfg` is passed, i.e. on
+    the real login callback): while the signup allowlist is set, a NEW OAuth user must have a
+    provider email in an allowed domain (else `email_domain_not_allowed`, nothing created), is
+    created pending and mailed a "someone requested an account" link (with a "this wasn't me"
+    cancel link), and gets no session
+    (`email_verification_required`) until verified. An existing unverified user of a restricted
+    tenant is held at login the same way (`ev.hold_unverified_external_login`).
     """
     identity_rows = await async_dal.select_async(
         dal(
@@ -366,6 +460,9 @@ async def _find_or_create_user_from_oauth(
         # `.hub_users` -- nesting only happens when >1 table's fields are
         # requested together (confirmed empirically; see PORTING.md).
         u = identity_rows[0]
+        if cfg is not None:
+            # Restricted tenant + still-unverified email: mail a link and hold the login.
+            await ev.hold_unverified_external_login(async_dal, dal, cfg, row=u)
         return SessionUser(
             id=u.id,
             email=u.email,
@@ -376,7 +473,19 @@ async def _find_or_create_user_from_oauth(
             is_analytics_consumer=bool(u.is_analytics_consumer),
         )
 
-    email = user_data.get("email") or f"{user_data['username']}@{platform}.local"
+    provider_email = user_data.get("email") or None
+    provider_verified = bool(provider_email) and user_data.get("email_verified") is True
+    needs_verification = cfg is not None and await ev.external_signup_needs_verification(
+        async_dal, dal, email=provider_email
+    )
+    # An address the provider did not verify is only ever attached when WE are about to verify
+    # it (restricted tenant hold); otherwise the account gets a synthetic placeholder, so an
+    # unverified claim can never squat or be linked to a real address.
+    email = (
+        provider_email
+        if provider_email and (provider_verified or needs_verification)
+        else f"{user_data['username']}@{platform}.local"
+    )
     existing = await async_dal.select_async(dal(dal.hub_users.email == email.lower()))
     if existing:
         raise conflict(
@@ -390,6 +499,7 @@ async def _find_or_create_user_from_oauth(
         username=user_data["username"],
         avatar_url=user_data.get("avatar_url"),
         is_active=True,
+        email_verified=False,
         created_at=datetime.now(UTC),
     )
     user = SessionUser(
@@ -415,6 +525,9 @@ async def _find_or_create_user_from_oauth(
     # re-check suppression now that the platform id is known (ban-evasion: an erased, banned
     # user signing up again with the same platform account).
     await ban_suppression.reapply_for_hub_user_async(async_dal, dal, hub_user_id=user.id)
+    if needs_verification and cfg is not None:
+        await ev.send_external_hold(async_dal, dal, cfg, user_id=int(new_id), email=email.lower())
+        raise ev.verification_required()
     return user
 
 
@@ -431,22 +544,29 @@ async def oauth_callback(
 ) -> str:
     """Complete an OAuth login. Returns a minted session JWT.
 
+    An account with an active local MFA factor gets NO session here: the shared password-path
+    gate raises `auth_service.MfaRequiredError` (opaque single-use pending token, auth method
+    `oauth_<platform>`), and the route redirects to the webui MFA step instead.
+
     A browser that cannot present the nonce the state was bound to is refused (typed `ApiError`
     code `state_binding_mismatch`) BEFORE the state is consumed; absent/expired/replayed state
     raises code `invalid_or_expired_state`.
     """
     await login_providers.require_enabled(platform)
-    try:
-        verify_state_binding(state, binding_nonce)
-    except InstallStateError as exc:
-        raise ApiError("OAuth state is not bound to this browser", 400, exc.code) from exc
-    state_rows = await async_dal.select_async(
-        dal(
-            (dal.hub_oauth_states.state == state)
-            & (dal.hub_oauth_states.platform == platform)
-            & (dal.hub_oauth_states.expires_at > datetime.now(UTC))
-        )
+    is_desktop = state.startswith(DESKTOP_STATE_PREFIX)
+    if not is_desktop:
+        try:
+            verify_state_binding(state, binding_nonce)
+        except InstallStateError as exc:
+            raise ApiError("OAuth state is not bound to this browser", 400, exc.code) from exc
+    state_query = (
+        (dal.hub_oauth_states.state == state)
+        & (dal.hub_oauth_states.platform == platform)
+        & (dal.hub_oauth_states.expires_at > datetime.now(UTC))
     )
+    if is_desktop:
+        state_query = state_query & (dal.hub_oauth_states.mode == DESKTOP_MODE_LOGIN)
+    state_rows = await async_dal.select_async(dal(state_query))
     if not state_rows:
         raise ApiError("Invalid or expired OAuth state", 400, ERR_STATE)
     await async_dal.delete_async(dal.hub_oauth_states.state == state)
@@ -464,16 +584,28 @@ async def oauth_callback(
         )
         raise bad_request("OAuth provider rejected the login") from exc
     user = await _find_or_create_user_from_oauth(
-        async_dal, dal, platform=platform, user_data=user_data
+        async_dal, dal, platform=platform, user_data=user_data, cfg=cfg
     )
-
-    return await create_session_token(
-        async_dal, dal, cfg, user=user, auth_method=f"oauth_{platform}"
+    auth_method = f"oauth_{platform}"
+    await _require_mfa_if_enrolled(
+        async_dal,
+        dal,
+        user_id=int(user.id),
+        tenant_id=None,
+        tenant_slug=DEFAULT_TENANT_SLUG,
+        auth_method=auth_method,
     )
+    return await create_session_token(async_dal, dal, cfg, user=user, auth_method=auth_method)
 
 
 async def create_oauth_exchange_code(
-    async_dal: Any, dal: Any, *, token: str, platform: str
+    async_dal: Any,
+    dal: Any,
+    *,
+    token: str,
+    platform: str,
+    desktop: bool = False,
+    code_challenge: str | None = None,
 ) -> tuple[str, str]:
     """Mint a short-lived, single-use opaque code standing in for a just-issued session JWT.
 
@@ -489,21 +621,54 @@ async def create_oauth_exchange_code(
     another browser cannot be redeemed there (login CSRF / session fixation).
     """
     nonce = new_nonce()
-    code = bound_state(secrets.token_urlsafe(32), nonce)
+    if desktop:
+        # No browser binding on the desktop hop: the PKCE challenge IS the binding.
+        code_challenge = validate_pkce_challenge(code_challenge, "S256")
+        code = f"{DESKTOP_STATE_PREFIX}{secrets.token_urlsafe(32)}"
+    else:
+        code = bound_state(secrets.token_urlsafe(32), nonce)
     await async_dal.insert_async(
         dal.hub_oauth_exchange_codes,
         code=code,
         token=token,
         platform=platform,
         used=False,
+        code_challenge=code_challenge if desktop else None,
         expires_at=datetime.now(UTC) + timedelta(seconds=EXCHANGE_CODE_TTL_SECONDS),
         created_at=datetime.now(UTC),
     )
     return code, nonce
 
 
+async def _verify_desktop_pkce(
+    async_dal: Any, dal: Any, *, code: str, code_verifier: str | None
+) -> None:
+    """Raise 400 unless `code_verifier` S256-matches the desktop exchange code's challenge."""
+    if not code_verifier or not _PKCE_VERIFIER_RE.fullmatch(code_verifier):
+        raise ApiError("code_verifier is required for desktop exchange", 400, ERR_PKCE_REQUIRED)
+    rows = await async_dal.select_async(
+        dal(
+            (dal.hub_oauth_exchange_codes.code == code)
+            & (dal.hub_oauth_exchange_codes.used == False)  # noqa: E712 - pydal Field comparison
+            & (dal.hub_oauth_exchange_codes.expires_at > datetime.now(UTC))
+        )
+    )
+    row = rows.first() if rows else None
+    if row is None:
+        raise ApiError("Invalid or expired exchange code", 400, ERR_STATE)
+    stored = getattr(row, "code_challenge", None)
+    if not stored or not secrets.compare_digest(str(stored), pkce_s256(code_verifier)):
+        logger.warning("auth.exchange.pkce_mismatch")
+        raise ApiError("code_verifier does not match", 400, ERR_PKCE_MISMATCH)
+
+
 async def redeem_oauth_exchange_code(
-    async_dal: Any, dal: Any, *, code: str, binding_nonce: str | None
+    async_dal: Any,
+    dal: Any,
+    *,
+    code: str,
+    binding_nonce: str | None,
+    code_verifier: str | None = None,
 ) -> str:
     """Redeem a single-use OAuth exchange code for the session JWT it stands in for.
 
@@ -514,12 +679,19 @@ async def redeem_oauth_exchange_code(
     (migration 068). A second redemption attempt against the same code
     updates zero rows and is rejected, same as an unknown or expired one. The browser binding is
     verified in constant time BEFORE the claim, so a foreign browser cannot burn the code
-    (typed `ApiError`: `state_binding_mismatch` / `invalid_or_expired_state`).
+    (typed `ApiError`: `state_binding_mismatch` / `invalid_or_expired_state`). A desktop
+    (`desktop_`) code has no browser binding; it instead requires the PKCE `code_verifier`
+    whose S256 matches the challenge the client sent on `/oauth/<platform>` -- also checked
+    BEFORE the claim (`pkce_required` / `pkce_verifier_mismatch`), so an intercepted code is
+    useless and cannot be burned by a party without the verifier.
     """
-    try:
-        verify_state_binding(code, binding_nonce)
-    except InstallStateError as exc:
-        raise ApiError("exchange code is not bound to this browser", 400, exc.code) from exc
+    if code.startswith(DESKTOP_STATE_PREFIX):
+        await _verify_desktop_pkce(async_dal, dal, code=code, code_verifier=code_verifier)
+    else:
+        try:
+            verify_state_binding(code, binding_nonce)
+        except InstallStateError as exc:
+            raise ApiError("exchange code is not bound to this browser", 400, exc.code) from exc
     claimed = await async_dal.update_async(
         (dal.hub_oauth_exchange_codes.code == code)
         & (dal.hub_oauth_exchange_codes.used == False)  # noqa: E712 - pydal Field comparison

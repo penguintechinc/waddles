@@ -48,6 +48,9 @@ from services.envelope.models import (
 PURPOSE_AT_REST = "at-rest"
 PURPOSE_INGEST_STREAM = "ingest-stream"
 KEY_PURPOSES: frozenset[str] = frozenset({PURPOSE_AT_REST, PURPOSE_INGEST_STREAM})
+#: Derived-only lineage label (NOT a key-row purpose): relay-destination secrets use the at-rest
+#: rows' DEK under this HKDF lineage, so it is deliberately absent from :data:`KEY_PURPOSES`.
+PURPOSE_STREAM_RELAY = "stream-relay"
 
 _SQL_GET_ACTIVE = """
 SELECT id, tenant_id, dek_version, wrapped_dek, kek_kind, kek_ref, status, usage_count,

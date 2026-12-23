@@ -211,6 +211,11 @@ STATIC_PERMISSIONS: dict[str, Risk] = {
     #: connection by UUID; the host resolves address + RCON password, runs the
     #: SSRF guard on the resolved IP, and never returns either to the guest.
     "gameserver.net": "dangerous",
+    #: Host-mediated translation backend (`translate-backend` WIT interface:
+    #: in-cluster LibreTranslate translate/detect and opt-in TranslateGemma LLM
+    #: refinement). `dangerous`, global-admin approved, first-party-core only:
+    #: endpoints and credentials remain host-configured and never enter the guest.
+    "translate.backend": "dangerous",
 }
 
 #: Compiled-in relay providers `chat.send:<platform>`/`moderation.<platform>`

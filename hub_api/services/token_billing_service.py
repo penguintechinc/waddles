@@ -142,7 +142,7 @@ class TokenTransactionDTO:
     delta: int
     reason: str
     ref: str | None
-    balance_after: int
+    balance_after: int | None
     created_at: str | None
 
 
@@ -521,7 +521,9 @@ def _replay_sync(
     stored_actor = None if row.actor_user_id is None else int(row.actor_user_id)
     if expired or stored_actor != actor_user_id or -int(row.delta) != amount:
         return REASON_IDEMPOTENCY_CONFLICT, None, None
-    return _OUTCOME_OK, int(row.balance_after), int(row.id)
+    # NULL = a tenant-pool debit for an unlimited-cap community (alembic 0147).
+    balance = None if row.balance_after is None else int(row.balance_after)
+    return _OUTCOME_OK, balance, int(row.id)
 
 
 def _guarded_debit_sync(

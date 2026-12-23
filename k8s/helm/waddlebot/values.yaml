@@ -922,6 +922,7 @@ infrastructure:
           keys:
             - "~waddles:t:*:app:*:action"
             - "~waddles:dlq:action"
+            - "%R~keys:tenant-dek:invalidate"
             - "~waddles:transport:*"
             - "~waddles:ratelimit:*"
             - "~waddles:event-sync:*"
@@ -1017,18 +1018,23 @@ infrastructure:
     # linux/arm64, linux/arm/v7, linux/386), digest verified against an
     # anonymous `docker manifest inspect` pull on 2026-09-29.
     image: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
-    # amazon/aws-cli (Apache-2.0) used for idempotent bucket + default-encryption
-    # initialization -- SeaweedFS's S3 API is AWS-S3-compatible so the stock
-    # aws-cli works unmodified (no SeaweedFS-specific client needed).
-    bucketInitImage: docker.io/amazon/aws-cli:2.37.6@sha256:82905aa8fdab6e2403b40dceec12dc33aea2535a4c2a6f13d596d98501951105
-    # seaweedfs-bucket-init post-install/post-upgrade hook Job tunables. Invariant (enforced by
-    # a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60, and activeDeadlineSeconds
-    # must stay below the deploy timeout (scripts/ci/check-helm-hook-job-timeouts.py).
+    # seaweedfs-bucket-init post-install/post-upgrade hook Job / hub-api initContainer
+    # tunables. Uses hub-api's Python + boto3 image so Tetragon's exec allowlist needs
+    # only python3 (no shell, no aws-cli lsb_release/uname PATH probes). Invariant
+    # (enforced by a template `fail`): totalBudgetSeconds <= activeDeadlineSeconds - 60,
+    # and activeDeadlineSeconds must stay below the deploy timeout
+    # (scripts/ci/check-helm-hook-job-timeouts.py).
     bucketInitJob:
-      callTimeoutSeconds: 30      # per aws call, readiness probe included (aws-cli v2 python cold start is slow on a small CPU limit)
+      callTimeoutSeconds: 30      # per S3 call, readiness probe included
       waitMaxSeconds: 180         # wall-clock retry window for the S3 readiness probe
       totalBudgetSeconds: 480     # whole-script budget; script exits itself before the Job deadline
-      activeDeadlineSeconds: 600  # Job-wide deadline (scheduling + pull + script + termination)
+      activeDeadlineSeconds: 600  # Job-wide deadline (only when rendered as the hub-api-disabled hook Job)
+      # Tetragon execve allowlist for the bucket-init container when it runs as hub-api's
+      # initContainer (default). Scoped by containerSelector to THAT container only.
+      execBinaries:
+        - /usr/local/bin/python
+        - /usr/local/bin/python3
+        - /usr/local/bin/python3.13
       resources:
         requests:
           memory: "128Mi"
@@ -1077,10 +1083,10 @@ infrastructure:
       dataPlane:
         accessKey: "REPLACE_ME"
         secretKey: "REPLACE_ME"
-      # templates/infrastructure/seaweedfs.yaml's seaweedfs-bucket-init Job
-      # ONLY -- Admin (bucket create/head + PutBucketEncryption), unscoped
-      # since it must be able to create buckets that don't exist yet. Never
-      # mounted by a long-running Deployment.
+      # The seaweedfs-bucket-init container ONLY (templates/_seaweedfs_bucket_init.tpl:
+      # hub-api initContainer, or the hook Job when hub-api is disabled) -- Admin (bucket
+      # create/head + PutBucketEncryption), unscoped since it must be able to create buckets
+      # that don't exist yet. Never in a long-running container's env (env is per-container).
       bucketInit:
         accessKey: "REPLACE_ME"
         secretKey: "REPLACE_ME"
@@ -1474,6 +1480,19 @@ bundleAdminRequest:
   existingSecret: ""
   activeKid: "b1"
 
+# Token model (hub_api/services/token_pool_config.py) -- the ONE rate card + cap defaults, rendered
+# into the shared waddlebot-config ConfigMap so hub-api AND svc-streaming read the same values.
+tokens:
+  rateCard:
+    netPerGb: 2            # tokens per GB egress
+    cpuPerVcpuHour: 2      # tokens per vCPU-hour
+    gpuPerSessionHour: 10  # tokens per GPU-encode-session-hour
+  caps:
+    freeDefault: 100       # Free community weekly cap (base value)
+    premiumMultiplier: 10  # Premium default cap = freeDefault x premiumMultiplier
+  reset:
+    weekday: 6             # 0=Mon .. 6=Sun (keep pipeline.hubApi.tokenPoolReset.schedule in sync)
+    hourUtc: 0
 pipeline:
   pythonBaseImage: "python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb"
 
@@ -1514,7 +1533,25 @@ pipeline:
   # waddlebot.dbMigrateInitContainer already used by svc-ingest/svc-process/svc-action/
   # hub-api/svc-core.
   migrationsJob:
+    # Renders BOTH the hub-api `db-migrate` initContainer (fresh install + every rollout) and the
+    # pre-upgrade hook Job (templates/_db_migrate.tpl). Both run migrate_locked.py, which holds a
+    # Postgres advisory lock around run-alembic.sh so replicas never race.
     enabled: true
+    dbWaitSeconds: 120        # bounded wait for Postgres before failing loud (kubelet/Job retries)
+    lockTimeoutSeconds: 900   # max wait for another replica's migration run (Postgres lock_timeout)
+    # Tetragon execve allowlist for the hub-api db-migrate initContainer, scoped by
+    # containerSelector to THAT container only (hub-api's own allowlist never gains a shell).
+    # Paths as resolved in the migrations image (python:3.13-slim-bookworm; merged /usr).
+    execBinaries:
+      - /usr/local/bin/python3
+      - /usr/local/bin/python3.13
+      - /usr/local/bin/alembic
+      - /bin/sh
+      - /usr/bin/sh
+      - /bin/dash
+      - /usr/bin/dash
+      - /usr/bin/sleep
+      - /bin/sleep
     resources:
       requests:
         cpu: "100m"
@@ -1813,6 +1850,21 @@ pipeline:
         limits:
           cpu: "500m"
           memory: "256Mi"
+    # Weekly tenant token-pool reset (hub_api/cli/reset_token_pools.py). Schedule must match
+    # tokens.reset (default Sunday 00:00 UTC). Idempotent per tenant per week; debits also
+    # lazily reset a stale pool, so a late/missed run never lets last week's grant carry over.
+    tokenPoolReset:
+      enabled: true
+      schedule: "0 0 * * 0"
+      backoffLimit: 2
+      concurrencyPolicy: Forbid
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
 
   hubWebui:
     enabled: true
@@ -2022,6 +2074,8 @@ pipeline:
       rtmpPort: 31935
       srtPort: 30900
       httpPort: 31208
+      # CNP ingress entities for RTMP/TCP + SRT/UDP (only rendered when enabled).
+      fromEntities: [world, host, remote-node]
     # Probes. HTTP (not native gRPC): the RoomsService listener demands a client certificate and
     # the kubelet's gRPC probe cannot present one, so `grpc.health.v1` probes cannot work. The
     # probes hit the plaintext HTTP port 8208 (/health, /readyz) -- owner-approved exception to
@@ -2363,6 +2417,22 @@ pipeline:
       # full_reconcile_interval). Periodic full active-set reconcile -- bounds the
       # blast radius of any change-log defect to one interval.
       bundleConfigFullReconcileMinutes: 15
+      # Self-hosted `translate-backend` capability wiring (wit/waddle-bundle/translate.wit):
+      # LibreTranslate + opt-in TranslateGemma (`translategemma:4b`) via Ollama/WaddleAI.
+      # Disabled by default; alpha/dal2alpha enable it alongside `FLAG_WADDLES_TRANSLATE_BACKEND`.
+      translateBackend:
+        enabled: false
+        libretranslateBaseUrl: ""
+        libretranslateNamespace: "libretranslate"
+        libretranslatePort: 5000
+        translategemmaBaseUrl: ""
+        translategemmaNamespace: "waddleai"
+        translategemmaPort: 11434
+        translategemmaModel: "translategemma:4b"
+        translategemmaApiStyle: "ollama"
+        libretranslateTimeoutMs: 5000
+        translategemmaTimeoutMs: 8000
+        maxConcurrency: 4
       # feature/alpha-command-flag-envs -- arbitrary FLAG_<KEY>=true passthrough env
       # vars, consumed by waddle_sdk's feature_enabled() as a baseline PostHog
       # overrides when connected. Empty by default (unchanged behavior); see
@@ -2755,6 +2825,34 @@ ingress:
 #
 # Non-secret companion config for the same platforms (URLs, tenant/project
 # IDs, IRC nick/channels) stays below -- it isn't a credential.
+# Outbound email (hub-api `services/email_service.py`): account email verification today, email
+# one-time codes next; the DSAR mailer falls back to this relay when config.dsarSmtp.host is blank.
+# host blank => email OFF: every flow that needs email fails loud (signups requiring verification
+# get a clear 503), nothing is ever auto-verified. Non-secret settings live here; the chart never
+# renders credentials. Optional SMTP AUTH comes from an operator-created Secret:
+#   kubectl -n <ns> create secret generic <name> \
+#     --from-literal=username=<user> --from-literal=password=<password>
+# (keys exactly `username` / `password`). existingSecret blank => no AUTH (IP-allowlisted relays,
+# e.g. Gmail's smtp-relay). TLS: certificate verification always ON, TLS 1.2+; starttls is
+# mandatory in starttls mode (a relay that does not offer it fails loud -- never plaintext).
+smtp:
+  host: ""
+  port: 587
+  tls: "starttls"            # starttls | tls (implicit). Plaintext is not renderable by the chart.
+  ehloName: ""               # REQUIRED with host: an FQDN (never localhost/IP/pod name); hub-api refuses to start otherwise
+  from: ""                   # REQUIRED with host: envelope + header sender address
+  fromName: "Waddles"
+  replyTo: ""
+  caFile: ""                 # extra trust anchor path (private relay CA mounted in the pod)
+  existingSecret: ""         # optional AUTH: Secret NAME (keys `username`, `password`); blank = no AUTH
+  timeoutSeconds: 30         # total budget across retries
+  connectTimeoutSeconds: 5
+  sendTimeoutSeconds: 10
+  maxRetries: 2              # transient (4xx / connection) only; 5xx is never retried
+  backoffSeconds: 0.5        # exponential with full jitter, capped at 8 s
+  egress:
+    enabled: true            # host set => hub-api CNP allows toFQDNs <host>:<port> (nothing wider)
+
 platformCredentials:
   # Name of a pre-existing Secret holding externally-issued platform
   # credentials. Leave blank to use the default name

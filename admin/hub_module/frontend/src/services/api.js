@@ -74,6 +74,14 @@ export const oauthApi = {
   startLink: (platform) => api.get(`/api/v1/auth/oauth/${platform}/link`),
 };
 
+// Account email verification (hub-api services/email_verification.py). The emailed link lands on
+// the webui /verify-email page with the token in the URL fragment; it is POSTed in the body only.
+export const emailVerificationApi = {
+  verify: (token) => api.post('/api/v1/auth/verify-email', { token }),
+  cancelSignup: (token) => api.post('/api/v1/auth/cancel-signup', { token }),
+  resend: (email) => api.post('/api/v1/auth/resend-verification', { email }),
+};
+
 // API helper functions
 export const publicApi = {
   getStats: () => api.get('/api/v1/public/stats'),
@@ -353,14 +361,14 @@ export const adminApi = {
     api.put(`/api/v1/admin/${communityId}/music/settings`, settings),
   getMusicProviders: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/music/providers`),
-  initiateMusicProviderOAuth: (communityId, provider) =>
-    api.post(`/api/v1/admin/${communityId}/music/providers/${provider}/oauth`),
+  initiateMusicProviderOAuth: (communityId, provider, redirectUri) =>
+    api.post(`/api/v1/admin/${communityId}/music/providers/${provider}/oauth`, { redirectUri }),
   disconnectMusicProvider: (communityId, provider) =>
     api.delete(`/api/v1/admin/${communityId}/music/providers/${provider}`),
   updateMusicProviderConfig: (communityId, provider, config) =>
     api.put(`/api/v1/admin/${communityId}/music/providers/${provider}/config`, config),
-  getRadioStations: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/music/radio-stations`),
+  getRadioStations: (communityId, params) =>
+    api.get(`/api/v1/admin/${communityId}/music/radio-stations`, { params }),
   addRadioStation: (communityId, station) =>
     api.post(`/api/v1/admin/${communityId}/music/radio-stations`, station),
   deleteRadioStation: (communityId, stationId) =>
@@ -759,6 +767,33 @@ export const passkeyApi = {
   finishLogin: (data) => api.post('/api/v1/auth/passkey/login/finish', data),
 };
 
+/**
+ * Account MFA (hub_api/blueprints/v1/mfa.py). TOTP is the preferred method; the
+ * otpauth URI returned by `enrollTotp` is rendered as a QR code in the browser
+ * only (never sent to a third-party QR service). Login-step calls carry the
+ * opaque `mfaToken` from a 202 `/auth/login` answer. Enrolling a method while
+ * another is already active needs `reauth` = `{ password, code }` (same shape as
+ * disable / regenerate); the first method is enrolled without it.
+ */
+const reauthBody = (reauth) =>
+  reauth ? { code: reauth.code, password: reauth.password || undefined } : undefined;
+
+export const mfaApi = {
+  status: () => api.get('/api/v1/auth/mfa/status'),
+  enrollTotp: (reauth) => api.post('/api/v1/auth/mfa/totp/enroll', reauthBody(reauth)),
+  confirmTotp: (code) => api.post('/api/v1/auth/mfa/totp/confirm', { code }),
+  enrollEmail: (reauth) => api.post('/api/v1/auth/mfa/email/enroll', reauthBody(reauth)),
+  confirmEmail: (code) => api.post('/api/v1/auth/mfa/email/confirm', { code }),
+  sendEmailCode: () => api.post('/api/v1/auth/mfa/email/send-code'),
+  disable: ({ method, code, password }) =>
+    api.post('/api/v1/auth/mfa/disable', { method, code, password: password || undefined }),
+  regenerateRecoveryCodes: ({ code, password }) =>
+    api.post('/api/v1/auth/mfa/recovery-codes/regenerate', { code, password: password || undefined }),
+  loginSendEmail: (mfaToken) => api.post('/api/v1/auth/mfa/login/email', { mfaToken }),
+  loginVerify: ({ mfaToken, method, code }) =>
+    api.post('/api/v1/auth/mfa/login/verify', { mfaToken, method, code }),
+};
+
 // ─── Interaction (Hub Channels, Forums, Voice) API ──────────────────────────
 export const interactionApi = {
   // Admin — channel CRUD
@@ -854,6 +889,9 @@ export const tenantApi = {
   updateTenant: (slug, data) => api.put(`/api/v1/tenant/${slug}`, data),
   getSettings: (slug) => api.get(`/api/v1/tenant/${slug}/settings`),
   updateSettings: (slug, settings) => api.put(`/api/v1/tenant/${slug}/settings`, { settings }),
+  // Signup email-domain restriction (PUT needs the per-action tenant.signup_domains:write scope).
+  getSignupDomains: (slug) => api.get(`/api/v1/tenant/${slug}/signup-domains`),
+  updateSignupDomains: (slug, domains) => api.put(`/api/v1/tenant/${slug}/signup-domains`, { domains }),
   getCommunities: (slug, params) => api.get(`/api/v1/tenant/${slug}/communities`, { params }),
   getAdmins: (slug) => api.get(`/api/v1/tenant/${slug}/admins`),
   addAdmin: (slug, userId, role) => api.post(`/api/v1/tenant/${slug}/admins`, { userId, role }),

@@ -41,12 +41,6 @@
       "POST /api/v1/admin/:communityId/bot-detection/:resultId/mark-reviewed"
     ]
   },
-  "bot-score": {
-    "label": "Bot score",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/bot-score"
-    ]
-  },
   "community-analytics": {
     "label": "Community analytics",
     "endpoints": [
@@ -101,24 +95,6 @@
       "GET /api/v1/public/users/:userId/profile"
     ]
   },
-  "member-roster": {
-    "label": "Member list",
-    "endpoints": [
-      "GET /api/v1/communities/:communityId/members"
-    ]
-  },
-  "community-recent-activity": {
-    "label": "Recent activity",
-    "endpoints": [
-      "GET /api/v1/communities/:communityId/activity"
-    ]
-  },
-  "community-self-create": {
-    "label": "Community creation",
-    "endpoints": [
-      "POST /api/v1/communities/create"
-    ]
-  },
   "community-oauth-credentials": {
     "label": "Community OAuth credentials",
     "endpoints": [
@@ -157,19 +133,6 @@
     "endpoints": [
       "GET /api/v1/admin/:communityId/music/dashboard",
       "POST /api/v1/admin/:communityId/music/playback/control"
-    ]
-  },
-  "music-provider-config": {
-    "label": "Music provider settings",
-    "endpoints": [
-      "PUT /api/v1/admin/:communityId/music/providers/:provider/config"
-    ]
-  },
-  "radio-station-actions": {
-    "label": "Radio station test and default",
-    "endpoints": [
-      "POST /api/v1/admin/:communityId/music/radio-stations/:stationId/test",
-      "PUT /api/v1/admin/:communityId/music/radio-stations/:stationId/default"
     ]
   },
   "member-server-link-requests": {

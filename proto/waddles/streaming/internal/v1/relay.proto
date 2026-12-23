@@ -1,0 +1,49 @@
+// RelayService: hub-api -> svc-streaming control plane for owner-entered relay destinations.
+// Served on svc-streaming's existing internal gRPC listener (same mTLS + ES256 machine JWT as
+// RoomsService); hub-api is the only client. A separate service (not a RoomsService RPC) so the
+// rooms contract and its RPC_NAMES gate stay unchanged.
+//
+// Auth: every call carries a hub-api-issued ES256 machine JWT (`authorization: Bearer ...`)
+// with scope "streaming.relay:test". Identities are UUIDs only. svc-streaming reads the sealed
+// destination itself (streaming_destinations), so NO URL or stream key ever crosses this wire,
+// and `message` is a closed, key-free string.
+syntax = "proto3";
+
+package waddles.streaming.internal.v1;
+
+option go_package = "github.com/penguintechinc/waddles/gen/go/waddles/streaming/internal/v1;streaminginternalv1";
+
+service RelayService {
+  // Scope "streaming.relay:test". Opens the destination's sealed server URL + key under the
+  // tenant stream-relay key and attempts an RTMP(S) connect/handshake (no media published).
+  rpc TestDestination(TestDestinationRequest) returns (TestDestinationResponse);
+}
+
+// Outcome of a destination test. Closed set; also the value svc-streaming writes to
+// streaming_destinations.last_result_code.
+enum TestDestinationResult {
+  TEST_DESTINATION_RESULT_UNSPECIFIED = 0;
+  TEST_DESTINATION_RESULT_OK = 1;
+  TEST_DESTINATION_RESULT_UNREACHABLE = 2;
+  TEST_DESTINATION_RESULT_AUTH_REJECTED = 3;
+  TEST_DESTINATION_RESULT_KEY_UNAVAILABLE = 4;
+  TEST_DESTINATION_RESULT_TIMEOUT = 5;
+  TEST_DESTINATION_RESULT_NOT_FOUND = 6;
+  TEST_DESTINATION_RESULT_BLOCKED = 7;
+  TEST_DESTINATION_RESULT_KEY_REENTRY_REQUIRED = 8;
+}
+
+message TestDestinationRequest {
+  // Contract version; svc-streaming refuses anything but "v1" (UNIMPLEMENTED).
+  string api_version = 1;
+  // Community public UUID (derived by hub-api from the authorized route, never a body).
+  string community_uuid = 2;
+  // streaming_destinations.public_id of a destination owned by that community.
+  string destination_uuid = 3;
+}
+
+message TestDestinationResponse {
+  TestDestinationResult result_code = 1;
+  // Closed, key-free, URL-free description of the result.
+  string message = 2;
+}

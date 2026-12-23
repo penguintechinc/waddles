@@ -1,0 +1,26 @@
+# Alpha overrides (lightweight language subset + resources).
+libretranslate:
+  updateModels: true
+  loadOnly: "en,es,fr,de,ja"
+  threads: 2
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 3Gi
+
+persistence:
+  size: 8Gi
+
+network:
+  modelRegistryFQDNs:
+    - argos-net.com
+    - www.argosopentech.com
+    - data.argosopentech.com
+    - raw.githubusercontent.com
+    - github.com
+    - objects.githubusercontent.com
+    - release-assets.githubusercontent.com

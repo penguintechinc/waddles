@@ -210,6 +210,14 @@ COPY bundles/rust/webrtc /repo/bundles/rust/webrtc
 WORKDIR /repo/bundles/rust/webrtc
 RUN cargo component build --release --target wasm32-wasip2 --locked
 
+# --- translate-service
+# Translation service (`kind: service`, world stage-tools-translate): LibreTranslate +
+# GoogleTrans + paid Google Cloud Translate + opt-in TranslateGemma reconciliation.
+FROM rust-bundle-base AS bundle-translate-service
+COPY bundles/rust/translate-service /repo/bundles/rust/translate-service
+WORKDIR /repo/bundles/rust/translate-service
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
 # --- rooms
 FROM rust-bundle-base AS bundle-rooms
 # rooms compiles webrtc's access policy in place via `#[path = "../../webrtc/src/grants.rs"]`
@@ -277,6 +285,27 @@ COPY bundles/rust/reputation-accrual /repo/bundles/rust/reputation-accrual
 WORKDIR /repo/bundles/rust/reputation-accrual
 RUN cargo component build --release --target wasm32-wasip2 --locked
 
+# --- kms-cfssl, kms-aws, kms-azure, kms-gcp (#1565)
+FROM rust-bundle-base AS bundle-kms-cfssl
+COPY bundles/rust/kms-cfssl /repo/bundles/rust/kms-cfssl
+WORKDIR /repo/bundles/rust/kms-cfssl
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-aws
+COPY bundles/rust/kms-aws /repo/bundles/rust/kms-aws
+WORKDIR /repo/bundles/rust/kms-aws
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-azure
+COPY bundles/rust/kms-azure /repo/bundles/rust/kms-azure
+WORKDIR /repo/bundles/rust/kms-azure
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-gcp
+COPY bundles/rust/kms-gcp /repo/bundles/rust/kms-gcp
+WORKDIR /repo/bundles/rust/kms-gcp
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
 # ---------------------------------------------------------------------------
 # Stage 2: every `language: python` entry in bundles/core-bundles.yaml -> WASI 0.2
 # components, driven ENTIRELY by the catalog (bundles/build_python_bundles.py).
@@ -298,7 +327,7 @@ RUN cargo component build --release --target wasm32-wasip2 --locked
 # componentize` invocation (now issued by the script, not hand-written per bundle), so every
 # .wasm output is the same fully-independent artifact it always was.
 # ---------------------------------------------------------------------------
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72 AS python-bundles-builder
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python-bundles-builder
 
 COPY bundles/python-builder/requirements.txt /tmp/python-builder-requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/python-builder-requirements.txt && \
@@ -421,7 +450,7 @@ RUN dotnet build -c Release
 # hub_api/Dockerfile's builder stage verbatim, same pinned base per
 # devops-containers.md ("never a second pinned digest for the same tag").
 # ---------------------------------------------------------------------------
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72 AS hub-deps-builder
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS hub-deps-builder
 WORKDIR /app
 
 COPY hub_api/requirements.txt .
@@ -460,8 +489,16 @@ RUN set -eux; \
 # ---------------------------------------------------------------------------
 # Final: hub-api runtime + the two built components + their manifests + the catalog.
 # ---------------------------------------------------------------------------
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 WORKDIR /app
+
+# OS-package CVE fix: exact pin of Debian bookworm security releases for libzstd1
+# (CVE-2026-124851) and zlib1g (CVE-2026-85091) (trivy HIGH gate). Drop once the
+# base digest is rebuilt upstream.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libzstd1=1.5.4+dfsg2-5+deb12u1 \
+    zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=hub-deps-builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
 COPY --from=hub-deps-builder /usr/local/bin /usr/local/bin
@@ -489,6 +526,7 @@ COPY bundles/rust/galactic-avatars/hub-manifest.yaml /core-bundles/galactic-avat
 COPY bundles/rust/spectrum/hub-manifest.yaml /core-bundles/spectrum.manifest.yaml
 COPY bundles/rust/wix/hub-manifest.yaml /core-bundles/wix-connector.manifest.yaml
 COPY bundles/rust/webrtc/hub-manifest.yaml /core-bundles/webrtc.manifest.yaml
+COPY bundles/rust/translate-service/hub-manifest.yaml /core-bundles/translate-service.manifest.yaml
 COPY bundles/rust/rooms/hub-manifest.yaml /core-bundles/rooms.manifest.yaml
 COPY bundles/rust/music-youtube/hub-manifest.yaml /core-bundles/music-youtube.manifest.yaml
 COPY bundles/rust/music-requests/hub-manifest.yaml /core-bundles/music-requests.manifest.yaml
@@ -498,6 +536,10 @@ COPY bundles/rust/ai-teammates/hub-manifest.yaml /core-bundles/ai-teammates.mani
 COPY bundles/rust/calendar/hub-manifest.yaml /core-bundles/calendar.manifest.yaml
 COPY bundles/rust/music-spotify/hub-manifest.yaml /core-bundles/music-spotify.manifest.yaml
 COPY bundles/rust/reputation-accrual/hub-manifest.yaml /core-bundles/reputation-accrual.manifest.yaml
+COPY bundles/rust/kms-cfssl/hub-manifest.yaml /core-bundles/kms-cfssl.manifest.yaml
+COPY bundles/rust/kms-aws/hub-manifest.yaml /core-bundles/kms-aws.manifest.yaml
+COPY bundles/rust/kms-azure/hub-manifest.yaml /core-bundles/kms-azure.manifest.yaml
+COPY bundles/rust/kms-gcp/hub-manifest.yaml /core-bundles/kms-gcp.manifest.yaml
 COPY bundles/csharp/csping/hub-manifest.yaml /core-bundles/csping.manifest.yaml
 COPY --from=bundle-ping /repo/bundles/rust/ping/target/wasm32-wasip2/release/waddle_bundle_ping_rust.wasm /core-bundles/ping.wasm
 COPY --from=bundle-reputation /repo/bundles/rust/reputation/target/wasm32-wasip2/release/waddle_bundle_reputation_service.wasm /core-bundles/reputation.wasm
@@ -517,6 +559,7 @@ COPY --from=bundle-galactic-avatars /repo/bundles/rust/galactic-avatars/target/w
 COPY --from=bundle-spectrum /repo/bundles/rust/spectrum/target/wasm32-wasip2/release/waddle_bundle_spectrum_service.wasm /core-bundles/spectrum.wasm
 COPY --from=bundle-wix /repo/bundles/rust/wix/target/wasm32-wasip2/release/waddle_bundle_wix_service.wasm /core-bundles/wix-connector.wasm
 COPY --from=bundle-webrtc /repo/bundles/rust/webrtc/target/wasm32-wasip2/release/waddle_bundle_webrtc_service.wasm /core-bundles/webrtc.wasm
+COPY --from=bundle-translate-service /repo/bundles/rust/translate-service/target/wasm32-wasip2/release/waddle_bundle_translate_service.wasm /core-bundles/translate-service.wasm
 COPY --from=bundle-rooms /repo/bundles/rust/rooms/target/wasm32-wasip2/release/waddle_bundle_rooms.wasm /core-bundles/rooms.wasm
 COPY --from=bundle-music-youtube /repo/bundles/rust/music-youtube/target/wasm32-wasip2/release/waddle_bundle_music_youtube_service.wasm /core-bundles/music-youtube.wasm
 COPY --from=bundle-music-requests /repo/bundles/rust/music-requests/target/wasm32-wasip2/release/waddle_bundle_music_requests_service.wasm /core-bundles/music-requests.wasm
@@ -526,6 +569,10 @@ COPY --from=bundle-ai-teammates /repo/bundles/rust/ai-teammates/target/wasm32-wa
 COPY --from=bundle-calendar /repo/bundles/rust/calendar/target/wasm32-wasip2/release/waddle_bundle_calendar_rust.wasm /core-bundles/calendar.wasm
 COPY --from=bundle-music-spotify /repo/bundles/rust/music-spotify/target/wasm32-wasip2/release/waddle_bundle_music_spotify_service.wasm /core-bundles/music-spotify.wasm
 COPY --from=bundle-reputation-accrual /repo/bundles/rust/reputation-accrual/target/wasm32-wasip2/release/waddle_bundle_reputation_accrual.wasm /core-bundles/reputation-accrual.wasm
+COPY --from=bundle-kms-cfssl /repo/bundles/rust/kms-cfssl/target/wasm32-wasip2/release/waddle_bundle_kms_cfssl.wasm /core-bundles/kms-cfssl.wasm
+COPY --from=bundle-kms-aws /repo/bundles/rust/kms-aws/target/wasm32-wasip2/release/waddle_bundle_kms_aws.wasm /core-bundles/kms-aws.wasm
+COPY --from=bundle-kms-azure /repo/bundles/rust/kms-azure/target/wasm32-wasip2/release/waddle_bundle_kms_azure.wasm /core-bundles/kms-azure.wasm
+COPY --from=bundle-kms-gcp /repo/bundles/rust/kms-gcp/target/wasm32-wasip2/release/waddle_bundle_kms_gcp.wasm /core-bundles/kms-gcp.wasm
 # Every `language: python` bundle's manifest + .wasm, generated by build_python_bundles.py
 # (python-bundles-builder stage) into one flat dist/ dir keyed by the catalog's own
 # manifest_path/artifact_path filenames -- a single directory COPY instead of one

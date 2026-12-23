@@ -13,7 +13,12 @@ feature-depth = 1
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+  # Time-boxed 2026-12-10 (pending user approval). Expires 2027-01-31.
+  { id = "RUSTSEC-2026-0649", reason = "serde_json 1.0.151 RawValue-from-Map validation skip; raw_value feature is not enabled and serde_json::value::RawValue is unused across core/; upgrade to >=1.0.157 blocked by upstream penguin-bundle-host v0.6.0 (rev dcfbadac) exact pin =1.0.151 - expires 2027-01-31" },
+  { id = "RUSTSEC-2026-0650", reason = "serde_json 1.0.151 RawValue nested Value stack overflow; raw_value feature is not enabled and serde_json::value::RawValue is unused across core/; upgrade to >=1.0.157 blocked by upstream penguin-bundle-host v0.6.0 (rev dcfbadac) exact pin =1.0.151 - expires 2027-01-31" },
+  { id = "RUSTSEC-2026-0659", reason = "serde_json 1.0.151 non-UTF-8 error on bool map key; no core/ crate deserializes HashMap<bool, _> or BTreeMap<bool, _> from JSON; upgrade to >=1.0.156 blocked by upstream penguin-bundle-host v0.6.0 (rev dcfbadac) exact pin =1.0.151 - expires 2027-01-31" },
+]
 [licenses]
 version = 2
 confidence-threshold = 0.8

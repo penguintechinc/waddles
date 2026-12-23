@@ -29,6 +29,7 @@ from functools import wraps
 from typing import Any, Callable, FrozenSet, Optional
 
 from .auth import verify_jwt_token
+from .tenancy import CatPrincipal
 
 logger = logging.getLogger(__name__)
 
@@ -158,22 +159,47 @@ def require_scope(*required_scopes: str) -> Callable:
                 return error_response("Authentication required", status_code=403)
 
             token = auth_header[7:]
-            payload = verify_jwt_token(token)
-            if payload is None:
-                request.authz_decision = AuthzDecision(required_scopes, False, "invalid_token")
-                logger.warning(
-                    "require_scope: invalid or expired token",
-                    extra={
-                        "event_type": "AUTHZ",
-                        "action": "require_scope",
-                        "result": "FORBIDDEN",
-                    },
-                )
-                return error_response("Invalid or expired token", status_code=403)
+            if token.startswith("wdl_c_"):
+                # CATs are accepted only on routes opted in via `cat_auth.allow_cat`, where
+                # `tenant_middleware` (outermost) already resolved the token, enforced its
+                # community binding and published `request.cat_principal`. No principal means
+                # the route never opted in -- refuse, never re-resolve here.
+                cat = getattr(request, "cat_principal", None)
+                if not isinstance(cat, CatPrincipal):
+                    request.authz_decision = AuthzDecision(
+                        required_scopes, False, "cat_not_allowed"
+                    )
+                    logger.warning(
+                        "require_scope: CAT on a route that did not opt in",
+                        extra={
+                            "event_type": "AUTHZ",
+                            "action": "require_scope",
+                            "result": "FORBIDDEN",
+                        },
+                    )
+                    return error_response(
+                        "Community access tokens are not accepted on this route", status_code=403
+                    )
+                subject = f"cat:{cat.token_id}"
+                granted = cat.scopes
+            else:
+                payload = verify_jwt_token(token)
+                if payload is None:
+                    request.authz_decision = AuthzDecision(required_scopes, False, "invalid_token")
+                    logger.warning(
+                        "require_scope: invalid or expired token",
+                        extra={
+                            "event_type": "AUTHZ",
+                            "action": "require_scope",
+                            "result": "FORBIDDEN",
+                        },
+                    )
+                    return error_response("Invalid or expired token", status_code=403)
 
-            granted = _parse_scope_claim(payload.get("scope"))
-            subject = payload.get("sub")
-            subject = None if subject is None else str(subject)
+                granted = _parse_scope_claim(payload.get("scope"))
+                raw_sub = payload.get("sub")
+                subject = None if raw_sub is None else str(raw_sub)
+
             if not has_required_scopes(granted, required_scopes):
                 request.authz_decision = AuthzDecision(
                     required_scopes, False, "insufficient_scope", subject, granted
