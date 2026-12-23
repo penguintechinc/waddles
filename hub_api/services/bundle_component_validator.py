@@ -127,8 +127,8 @@ ALLOWED_WASI_NAMESPACES = frozenset(
 #:
 #:   - `stage`, `stage-next`, `stage-next-tools`: `process-stage` + `action-stage`
 #:     (+ the optional `streaming-lifecycle` hook, which grants no host capability).
-#:   - `stage-tools`, `stage-tools-webrtc` (service bundles): `tool-provider` ONLY -- a
-#:     service has no chat/event surface, so it exports neither stage.
+#:   - `stage-tools`, `stage-tools-webrtc`, `stage-tools-translate` (service bundles):
+#:     `tool-provider` ONLY -- a service has no chat/event surface, so it exports neither stage.
 #:   - `connector`: `waddle:connector/{receiver,sender}`; `connector-tools` adds
 #:     `waddle:bundle/tool-provider`.
 _STAGE_EXPORTS = frozenset({"waddle:bundle/process-stage", "waddle:bundle/action-stage"})

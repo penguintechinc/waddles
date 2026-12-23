@@ -1,3 +1,4 @@
+{{- $models := concat (list (required "model is required" .Values.model)) (.Values.extraModels | default list) -}}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -31,8 +32,10 @@ spec:
           set -eu
           # absolute paths: Tetragon sees every PATH-walk execve attempt, not only the one that succeeds
           out=$(/usr/bin/curl -sf --max-time 15 {{ include "ollama.url" . }}/api/tags)
-          echo "$out" | /bin/grep -q '"name":"{{ .Values.model }}"'
-          echo "OK: {{ .Values.model }} is listed by /api/tags"
+          {{- range $model := $models }}
+          echo "$out" | /bin/grep -q '"name":"{{ $model }}"'
+          echo "OK: {{ $model }} is listed by /api/tags"
+          {{- end }}
       resources:
         requests: {cpu: 10m, memory: 16Mi}
         limits: {cpu: 200m, memory: 64Mi}

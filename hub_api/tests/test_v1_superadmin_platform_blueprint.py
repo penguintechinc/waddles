@@ -21,6 +21,7 @@ from quart import Quart
 from quart_schema import QuartSchema
 
 from blueprints.v1.superadmin import superadmin_bp
+from services.member_roles import is_owner_role
 from services.tenant_key_provisioning import TenantKeyProvisioningError
 from tests.community_ids import (
     UNKNOWN_PUBLIC_ID,
@@ -112,6 +113,12 @@ def _seed_module(admin_db: Any, **overrides: Any) -> int:
     return module_id
 
 
+def _is_linked_owner(dal: Any, member: Any) -> bool:
+    """True iff the member links (`community_role_id`) the seeded system owner role row."""
+    role_row = dal(dal.community_roles.id == member.community_role_id).select().first()
+    return is_owner_role(role_row)
+
+
 class TestScopeEnforcement:
     async def test_dashboard_no_token_is_401(self, client: Any) -> None:
         response = await client.get("/api/v1/superadmin/dashboard")
@@ -194,7 +201,7 @@ class TestCommunityManagement:
     async def test_create_community_stores_canonical_owner_role(
         self, client: Any, admin_db: Any
     ) -> None:
-        # regression: owner row was written as 'owner'; every gate expects 'community-owner'
+        # regression: the creator must LINK the seeded system owner role (not just carry a string)
         response = await client.post(
             "/api/v1/superadmin/communities",
             headers=_headers(),
@@ -202,31 +209,8 @@ class TestCommunityManagement:
         )
         assert response.status_code == 201
         rows = admin_db.dal(admin_db.dal.community_members.id > 0).select()
-        assert [(r.user_id, r.role) for r in rows] == [("1", "community-owner")]
-
-    async def test_reassign_owner_keeps_canonical_owner_role(
-        self, client: Any, admin_db: Any
-    ) -> None:
-        created = await client.post(
-            "/api/v1/superadmin/communities",
-            headers=_headers(),
-            json={"name": "Reassign Me", "platform": "discord"},
-        )
-        created_uuid = (await created.get_json())["community"]["id"]  # public UUID, not numeric
-        community_id = int(
-            admin_db.dal(admin_db.dal.communities.public_id == created_uuid)
-            .select(admin_db.dal.communities.id)
-            .first()
-            .id
-        )
-        response = await client.post(
-            f"/api/v1/superadmin/communities/{created_uuid}/reassign",
-            headers=_headers(),
-            json={"newOwnerName": "newowner"},
-        )
-        assert response.status_code == 200
-        rows = admin_db.dal(admin_db.dal.community_members.community_id == community_id).select()
-        assert [r.role for r in rows] == ["community-owner"]
+        assert [r.user_id for r in rows] == ["1"]
+        assert _is_linked_owner(admin_db.dal, rows[0])
 
     async def test_create_community_missing_platform_is_400(self, client: Any) -> None:
         response = await client.post(
@@ -235,13 +219,30 @@ class TestCommunityManagement:
         assert response.status_code == 400
 
     async def test_create_community_duplicate_name_is_409(self, client: Any, admin_db: Any) -> None:
-        _seed_community(admin_db, name="acme-community")
+        dal = admin_db.dal
+        tenant_id = dal(dal.tenants.slug == TENANT_SLUG).select().first().id
+        _seed_community(admin_db, name="acme-community", tenant_id=tenant_id)
         response = await client.post(
             "/api/v1/superadmin/communities",
             headers=_headers(),
             json={"name": "Acme Community", "platform": "discord"},
         )
         assert response.status_code == 409
+
+    async def test_create_community_same_name_other_tenant_is_generic_409(
+        self, client: Any, admin_db: Any
+    ) -> None:
+        dal = admin_db.dal
+        other = dal.tenants.insert(slug="other-tenant", display_name="Other", is_active=True)
+        dal.commit()
+        _seed_community(admin_db, name="acme-community", tenant_id=other)
+        response = await client.post(
+            "/api/v1/superadmin/communities",
+            headers=_headers(),
+            json={"name": "Acme Community", "platform": "discord"},
+        )
+        assert response.status_code == 409
+        assert "other-tenant" not in (await response.get_data(as_text=True))
 
     async def test_create_community_invalid_type_is_400(self, client: Any) -> None:
         response = await client.post(
@@ -284,23 +285,65 @@ class TestCommunityManagement:
         )
         assert response.status_code == 403
 
-    async def test_reassign_owner_success(self, client: Any, admin_db: Any) -> None:
+    async def test_reassign_owner_name_payload_is_400(self, client: Any, admin_db: Any) -> None:
         community_id = _seed_community(admin_db)
-        response = await client.post(
-            cpath(admin_db, "/api/v1/superadmin/communities/{community_id}/reassign", community_id),
-            headers=_headers(),
-            json={"newOwnerName": "newowner"},
-        )
-        assert response.status_code == 200
+        for body in (
+            {"newOwnerName": "newowner"},
+            {"newOwnerUserId": str(uuid.uuid4()), "newOwnerName": "x"},
+            {"newOwnerUserId": str(uuid.uuid4()), "newOwnerId": "7"},
+            {},
+        ):
+            response = await client.post(
+                cpath(
+                    admin_db, "/api/v1/superadmin/communities/{community_id}/reassign", community_id
+                ),
+                headers=_headers(),
+                json=body,
+            )
+            assert response.status_code == 400, body
 
-    async def test_reassign_owner_missing_name_is_400(self, client: Any, admin_db: Any) -> None:
+    async def test_reassign_owner_non_admin_caller_is_403(self, client: Any, admin_db: Any) -> None:
         community_id = _seed_community(admin_db)
         response = await client.post(
             cpath(admin_db, "/api/v1/superadmin/communities/{community_id}/reassign", community_id),
             headers=_headers(),
-            json={},
+            json={"newOwnerUserId": str(uuid.uuid4())},
         )
-        assert response.status_code == 400
+        assert response.status_code == 403
+
+    @pytest.mark.parametrize("field", ["ownerId", "ownerName"])
+    async def test_create_and_update_reject_owner_fields(
+        self, client: Any, admin_db: Any, field: str
+    ) -> None:
+        created = await client.post(
+            "/api/v1/superadmin/communities",
+            headers=_headers(),
+            json={"name": "No Owner Field", "platform": "discord", field: "x"},
+        )
+        assert created.status_code == 400
+        assert "reassign" in (await created.get_json())["error"]["message"]
+        community_id = _seed_community(admin_db)
+        updated = await client.put(
+            cpath(admin_db, "/api/v1/superadmin/communities/{community_id}", community_id),
+            headers=_headers(),
+            json={"displayName": "Renamed", field: "x"},
+        )
+        assert updated.status_code == 400
+
+    async def test_community_dtos_expose_no_owner_id(self, client: Any, admin_db: Any) -> None:
+        community_id = _seed_community(admin_db)
+        listed = await (
+            await client.get("/api/v1/superadmin/communities", headers=_headers())
+        ).get_json()
+        detail = await (
+            await client.get(
+                cpath(admin_db, "/api/v1/superadmin/communities/{community_id}", community_id),
+                headers=_headers(),
+            )
+        ).get_json()
+        assert "ownerId" not in listed["communities"][0]
+        assert "ownerId" not in detail["community"]
+        assert listed["communities"][0]["ownerName"] is None  # no linked owner member
 
 
 _UNKNOWN_TENANT_UUID = "00000000-0000-4000-8000-0000000000a1"

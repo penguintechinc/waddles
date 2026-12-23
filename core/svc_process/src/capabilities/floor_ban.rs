@@ -435,6 +435,8 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
             bundle_config: self.bundle_config.clone(),
             community_public_ids: self.community_public_ids.clone(),
             surface: self.surface.clone(),
+            translate: self.translate.clone(),
+            translate_deadline: self.translate_deadline,
             invocation_identity: self.invocation_identity.clone(),
             verified_scope: Some((self.tenant_id, community_id)),
             stage_metrics: std::sync::Arc::clone(&self.stage_metrics),

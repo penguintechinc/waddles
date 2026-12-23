@@ -46,6 +46,10 @@ SCOPE_CALLS_MANAGE: Final[str] = "calls:manage"
 SCOPE_MUSIC_STATION: Final[str] = "music:station.manage"
 SCOPE_MUSIC_QUEUE: Final[str] = "music:queue.manage"
 SCOPE_STREAM_CONFIG: Final[str] = "stream:config.manage"
+#: Relay destinations: one scope per action (owner Q4, 2026-12-03); admin-level, never moderator.
+SCOPE_STREAM_DESTINATIONS_READ: Final[str] = "stream:destinations.read"
+SCOPE_STREAM_DESTINATIONS_MANAGE: Final[str] = "stream:destinations.manage"
+SCOPE_STREAM_DESTINATIONS_TEST: Final[str] = "stream:destinations.test"
 SCOPE_TOKEN_BILLING: Final[str] = "token.billing:manage"  # noqa: S105  # nosec B105
 SCOPE_MARKETPLACE_LIFECYCLE: Final[str] = "marketplace.lifecycle:manage"
 SCOPE_BUNDLE_PERMISSIONS: Final[str] = "bundles.permissions:manage"
@@ -136,6 +140,9 @@ register_scopes(
         SCOPE_MUSIC_STATION: "Administer the community music station",
         SCOPE_MUSIC_QUEUE: "Administer the community music queue",
         SCOPE_STREAM_CONFIG: "Manage streaming configuration and keys",
+        SCOPE_STREAM_DESTINATIONS_READ: "List relay destinations (never their keys)",
+        SCOPE_STREAM_DESTINATIONS_MANAGE: "Add, edit, rotate and remove relay destinations",
+        SCOPE_STREAM_DESTINATIONS_TEST: "Run a connection test against a relay destination",
         SCOPE_TOKEN_BILLING: "Administer community token billing",
         SCOPE_MARKETPLACE_LIFECYCLE: "Administer marketplace installs",
         SCOPE_BUNDLE_PERMISSIONS: "Manage bundle permission grants",

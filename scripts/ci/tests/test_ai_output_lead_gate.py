@@ -50,7 +50,6 @@ FORBIDDEN_LOCAL_GUARD_NAMES = frozenset(
 #: or no longer calls `ai.generate`, fails -- so this can only shrink.
 PREFIX_SAFE = {
     "rephrase": "reply is f'<fixed pencil emoji> {completion}' -- always led by that emoji",
-    "translate": "reply is f'[{lang}] {completion}' -- always led by a fixed bracketed language",
 }
 
 
@@ -146,7 +145,6 @@ SAMPLES: dict[str, tuple[str, Callable[[str], str]]] = {
         _plain,
     ),
     "tldr": ("!tldr the quick brown fox jumps over the lazy dog today", _plain),
-    "translate": ("!translate es hello there my friend", _plain),
 }
 
 
@@ -186,9 +184,14 @@ def _load(name: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> types.Modul
 
 
 def test_denominator_the_scan_found_the_ai_bundles() -> None:
-    """A mis-pointed glob/AST matcher must fail loudly, not pass vacuously."""
-    assert len(AI_APPS) >= 8, (
-        f"expected >=8 ai.generate bundles, found {sorted(AI_APPS)}"
+    """A mis-pointed glob/AST matcher must fail loudly, not pass vacuously.
+
+    `translate` v1.1.0 delegates optional TranslateGemma refinement to
+    `penguintechinc.waddles.translate-service` via `tool.invoke(...)` rather than calling
+    `ai.generate(...)` directly; its hostile-lead test runs separately below.
+    """
+    assert len(AI_APPS) >= 7, (
+        f"expected >=7 ai.generate bundles, found {sorted(AI_APPS)}"
     )
     assert {
         "ask",
@@ -198,7 +201,6 @@ def test_denominator_the_scan_found_the_ai_bundles() -> None:
         "sentiment",
         "summarize",
         "tldr",
-        "translate",
     } <= set(AI_APPS)
 
 
@@ -314,4 +316,50 @@ def test_a_hostile_completion_never_makes_the_reply_start_with_a_command(
     first = _independent_lead_oracle(text)
     assert first not in ("/", ".", "!"), (
         f"{name}: reply {text!r} would be parsed as a chat command (first visible char {first!r})"
+    )
+
+
+@pytest.mark.parametrize("lead", LEADS, ids=[repr(lead) for lead in LEADS])
+def test_translate_service_hostile_output_never_leads_with_command(
+    lead: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`translate` delegates optional TranslateGemma output to `translate-service` via tool.invoke."""
+    _install_world(monkeypatch, "")
+    module = _load(
+        "translate", BUNDLES_DIR / "translate" / "src" / "app.py", monkeypatch
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def fake_invoke(
+        app_id: str, op: str, _args: dict[str, Any]
+    ) -> dict[str, Any]:
+        calls.append((app_id, op))
+        return {
+            "translated_text": _plain(lead),
+            "provider_used": "translategemma",
+            "gemma_used": True,
+            "cached": False,
+        }
+
+    monkeypatch.setattr(module.tool, "invoke", fake_invoke)
+    from waddle_sdk.flask_core.stream_pipeline import PlatformEvent
+
+    event = PlatformEvent(
+        platform="twitch",
+        event_type="chat.message",
+        actor="viewer-1",
+        payload={"text": "!translate es hello there my friend", "channel_id": "12345"},
+        occurred_at="2026-10-22T00:00:00.000Z",
+    )
+    out = asyncio.run(module.transform(event))
+
+    assert out is not None, "translate: transform dropped a valid invocation"
+    assert len(calls) == 1, "translate: translate-service tool.invoke was never reached"
+    assert out.payload.get("command") == "translate"
+    text = out.payload["text"]
+    if lead.isprintable():
+        assert "ban" in text
+    first = _independent_lead_oracle(text)
+    assert first not in ("/", ".", "!"), (
+        f"translate: reply {text!r} would be parsed as a chat command (first visible char {first!r})"
     )

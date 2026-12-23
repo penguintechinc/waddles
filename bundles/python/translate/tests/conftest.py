@@ -1,4 +1,4 @@
-"""Test-only `sys.path` wiring -- see `bundles/python/pyping/tests/conftest.py`'s own docstring."""
+"""Test-only `sys.path` wiring and mocked WIT host (`tool.invoke` + `context` + `relay` + `log`)."""
 
 from __future__ import annotations
 
@@ -13,38 +13,61 @@ for _path in (_BUNDLE_SRC, _SDK_SRC):
         sys.path.insert(0, str(_path))
 
 
-# E402 is intentional below: imports must follow the sys.path wiring above
-# (waddle_sdk and the bundle `src` are not installed packages).
-import json as _json  # noqa: E402
-import types  # noqa: E402
-from dataclasses import dataclass, field  # noqa: E402
-from typing import Any  # noqa: E402
+import json as _json
+import types
+from dataclasses import dataclass, field
+from typing import Any
 
-import pytest  # noqa: E402
-from waddle_sdk.testing import FakeAiHost, install_fake_ai_host  # noqa: E402
+import pytest
+from waddle_sdk.testing import FakeToolHost, install_fake_tool_host
 
 
 @dataclass(slots=True)
 class MockHost:
-    """Mocked WIT host for `translate`: the SDK's `FakeAiHost` plus flags/relay/log recorders."""
+    """Mocked WIT host for `translate` v1.1.0."""
 
-    ai: FakeAiHost
+    tools: FakeToolHost
+    config: dict[str, Any] = field(default_factory=dict)
     flag_enabled: bool = True
     relays: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     logs: list[tuple[int, str, str]] = field(default_factory=list)
 
     def log_text(self) -> str:
-        """Every recorded log line (message + fields JSON) joined, for PII assertions."""
+        """Every recorded log line joined for PII assertions."""
         return "\n".join(f"{m} {f}" for _l, m, f in self.logs)
 
 
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> MockHost:
-    """Install a mocked `wit_world` (ai + flags + relay + log); the real Ollama is NOT involved."""
-    fake_ai = install_fake_ai_host(monkeypatch)
-    mock = MockHost(ai=fake_ai)
+    """Install mocked `wit_world` (`tool`, `context`, `flags`, `relay`, `log`)."""
+    fake_tools = install_fake_tool_host(monkeypatch)
+    fake_tools.script(
+        "penguintechinc.waddles.translate-service",
+        "translate.text",
+        {
+            "translated_text": "buenos dias",
+            "detected_source_lang": "en",
+            "target_lang": "es",
+            "provider_used": "libretranslate",
+            "candidates": [{"provider": "libretranslate", "text": "buenos dias"}],
+            "gemma_used": False,
+            "cached": False,
+        },
+    )
+    mock = MockHost(tools=fake_tools)
     import wit_world
 
+    wit_world.imports.context = types.SimpleNamespace(
+        get_context=lambda: types.SimpleNamespace(
+            tenant="tenant-1",
+            community="community-1",
+            app_id="penguintechinc.waddles.translate",
+            feature="translate",
+            version="1.1.0",
+            message_id="1-0",
+            config_json=_json.dumps(mock.config),
+        )
+    )
     wit_world.imports.flags = types.SimpleNamespace(
         enabled=lambda key, default: mock.flag_enabled
     )

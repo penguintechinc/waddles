@@ -112,6 +112,39 @@ components:
       - message
       title: ActivationWarningDTO
       type: object
+    ActivityItem:
+      description: One feed entry; `kind` is the int enum above, ids are public UUIDs
+        (never numeric).
+      properties:
+        actorId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actorid
+        actorName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actorname
+        at:
+          title: At
+          type: string
+        kind:
+          title: Kind
+          type: integer
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+      required:
+      - kind
+      - at
+      - actorId
+      - actorName
+      - title
+      title: ActivityItem
+      type: object
     ActivityPeriodStats:
       description: Watch-time + message-count for one time window (all-time/weekly/monthly).
       properties:
@@ -880,6 +913,26 @@ components:
       - rotated_at
       title: ByokKeyDTO
       type: object
+    CapDTO:
+      description: One community tier's weekly cap. `weeklyCap` null = unlimited.
+      properties:
+        isDefault:
+          title: Isdefault
+          type: boolean
+        tier:
+          title: Tier
+          type: integer
+        weeklyCap:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Weeklycap
+      required:
+      - tier
+      - weeklyCap
+      - isDefault
+      title: CapDTO
+      type: object
     CatalogEntry:
       description: One `marketplace_catalog` row -- camelCase DTO matching `formatCatalogEntry()`.
       properties:
@@ -1367,11 +1420,6 @@ components:
         name:
           title: Name
           type: string
-        ownerId:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Ownerid
         ownerName:
           anyOf:
           - type: string
@@ -1399,7 +1447,6 @@ components:
       - description
       - platform
       - platformServerId
-      - ownerId
       - ownerName
       - memberCount
       - isActive
@@ -1439,11 +1486,23 @@ components:
         role:
           title: Role
           type: string
+        roleId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Roleid
+        scopes:
+          items:
+            type: string
+          title: Scopes
+          type: array
       required:
       - id
       - name
       - displayName
       - role
+      - roleId
+      - scopes
       title: CommunityMembershipDTO
       type: object
     ConfigHistoryEntryDTO:
@@ -1981,6 +2040,25 @@ components:
       - completedAt
       - status
       title: DeletionRequestDTO
+      type: object
+    DestinationTestDTO:
+      description: Outcome of `POST .../destinations/<id>/test` -- int enum code +
+        closed message only.
+      properties:
+        destination_id:
+          title: Destination Id
+          type: string
+        message:
+          title: Message
+          type: string
+        result_code:
+          title: Result Code
+          type: integer
+      required:
+      - destination_id
+      - result_code
+      - message
+      title: DestinationTestDTO
       type: object
     DiscordRole:
       description: 'One Discord role -- `id` is a string snowflake (never a JS-lossy
@@ -3214,14 +3292,6 @@ components:
           - type: string
           - type: 'null'
           title: Avatarurl
-        email:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Email
-        id:
-          title: Id
-          type: integer
         joinedAt:
           anyOf:
           - type: string
@@ -3229,11 +3299,16 @@ components:
           title: Joinedat
         reputation:
           $ref: '#/components/schemas/ReputationDTO'
-        role:
+        roleId:
           anyOf:
           - type: string
           - type: 'null'
-          title: Role
+          title: Roleid
+        roleName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rolename
         userId:
           anyOf:
           - type: string
@@ -3245,12 +3320,11 @@ components:
           - type: 'null'
           title: Username
       required:
-      - id
       - userId
       - username
-      - email
       - avatarUrl
-      - role
+      - roleId
+      - roleName
       - reputation
       - joinedAt
       title: MemberDTO
@@ -3401,6 +3475,21 @@ components:
       - pattern
       - maxLength
       title: MetadataFieldDTO
+      type: object
+    MfaMethodState:
+      description: 'One method''s state: `status` 0 none / 1 pending / 2 active; `available`
+        = usable here.'
+      properties:
+        available:
+          title: Available
+          type: boolean
+        status:
+          title: Status
+          type: integer
+      required:
+      - status
+      - available
+      title: MfaMethodState
       type: object
     ModuleDTO:
       description: Per-community module installation DTO.
@@ -4714,6 +4803,38 @@ components:
       - ok
       title: RewrapDTO
       type: object
+    RoleDTO:
+      description: Community role summary DTO (`id` is the role's public UUID).
+      properties:
+        displayName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Displayname
+        id:
+          title: Id
+          type: string
+        memberCount:
+          title: Membercount
+          type: integer
+        name:
+          title: Name
+          type: string
+        priority:
+          title: Priority
+          type: integer
+        roleKind:
+          title: Rolekind
+          type: integer
+      required:
+      - id
+      - name
+      - displayName
+      - roleKind
+      - priority
+      - memberCount
+      title: RoleDTO
+      type: object
     RoleMirrorMappingDTO:
       description: 'Wire shape of one mirror mapping: `id`/`community_id` are PUBLIC
         UUIDs.'
@@ -5833,12 +5954,28 @@ components:
         key_reentry_required:
           title: Key Reentry Required
           type: boolean
+        key_set:
+          title: Key Set
+          type: boolean
+        last_checked_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Checked At
+        last_result_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Last Result Code
         max_resolution:
           title: Max Resolution
           type: string
         platform:
           title: Platform
           type: string
+        platform_code:
+          title: Platform Code
+          type: integer
         rtmp_url:
           title: Rtmp Url
           type: string
@@ -5848,13 +5985,17 @@ components:
       required:
       - id
       - platform
+      - platform_code
       - rtmp_url
       - max_resolution
       - video_codec
       - enabled
       - force_cut
       - created_at
+      - key_set
       - key_reentry_required
+      - last_result_code
+      - last_checked_at
       title: StreamDestinationDTO
       type: object
     StreamDetailDTO:
@@ -6345,8 +6486,10 @@ components:
       description: One ledger row.
       properties:
         balance_after:
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Balance After
-          type: integer
         community_id:
           title: Community Id
           type: string
@@ -10167,11 +10310,11 @@ paths:
             schema:
               description: Request DTO for update-member-role.
               properties:
-                role:
-                  title: Role
+                roleId:
+                  title: Roleid
                   type: string
               required:
-              - role
+              - roleId
               title: UpdateRoleRequest
               type: object
       responses:
@@ -12439,6 +12582,39 @@ paths:
                 type: object
           description: Response DTO for message endpoints.
       summary: Manually soft-ban a member of this community (audited).
+  /api/v1/admin/{community_id}/roles:
+    get:
+      description: ''
+      operationId: get_get_roles
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for list-roles.
+                properties:
+                  roles:
+                    items:
+                      $ref: '#/components/schemas/RoleDTO'
+                    title: Roles
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - roles
+                title: RolesResponse
+                type: object
+          description: Response DTO for list-roles.
+      summary: List the community's roles (priority desc) with member counts (read-only).
   /api/v1/admin/{community_id}/settings:
     get:
       description: ''
@@ -12843,8 +13019,7 @@ paths:
                 type: object
           description: Response DTO for `GET .../streams` -- `config` is null until
             one is created.
-      summary: Get the stream configuration (never the key); Professional-tier gated
-        as before.
+      summary: Get the stream configuration (never the key). Not tier-gated.
     post:
       description: ''
       operationId: post_create_stream_config
@@ -12913,8 +13088,7 @@ paths:
                 title: DestinationsResponse
                 type: object
           description: Response DTO for `GET .../streams/destinations`.
-      summary: List restream destinations (URL redacted to scheme://host, key never
-        returned).
+      summary: List relay destinations (URL redacted to scheme://host, key never returned).
     post:
       description: ''
       operationId: post_add_destination
@@ -12943,7 +13117,8 @@ paths:
                 title: DestinationResponse
                 type: object
           description: Response DTO for destination create / force-cut.
-      summary: Add a restream destination; its URL and key are sealed at rest.
+      summary: Add a relay destination; its URL and key are sealed at rest (Free cap
+        -> 402).
   /api/v1/admin/{community_id}/streams/destinations/{destination_id}:
     delete:
       description: ''
@@ -12979,7 +13154,76 @@ paths:
                 title: MessageResponse
                 type: object
           description: Response DTO for destination delete.
-      summary: Remove a restream destination (404 if it is not this community's).
+      summary: Remove a relay destination (404 if it is not this community's).
+    get:
+      description: ''
+      operationId: get_get_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for destination create / force-cut.
+                properties:
+                  destination:
+                    $ref: '#/components/schemas/StreamDestinationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                title: DestinationResponse
+                type: object
+          description: Response DTO for destination create / force-cut.
+      summary: Get one relay destination (masked); 404 if it is not this community's.
+    patch:
+      description: ''
+      operationId: patch_update_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for destination create / force-cut.
+                properties:
+                  destination:
+                    $ref: '#/components/schemas/StreamDestinationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                title: DestinationResponse
+                type: object
+          description: Response DTO for destination create / force-cut.
+      summary: Patch enabled/force_cut/max_resolution, or rotate server_url/stream_key
+        (write-only).
   /api/v1/admin/{community_id}/streams/destinations/{destination_id}/force-cut:
     put:
       description: ''
@@ -13016,6 +13260,42 @@ paths:
           description: Response DTO for destination create / force-cut.
       summary: Set force-cut from a boolean body field, or toggle it when the body
         omits one.
+  /api/v1/admin/{community_id}/streams/destinations/{destination_id}/test:
+    post:
+      description: ''
+      operationId: post_test_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: destination_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for the destination test route.
+                properties:
+                  result:
+                    $ref: '#/components/schemas/DestinationTestDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - result
+                title: DestinationTestResponse
+                type: object
+          description: Response DTO for the destination test route.
+      summary: Ask svc-streaming (gRPC `RelayService.TestDestination`) to test-connect;
+        503 if down.
   /api/v1/admin/{community_id}/streams/key/regenerate:
     post:
       description: ''
@@ -15854,7 +16134,84 @@ paths:
                 title: AdminLoginResponse
                 type: object
           description: Response DTO for admin login endpoints.
-      summary: Admin login.
+        '202':
+          content:
+            application/json:
+              schema:
+                description: '202 body after a correct password when a second factor
+                  is enrolled (no session yet).
+
+
+                  `mfaToken` is an opaque, single-use, 10-minute MFA-pending value
+                  -- not a JWT, carries no
+
+                  scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+                  lists the usable
+
+                  factors, preferred (TOTP) first; `recovery` is always last.'
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  methods:
+                    items:
+                      type: string
+                    title: Methods
+                    type: array
+                  mfaRequired:
+                    title: Mfarequired
+                    type: boolean
+                  mfaToken:
+                    title: Mfatoken
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - mfaRequired
+                - mfaToken
+                - methods
+                - expiresIn
+                title: MfaRequiredResponse
+                type: object
+          description: '202 body after a correct password when a second factor is
+            enrolled (no session yet).
+
+
+            `mfaToken` is an opaque, single-use, 10-minute MFA-pending value -- not
+            a JWT, carries no
+
+            scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+            lists the usable
+
+            factors, preferred (TOTP) first; `recovery` is always last.'
+      summary: Legacy admin login; same MFA step as `/login` when a second factor
+        is enrolled.
+  /api/v1/auth/cancel-signup:
+    post:
+      description: ''
+      operationId: post_cancel_signup
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /verify-email` and `POST /cancel-signup`
+                (token in the body only).
+              properties:
+                token:
+                  title: Token
+                  type: string
+              required:
+              - token
+              title: VerifyEmailRequest
+              type: object
+      responses:
+        default:
+          description: Undocumented response
+      summary: 'The emailed "this wasn''t me" link: cancel and delete the still-unverified
+        account.'
   /api/v1/auth/exchange:
     post:
       description: '
@@ -15877,6 +16234,12 @@ paths:
                 code:
                   title: Code
                   type: string
+                code_verifier:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Code Verifier
               required:
               - code
               title: ExchangeCodeRequest
@@ -15982,6 +16345,58 @@ paths:
                 title: LoginResponse
                 type: object
           description: Response DTO for login endpoints.
+        '202':
+          content:
+            application/json:
+              schema:
+                description: '202 body after a correct password when a second factor
+                  is enrolled (no session yet).
+
+
+                  `mfaToken` is an opaque, single-use, 10-minute MFA-pending value
+                  -- not a JWT, carries no
+
+                  scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+                  lists the usable
+
+                  factors, preferred (TOTP) first; `recovery` is always last.'
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  methods:
+                    items:
+                      type: string
+                    title: Methods
+                    type: array
+                  mfaRequired:
+                    title: Mfarequired
+                    type: boolean
+                  mfaToken:
+                    title: Mfatoken
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - mfaRequired
+                - mfaToken
+                - methods
+                - expiresIn
+                title: MfaRequiredResponse
+                type: object
+          description: '202 body after a correct password when a second factor is
+            enrolled (no session yet).
+
+
+            `mfaToken` is an opaque, single-use, 10-minute MFA-pending value -- not
+            a JWT, carries no
+
+            scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+            lists the usable
+
+            factors, preferred (TOTP) first; `recovery` is always last.'
         '403':
           content:
             application/json:
@@ -16004,7 +16419,8 @@ paths:
                 title: VerificationRequiredResponse
                 type: object
           description: Response DTO for verification required endpoints.
-      summary: Login.
+      summary: Password login; answers 202 + MFA-pending state when a second factor
+        is enrolled.
   /api/v1/auth/logout:
     post:
       description: ''
@@ -16075,6 +16491,407 @@ paths:
                 type: object
           description: Response DTO for me endpoints.
       summary: Me.
+  /api/v1/auth/mfa/disable:
+    post:
+      description: ''
+      operationId: post_mfa_disable
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: 'Request DTO for `POST /disable`: which method, re-auth
+                password, and a valid code.'
+              properties:
+                code:
+                  title: Code
+                  type: string
+                method:
+                  title: Method
+                  type: string
+                password:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Password
+              required:
+              - method
+              - code
+              title: DisableRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for actions with no payload.
+                properties:
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: SimpleResponse
+                type: object
+          description: Response DTO for actions with no payload.
+      summary: 'Disable one method: re-authentication plus a valid code from an active
+        factor.'
+  /api/v1/auth/mfa/email/confirm:
+    post:
+      description: ''
+      operationId: post_email_confirm
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO carrying one verification code.
+              properties:
+                code:
+                  title: Code
+                  type: string
+              required:
+              - code
+              title: CodeRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO carrying freshly issued recovery codes (shown
+                  once; may be empty).
+                properties:
+                  recoveryCodes:
+                    items:
+                      type: string
+                    title: Recoverycodes
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - recoveryCodes
+                title: RecoveryCodesResponse
+                type: object
+          description: Response DTO carrying freshly issued recovery codes (shown
+            once; may be empty).
+      summary: Activate the email method with the emailed code.
+  /api/v1/auth/mfa/email/enroll:
+    post:
+      description: ''
+      operationId: post_email_enroll
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO after an email code was handed to the transport.
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - expiresIn
+                title: EmailSentResponse
+                type: object
+          description: Response DTO after an email code was handed to the transport.
+      summary: Start email-code enrollment (verified address required); emails a confirmation
+        code.
+  /api/v1/auth/mfa/email/send-code:
+    post:
+      description: ''
+      operationId: post_email_send_code
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO after an email code was handed to the transport.
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - expiresIn
+                title: EmailSentResponse
+                type: object
+          description: Response DTO after an email code was handed to the transport.
+      summary: Email a code the signed-in user can use to disable a method or regenerate
+        codes.
+  /api/v1/auth/mfa/login/email:
+    post:
+      description: ''
+      operationId: post_login_email
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /login/email`.
+              properties:
+                mfaToken:
+                  title: Mfatoken
+                  type: string
+              required:
+              - mfaToken
+              title: LoginEmailRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO after an email code was handed to the transport.
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - expiresIn
+                title: EmailSentResponse
+                type: object
+          description: Response DTO after an email code was handed to the transport.
+      summary: Email a sign-in code for a pending (password-verified) login.
+  /api/v1/auth/mfa/login/verify:
+    post:
+      description: ''
+      operationId: post_login_verify
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /login/verify`.
+              properties:
+                code:
+                  title: Code
+                  type: string
+                method:
+                  title: Method
+                  type: string
+                mfaToken:
+                  title: Mfatoken
+                  type: string
+              required:
+              - mfaToken
+              - method
+              - code
+              title: LoginVerifyRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for login endpoints.
+                properties:
+                  success:
+                    title: Success
+                    type: boolean
+                  token:
+                    title: Token
+                    type: string
+                  user:
+                    $ref: '#/components/schemas/LoginUserDTO'
+                required:
+                - success
+                - token
+                - user
+                title: LoginResponse
+                type: object
+          description: Response DTO for login endpoints.
+      summary: Complete a pending login with a second factor; sets the session + refresh
+        cookies.
+  /api/v1/auth/mfa/recovery-codes/regenerate:
+    post:
+      description: ''
+      operationId: post_regenerate_recovery_codes
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /recovery-codes/regenerate`.
+              properties:
+                code:
+                  title: Code
+                  type: string
+                password:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Password
+              required:
+              - code
+              title: ReauthCodeRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO carrying freshly issued recovery codes (shown
+                  once; may be empty).
+                properties:
+                  recoveryCodes:
+                    items:
+                      type: string
+                    title: Recoverycodes
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - recoveryCodes
+                title: RecoveryCodesResponse
+                type: object
+          description: Response DTO carrying freshly issued recovery codes (shown
+            once; may be empty).
+      summary: Replace all recovery codes (re-auth + a valid code); answers the new
+        ones once.
+  /api/v1/auth/mfa/status:
+    get:
+      description: ''
+      operationId: get_mfa_status
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /status` (no secret material).
+                properties:
+                  email:
+                    $ref: '#/components/schemas/MfaMethodState'
+                  emailVerified:
+                    title: Emailverified
+                    type: boolean
+                  enabled:
+                    title: Enabled
+                    type: boolean
+                  hasPassword:
+                    title: Haspassword
+                    type: boolean
+                  preferredMethod:
+                    anyOf:
+                    - type: string
+                    - type: 'null'
+                    title: Preferredmethod
+                  recoveryCodesRemaining:
+                    title: Recoverycodesremaining
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                  totp:
+                    $ref: '#/components/schemas/MfaMethodState'
+                required:
+                - success
+                - enabled
+                - totp
+                - email
+                - emailVerified
+                - hasPassword
+                - recoveryCodesRemaining
+                - preferredMethod
+                title: MfaStatusResponse
+                type: object
+          description: Response DTO for `GET /status` (no secret material).
+      summary: The caller's MFA methods and their states.
+  /api/v1/auth/mfa/totp/confirm:
+    post:
+      description: ''
+      operationId: post_totp_confirm
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO carrying one verification code.
+              properties:
+                code:
+                  title: Code
+                  type: string
+              required:
+              - code
+              title: CodeRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO carrying freshly issued recovery codes (shown
+                  once; may be empty).
+                properties:
+                  recoveryCodes:
+                    items:
+                      type: string
+                    title: Recoverycodes
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - recoveryCodes
+                title: RecoveryCodesResponse
+                type: object
+          description: Response DTO carrying freshly issued recovery codes (shown
+            once; may be empty).
+      summary: Activate TOTP with a first valid code; answers the recovery codes (shown
+        once).
+  /api/v1/auth/mfa/totp/enroll:
+    post:
+      description: ''
+      operationId: post_totp_enroll
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST /totp/enroll` -- returned only
+                  to the enrolling user.
+                properties:
+                  otpauthUri:
+                    title: Otpauthuri
+                    type: string
+                  secret:
+                    title: Secret
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - otpauthUri
+                - secret
+                title: TotpEnrollResponse
+                type: object
+          description: Response DTO for `POST /totp/enroll` -- returned only to the
+            enrolling user.
+      summary: Start (or restart) TOTP enrollment; the secret stays PENDING until
+        confirmed.
   /api/v1/auth/oauth/{platform}:
     delete:
       description: ''
@@ -16102,7 +16919,15 @@ paths:
           description: Response DTO for simple success endpoints.
       summary: Oauth unlink.
     get:
-      description: ''
+      description: '
+
+        The desktop flow has no browser-binding cookie, so it REQUIRES PKCE: the client
+        sends
+
+        `code_challenge` (base64url SHA-256 of its verifier) + `code_challenge_method=S256`
+        and later
+
+        proves possession with `code_verifier` on `POST /exchange`.'
       operationId: get_oauth_start
       parameters:
       - in: path
@@ -16133,7 +16958,8 @@ paths:
                 title: OAuthStartResponse
                 type: object
           description: Response DTO for o auth start endpoints.
-      summary: Oauth start.
+      summary: Start an OAuth login. `redirect_uri=waddles://oauth/callback` selects
+        the desktop flow.
   /api/v1/auth/oauth/{platform}/callback:
     get:
       description: '
@@ -16152,7 +16978,16 @@ paths:
 
         `POST /exchange` (`exchange_oauth_code` below), delivered over the
 
-        response BODY, never the URL. See `hub_api/PORTING.md` Gotcha #8.'
+        response BODY, never the URL. See `hub_api/PORTING.md` Gotcha #8.
+
+
+        Account MFA: when the user has an active local factor, no session and no exchange
+        code are
+
+        minted; the redirect goes to the webui MFA step (`/auth/mfa#pending=...`)
+        with the opaque
+
+        single-use pending token in the URL fragment, completed via `/api/v1/auth/mfa/login/verify`.'
       operationId: get_oauth_callback__get_api_v1_auth_oauth_platform_callback
       parameters:
       - in: path
@@ -16472,7 +17307,8 @@ paths:
                 title: MessageResponse
                 type: object
           description: Response DTO for `{success, message}` endpoints (resend-verification).
-      summary: Resend verification.
+      summary: Queue a fresh link; one fixed 200 answer for known, unknown and cooled-down
+        addresses.
   /api/v1/auth/sso/options:
     get:
       description: ''
@@ -16502,7 +17338,12 @@ paths:
         for a tenant.'
   /api/v1/auth/sso/{public_id}/acs:
     post:
-      description: ''
+      description: '
+
+        A user with an active local MFA factor is redirected to the webui MFA step
+        with a pending
+
+        token in the URL fragment instead of a session.'
       operationId: post_sso_saml_acs
       parameters:
       - in: path
@@ -16516,7 +17357,13 @@ paths:
       summary: '`POST /<id>/acs` -- SAML Assertion Consumer Service (HTTP-POST binding).'
   /api/v1/auth/sso/{public_id}/callback:
     get:
-      description: ''
+      description: '
+
+        A user with an active local MFA factor is redirected to the webui MFA step
+        with a pending
+
+        token in the URL fragment instead of a session (unless the tenant trusts the
+        IdP''s MFA `amr`).'
       operationId: get_sso_oidc_callback
       parameters:
       - in: path
@@ -16714,7 +17561,60 @@ paths:
                 title: TempPasswordLoginResponse
                 type: object
           description: Response DTO for temp password login endpoints.
-      summary: Temp password login.
+        '202':
+          content:
+            application/json:
+              schema:
+                description: '202 body after a correct password when a second factor
+                  is enrolled (no session yet).
+
+
+                  `mfaToken` is an opaque, single-use, 10-minute MFA-pending value
+                  -- not a JWT, carries no
+
+                  scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+                  lists the usable
+
+                  factors, preferred (TOTP) first; `recovery` is always last.'
+                properties:
+                  expiresIn:
+                    title: Expiresin
+                    type: integer
+                  methods:
+                    items:
+                      type: string
+                    title: Methods
+                    type: array
+                  mfaRequired:
+                    title: Mfarequired
+                    type: boolean
+                  mfaToken:
+                    title: Mfatoken
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - mfaRequired
+                - mfaToken
+                - methods
+                - expiresIn
+                title: MfaRequiredResponse
+                type: object
+          description: '202 body after a correct password when a second factor is
+            enrolled (no session yet).
+
+
+            `mfaToken` is an opaque, single-use, 10-minute MFA-pending value -- not
+            a JWT, carries no
+
+            scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods`
+            lists the usable
+
+            factors, preferred (TOTP) first; `recovery` is always last.'
+      summary: Temp password login; 202 + MFA-pending state when the named account
+        has a factor.
   /api/v1/auth/tenant/{slug}:
     get:
       description: ''
@@ -16745,14 +17645,33 @@ paths:
           description: Response DTO for tenant login info endpoints.
       summary: Tenant login info.
   /api/v1/auth/verify-email:
-    get:
-      description: ''
-      operationId: get_verify_email
+    post:
+      description: '
+
+        The user signs in normally afterwards (password, OAuth or SSO), so a victim
+        tricked into
+
+        clicking someone else''s link is never logged into that account.'
+      operationId: post_verify_email
       parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /verify-email` and `POST /cancel-signup`
+                (token in the body only).
+              properties:
+                token:
+                  title: Token
+                  type: string
+              required:
+              - token
+              title: VerifyEmailRequest
+              type: object
       responses:
         default:
           description: Undocumented response
-      summary: Verify email.
+      summary: Confirm the address behind the emailed single-use token. Mints NO session.
   /api/v1/captcha/challenge:
     get:
       description: ''
@@ -16791,9 +17710,66 @@ paths:
           description: Self-hosted ALTCHA proof-of-work challenge DTO.
       summary: Issue a self-hosted ALTCHA proof-of-work challenge (per-IP limited,
         fail closed).
+  /api/v1/communities:
+    post:
+      description: ''
+      operationId: post_create_community__post_api_v1_communities
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Body for self-create; tenant is never accepted from the
+                body.
+              properties:
+                communityType:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Communitytype
+                description:
+                  anyOf:
+                  - maxLength: 2000
+                    type: string
+                  - type: 'null'
+                  default: null
+                  title: Description
+                displayName:
+                  anyOf:
+                  - maxLength: 100
+                    type: string
+                  - type: 'null'
+                  default: null
+                  title: Displayname
+                name:
+                  maxLength: 100
+                  minLength: 1
+                  title: Name
+                  type: string
+                platform:
+                  default: discord
+                  maxLength: 50
+                  minLength: 1
+                  title: Platform
+                  type: string
+              required:
+              - name
+              title: SelfCreateRequest
+              type: object
+      responses:
+        default:
+          description: Undocumented response
+      summary: Self-create a community in the caller's tenant (scope + flag gated,
+        free-tier capped).
   /api/v1/communities/my:
     get:
-      description: ''
+      description: '
+
+        A CAT (opted in as `CAT_SELF_ONLY`: token introspection, no capability scope)
+        sees ONLY its
+
+        own bound community; it never resolves to the human who minted it.'
       operationId: get_list_my_communities
       parameters: []
       responses:
@@ -16815,6 +17791,40 @@ paths:
           description: Response DTO for `GET /api/v1/communities/my`.
       summary: '`GET /api/v1/communities/my` -- communities the caller (JWT user or
         CAT) can act on.'
+  /api/v1/communities/{community_id}/activity:
+    get:
+      description: ''
+      operationId: get_get_activity
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Activity feed envelope.
+                properties:
+                  items:
+                    items:
+                      $ref: '#/components/schemas/ActivityItem'
+                    title: Items
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - items
+                title: ActivityResponse
+                type: object
+          description: Activity feed envelope.
+      summary: Newest-first member-joined / announcement feed for an active, non-banned
+        member.
   /api/v1/communities/{community_id}/calendar/event-sync:
     get:
       description: ''
@@ -20137,6 +21147,15 @@ paths:
     post:
       description: '
 
+        Draws grant then purchased tokens from the tenant''s weekly pool, capped by
+        the community''s
+
+        weekly tier cap (`token_pool_service`). Refusals: 402 `CAP_REACHED` / `POOL_EMPTY`
+        (upsell
+
+        bodies), 409 idempotency conflict, 503 ledger unavailable.
+
+
         Auth: community-bound machine JWT (`token.billing:debit`, `system` tenant,
         `community`
 
@@ -20221,8 +21240,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -20250,8 +21271,8 @@ paths:
             empirically confirmed safe with normal @validate_response" per that
 
             gotcha''s own writeup).'
-      summary: Debit a community's balance on behalf of an ACTIVE member -- machine
-        identity only.
+      summary: Debit the community's TENANT token pool on behalf of an ACTIVE member
+        -- machine only.
   /api/v1/internal/dataplane/app-commands/desired:
     get:
       description: ''
@@ -21339,8 +22360,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -21443,8 +22466,10 @@ paths:
                   gotcha''s own writeup).'
                 properties:
                   balance_after:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
                     title: Balance After
-                    type: integer
                   success:
                     title: Success
                     type: boolean
@@ -24066,7 +25091,7 @@ paths:
       summary: List all communities (cross-tenant).
     post:
       description: ''
-      operationId: post_create_community
+      operationId: post_create_community__post_api_v1_superadmin_communities
       parameters: []
       requestBody:
         content:
@@ -24101,18 +25126,6 @@ paths:
                 name:
                   title: Name
                   type: string
-                ownerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownerid
-                ownerName:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownername
                 platform:
                   title: Platform
                   type: string
@@ -24255,18 +25268,6 @@ paths:
                   - type: 'null'
                   default: null
                   title: Licensetier
-                ownerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownerid
-                ownerName:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Ownername
                 platform:
                   anyOf:
                   - type: string
@@ -24317,7 +25318,15 @@ paths:
       summary: Update community details; `licenseTier` is an operator tier override.
   /api/v1/superadmin/communities/{community_id}/reassign:
     post:
-      description: ''
+      description: '
+
+        403 non-admin caller (tenant admin or global/system admin required); 404 community
+        outside
+
+        the caller''s tenant or target not a member; 409 banned target; 200 when already
+        the owner
+
+        (idempotent no-op, `changed: false` is not exposed -- the message says so).'
       operationId: post_reassign_owner
       parameters:
       - in: path
@@ -24330,19 +25339,14 @@ paths:
         content:
           application/json:
             schema:
-              description: Request DTO for reassign-owner.
+              description: Request DTO for the ownership transfer (by user UUID only;
+                any name key is a 400).
               properties:
-                newOwnerId:
-                  anyOf:
-                  - type: string
-                  - type: 'null'
-                  default: null
-                  title: Newownerid
-                newOwnerName:
-                  title: Newownername
+                newOwnerUserId:
+                  title: Newowneruserid
                   type: string
               required:
-              - newOwnerName
+              - newOwnerUserId
               title: ReassignOwnerRequest
               type: object
       responses:
@@ -24364,7 +25368,8 @@ paths:
                 title: MessageResponse
                 type: object
           description: Response DTO for message endpoints.
-      summary: Reassign community ownership.
+      summary: Transfer community ownership to an existing active member, by user
+        UUID only.
   /api/v1/superadmin/dashboard:
     get:
       description: ''
@@ -26512,7 +27517,7 @@ paths:
   /api/v1/tenant/{tenant_slug}/license/pool:
     get:
       description: ''
-      operationId: get_get_pool
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_license_pool
       parameters:
       - in: path
         name: tenant_slug
@@ -27329,6 +28334,284 @@ paths:
                 type: object
           description: Response DTO for message-only endpoints.
       summary: Update tenant settings.
+  /api/v1/tenant/{tenant_slug}/signup-domains:
+    get:
+      description: ''
+      operationId: get_get_signup_domains
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: The tenant's own list, the platform list and the effective
+                  (intersected) policy.
+                properties:
+                  domains:
+                    items:
+                      type: string
+                    title: Domains
+                    type: array
+                  effectiveDomains:
+                    items:
+                      type: string
+                    title: Effectivedomains
+                    type: array
+                  platformDomains:
+                    items:
+                      type: string
+                    title: Platformdomains
+                    type: array
+                  restricted:
+                    title: Restricted
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - domains
+                - platformDomains
+                - restricted
+                - effectiveDomains
+                title: SignupDomainsResponse
+                type: object
+          description: The tenant's own list, the platform list and the effective
+            (intersected) policy.
+      summary: Read the tenant's signup email-domain allowlist and the effective policy.
+    put:
+      description: ''
+      operationId: put_put_signup_domains
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for PUT /<slug>/signup-domains (empty list
+                removes the restriction).
+              properties:
+                domains:
+                  items:
+                    type: string
+                  title: Domains
+                  type: array
+              required:
+              - domains
+              title: SignupDomainsRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: The tenant's own list, the platform list and the effective
+                  (intersected) policy.
+                properties:
+                  domains:
+                    items:
+                      type: string
+                    title: Domains
+                    type: array
+                  effectiveDomains:
+                    items:
+                      type: string
+                    title: Effectivedomains
+                    type: array
+                  platformDomains:
+                    items:
+                      type: string
+                    title: Platformdomains
+                    type: array
+                  restricted:
+                    title: Restricted
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - domains
+                - platformDomains
+                - restricted
+                - effectiveDomains
+                title: SignupDomainsResponse
+                type: object
+          description: The tenant's own list, the platform list and the effective
+            (intersected) policy.
+      summary: Replace the tenant's signup allowlist; non-empty = every signup must
+        verify its email.
+  /api/v1/tenant/{tenant_slug}/tokens/caps:
+    get:
+      description: ''
+      operationId: get_get_caps
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/caps`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: CapsResponse
+                type: object
+          description: Response DTO for `GET /tokens/caps`.
+      summary: Effective Free/Premium weekly community spend caps (override or default).
+  /api/v1/tenant/{tenant_slug}/tokens/caps/{tier}:
+    put:
+      description: ''
+      operationId: put_set_cap
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: tier
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              description: 'Request DTO for `PUT /tokens/caps/<tier>`: a cap (null
+                = unlimited) or `useDefault`.'
+              properties:
+                useDefault:
+                  default: false
+                  title: Usedefault
+                  type: boolean
+                weeklyCap:
+                  anyOf:
+                  - minimum: 0
+                    type: integer
+                  - type: 'null'
+                  default: null
+                  title: Weeklycap
+              title: SetCapRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+                properties:
+                  isDefault:
+                    title: Isdefault
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  tier:
+                    title: Tier
+                    type: integer
+                  weeklyCap:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
+                    title: Weeklycap
+                required:
+                - success
+                - tier
+                - weeklyCap
+                - isDefault
+                title: SetCapResponse
+                type: object
+          description: Response DTO for `PUT /tokens/caps/<tier>` (flat).
+      summary: Set one community tier's weekly cap (null = unlimited) or restore the
+        default.
+  /api/v1/tenant/{tenant_slug}/tokens/pool:
+    get:
+      description: ''
+      operationId: get_get_pool__get_api_v1_tenant_tenant_slug_tokens_pool
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /tokens/pool`.
+                properties:
+                  caps:
+                    items:
+                      $ref: '#/components/schemas/CapDTO'
+                    title: Caps
+                    type: array
+                  grantedBalance:
+                    title: Grantedbalance
+                    type: integer
+                  nextResetAt:
+                    title: Nextresetat
+                    type: string
+                  poolId:
+                    title: Poolid
+                    type: string
+                  poolSize:
+                    title: Poolsize
+                    type: integer
+                  purchasedBalance:
+                    title: Purchasedbalance
+                    type: integer
+                  source:
+                    title: Source
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                  totalBalance:
+                    title: Totalbalance
+                    type: integer
+                  weekId:
+                    title: Weekid
+                    type: integer
+                required:
+                - success
+                - poolId
+                - weekId
+                - poolSize
+                - grantedBalance
+                - purchasedBalance
+                - totalBalance
+                - source
+                - nextResetAt
+                title: PoolStatusResponse
+                type: object
+          description: Response DTO for `GET /tokens/pool`.
+      summary: This week's tenant token pool (lazily reset into the current week)
+        plus the caps.
   /api/v1/tenant/{tenant_slug}/usage:
     get:
       description: ''

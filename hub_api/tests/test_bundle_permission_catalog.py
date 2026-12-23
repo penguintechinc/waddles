@@ -53,6 +53,14 @@ def test_gameserver_net_is_dangerous() -> None:
     assert resolve_risk("gameserver.net:x") is None
 
 
+def test_translate_backend_is_dangerous() -> None:
+    """Host-mediated LibreTranslate + TranslateGemma backend is `dangerous`, mirrors Rust."""
+    assert resolve_risk("translate.backend") == "dangerous"
+    assert is_dangerous("translate.backend")
+    assert is_known_permission("translate.backend")
+    assert resolve_risk("translate.backend:x") is None
+
+
 def test_streaming_lifecycle_subscribe_is_normal() -> None:
     """Read-only subscribe to svc-streaming-rust's lifecycle hooks (issue #456) is `normal`."""
     assert resolve_risk("streaming.lifecycle.subscribe") == "normal"

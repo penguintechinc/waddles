@@ -30,7 +30,7 @@ from flask_core.api_utils import error_response
 from flask_core.auth import DEFAULT_TENANT_SLUG, verify_jwt_token
 from flask_core.authz import parse_scope_claim
 from pydantic import Field as PydanticField
-from quart import Blueprint, after_this_request, current_app, redirect, request
+from quart import Blueprint, Response, after_this_request, current_app, redirect, request
 from quart_schema import validate_request, validate_response
 
 from config import HubAPIConfig
@@ -48,6 +48,12 @@ from services.current_user import (
     get_optional_current_user_id,
 )
 from services.dto_response import jsonify_dto
+from services.email_verification import (
+    ERR_DOMAIN,
+    ERR_NOT_CONFIGURED,
+    ERR_REQUIRED,
+    ERR_SEND_FAILED,
+)
 from services.errors import ApiError
 from services.login_providers import ERR_PROVIDER_DISABLED
 from services.rate_limiting import RATE_LIMITER_CONFIG_KEY, _client_ip
@@ -61,6 +67,13 @@ from services.session_cookie import (
 
 auth_bp = Blueprint("v1_auth", __name__, url_prefix="/api/v1/auth")
 captcha_bp = Blueprint("v1_captcha", __name__, url_prefix="/api/v1/captcha")
+
+
+@auth_bp.errorhandler(ApiError)
+async def _auth_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
+    """Render any service-layer `ApiError` as the standard error envelope."""
+    return _err(exc)
+
 
 #: ``__Host-`` cookie binding an account-link `state` to the initiating browser.
 LINK_BINDING_COOKIE = binding.cookie_name("oauth_link")
@@ -86,12 +99,25 @@ def _callback_base_url() -> str:
     return _cfg().identity_callback_base_url
 
 
+#: Typed OAuth-login failures the webui login page renders specifically (bounded codes only).
+_LOGIN_REDIRECT_ERRORS = (
+    binding.ERR_BINDING,
+    binding.ERR_STATE,
+    ERR_PROVIDER_DISABLED,
+    ERR_REQUIRED,
+    ERR_DOMAIN,
+    ERR_SEND_FAILED,
+    ERR_NOT_CONFIGURED,
+)
+
+
 def _err(exc: ApiError) -> tuple[dict[str, object], int]:
     """Convert an `ApiError` into the flask_core `error_response()` JSON envelope."""
     # flask_core is `follow_imports = "skip"` (pyproject.toml) -- error_response()
     # is typed Any from mypy's perspective, cast to the real, stable shape.
     return cast(
-        tuple[dict[str, object], int], error_response(exc.message, exc.status_code, exc.code)
+        tuple[dict[str, object], int],
+        error_response(exc.message, exc.status_code, exc.code, exc.details),
     )
 
 
@@ -130,6 +156,37 @@ class LoginResponse:
 
 
 @dataclass(slots=True, frozen=True)
+class MfaRequiredResponse:
+    """202 body after a correct password when a second factor is enrolled (no session yet).
+
+    `mfaToken` is an opaque, single-use, 10-minute MFA-pending value -- not a JWT, carries no
+    scope and is accepted only by `POST /api/v1/auth/mfa/login/*`. `methods` lists the usable
+    factors, preferred (TOTP) first; `recovery` is always last.
+    """
+
+    success: bool
+    mfaRequired: bool
+    mfaToken: str
+    methods: list[str]
+    expiresIn: int
+
+
+def _mfa_required(exc: auth_service.MfaRequiredError) -> tuple[MfaRequiredResponse, int]:
+    """Render the MFA-pending state (no Set-Cookie: no session exists yet)."""
+    challenge = exc.challenge
+    return (
+        MfaRequiredResponse(
+            success=True,
+            mfaRequired=True,
+            mfaToken=challenge.token,
+            methods=challenge.methods,
+            expiresIn=challenge.expires_in,
+        ),
+        202,
+    )
+
+
+@dataclass(slots=True, frozen=True)
 class VerificationRequiredResponse:
     """Response DTO for verification required endpoints."""
 
@@ -140,7 +197,7 @@ class VerificationRequiredResponse:
 
 @dataclass(slots=True, frozen=True)
 class RegisterSuccessResponse:
-    """Response DTO for `POST /register` and `GET /verify-email`'s full-success branch."""
+    """Response DTO for `POST /register` and `POST /verify-email`'s full-success branch."""
 
     success: bool
     token: str
@@ -286,6 +343,8 @@ class CommunityMembershipDTO:
     name: str
     displayName: str
     role: str
+    roleId: str | None
+    scopes: list[str]
     licenseTier: Annotated[
         int,
         PydanticField(
@@ -363,6 +422,8 @@ class ExchangeCodeRequest:
     """Request DTO for the OAuth exchange-code handoff endpoint."""
 
     code: str
+    #: PKCE (RFC 7636) verifier -- REQUIRED for desktop (`desktop_`) codes, ignored otherwise.
+    code_verifier: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -485,27 +546,46 @@ async def register(data: RegisterRequest) -> tuple[Any, int]:
     return set_session_cookie(response, result.token), status
 
 
-@auth_bp.route("/verify-email", methods=["GET"])
-# NOT @validate_response -- same crash class as register() above (this
-# route also inserts nothing itself, but auth_service.verify_email()'s own
-# update_async + hub_sessions insert_async chain hits the same pattern).
-async def verify_email() -> tuple[Any, int]:
-    """Verify email."""
+@dataclass(slots=True, frozen=True)
+class VerifyEmailRequest:
+    """Request DTO for `POST /verify-email` and `POST /cancel-signup` (token in the body only)."""
+
+    token: str
+
+
+#: Fixed answers: verification never signs anyone in; resend never reveals the account.
+VERIFIED_MESSAGE = "Email verified. You can now sign in."
+CANCELLED_MESSAGE = "The sign-up request was cancelled and the pending account deleted."
+RESEND_MESSAGE = (
+    "If an account with that address is waiting for verification, a new link is on its way."
+)
+
+
+@auth_bp.route("/verify-email", methods=["POST"])
+@validate_request(VerifyEmailRequest)
+# NOT @validate_response -- auth_service.verify_email()'s update_async chain hits the crash
+# documented in services/dto_response.py; jsonify_dto() is the equivalent-safety workaround.
+async def verify_email(data: VerifyEmailRequest) -> tuple[Any, int]:
+    """Confirm the address behind the emailed single-use token. Mints NO session.
+
+    The user signs in normally afterwards (password, OAuth or SSO), so a victim tricked into
+    clicking someone else's link is never logged into that account.
+    """
     async_dal, dal = _dal()
-    token = request.args.get("token", "")
-    try:
-        result = await auth_service.verify_email(async_dal, dal, _cfg(), token=token)
-    except ApiError as exc:
-        return _err(exc)
-    response, status = jsonify_dto(
-        RegisterSuccessResponse(
-            success=True,
-            message="Email verified successfully",
-            token=result.token,
-            user=_login_user_dto(result),
-        )
+    await auth_service.verify_email(
+        async_dal, dal, token=data.token, install_dal=current_app.config.get("install_dal")
     )
-    return set_session_cookie(response, result.token), status
+    return jsonify_dto(MessageResponse(success=True, message=VERIFIED_MESSAGE))
+
+
+@auth_bp.route("/cancel-signup", methods=["POST"])
+@validate_request(VerifyEmailRequest)
+# NOT @validate_response -- delete_async chain, same crash class as verify_email above.
+async def cancel_signup(data: VerifyEmailRequest) -> tuple[Any, int]:
+    """The emailed "this wasn't me" link: cancel and delete the still-unverified account."""
+    async_dal, dal = _dal()
+    await auth_service.cancel_signup(async_dal, dal, token=data.token)
+    return jsonify_dto(MessageResponse(success=True, message=CANCELLED_MESSAGE))
 
 
 @dataclass(slots=True, frozen=True)
@@ -521,23 +601,26 @@ class ResendVerificationRequest:
 async def resend_verification(
     data: ResendVerificationRequest,
 ) -> MessageResponse | tuple[dict[str, object], int]:
-    """Resend verification."""
+    """Queue a fresh link; one fixed 200 answer for known, unknown and cooled-down addresses."""
     async_dal, dal = _dal()
-    try:
-        await auth_service.resend_verification(async_dal, dal, email=data.email)
-    except ApiError as exc:
-        return _err(exc)
-    return MessageResponse(success=True, message="Verification email sent")
+    await auth_service.resend_verification(async_dal, dal, _cfg(), email=data.email)
+    return MessageResponse(success=True, message=RESEND_MESSAGE)
 
 
 @auth_bp.route("/login", methods=["POST"])
 @validate_request(LoginRequest)
 @validate_response(LoginResponse, 200)
+@validate_response(MfaRequiredResponse, 202)
 @validate_response(VerificationRequiredResponse, 403)
 async def login(
     data: LoginRequest,
-) -> LoginResponse | tuple[VerificationRequiredResponse, int] | tuple[dict[str, object], int]:
-    """Login."""
+) -> (
+    LoginResponse
+    | tuple[MfaRequiredResponse, int]
+    | tuple[VerificationRequiredResponse, int]
+    | tuple[dict[str, object], int]
+):
+    """Password login; answers 202 + MFA-pending state when a second factor is enrolled."""
     async_dal, dal = _dal()
     try:
         result = await auth_service.login(
@@ -548,6 +631,9 @@ async def login(
             password=data.password,
             tenant_slug=data.tenantSlug or DEFAULT_TENANT_SLUG,
         )
+    except auth_service.MfaRequiredError as mfa:
+        logger.info("login: password accepted, second factor required")
+        return _mfa_required(mfa)
     except auth_service.RequiresVerificationError:
         logger.info("login blocked: email verification required")
         return (
@@ -567,18 +653,20 @@ async def login(
 
 @auth_bp.route("/admin", methods=["POST"])
 @validate_request(AdminLoginRequest)
-@validate_response(AdminLoginResponse)
+@validate_response(AdminLoginResponse, 200)
+@validate_response(MfaRequiredResponse, 202)
 async def admin_login(
     data: AdminLoginRequest,
-) -> AdminLoginResponse | tuple[dict[str, object], int]:
-    """Admin login."""
+) -> AdminLoginResponse | tuple[MfaRequiredResponse, int] | tuple[dict[str, object], int]:
+    """Legacy admin login; same MFA step as `/login` when a second factor is enrolled."""
     async_dal, dal = _dal()
     try:
         result = await auth_service.admin_login(
             async_dal, dal, _cfg(), username=data.username, password=data.password
         )
-    except ApiError as exc:
-        return _err(exc)
+    except auth_service.MfaRequiredError as mfa:
+        logger.info("admin-login: second factor required")
+        return _mfa_required(mfa)
     issue_session_cookie(result.token)
     return AdminLoginResponse(
         success=True,
@@ -596,18 +684,20 @@ async def admin_login(
 
 @auth_bp.route("/temp-password", methods=["POST"])
 @validate_request(TempPasswordLoginRequest)
-@validate_response(TempPasswordLoginResponse)
+@validate_response(TempPasswordLoginResponse, 200)
+@validate_response(MfaRequiredResponse, 202)
 async def temp_password_login(
     data: TempPasswordLoginRequest,
-) -> TempPasswordLoginResponse | tuple[dict[str, object], int]:
-    """Temp password login."""
+) -> TempPasswordLoginResponse | tuple[MfaRequiredResponse, int] | tuple[dict[str, object], int]:
+    """Temp password login; 202 + MFA-pending state when the named account has a factor."""
     async_dal, dal = _dal()
     try:
         result = await auth_service.temp_password_login(
             async_dal, dal, _cfg(), identifier=data.identifier, password=data.password
         )
-    except ApiError as exc:
-        return _err(exc)
+    except auth_service.MfaRequiredError as mfa:
+        logger.info("temp-password: accepted, second factor required")
+        return _mfa_required(mfa)
     issue_session_cookie(result.token)
     return TempPasswordLoginResponse(
         success=True, token=result.token, requiresOAuthLink=result.requires_oauth_link
@@ -793,6 +883,8 @@ async def me() -> MeResponse:
                     name=c.name,
                     displayName=c.display_name,
                     role=c.role,
+                    roleId=c.role_id,
+                    scopes=list(c.scopes),
                     licenseTier=c.license_tier,
                 )
                 for c in result.communities
@@ -881,7 +973,12 @@ async def list_auth_providers() -> AuthProvidersResponse:
 @auth_bp.route("/oauth/<platform>", methods=["GET"])
 @validate_response(OAuthStartResponse)
 async def oauth_start(platform: str) -> OAuthStartResponse | tuple[dict[str, object], int]:
-    """Oauth start."""
+    """Start an OAuth login. `redirect_uri=waddles://oauth/callback` selects the desktop flow.
+
+    The desktop flow has no browser-binding cookie, so it REQUIRES PKCE: the client sends
+    `code_challenge` (base64url SHA-256 of its verifier) + `code_challenge_method=S256` and later
+    proves possession with `code_verifier` on `POST /exchange`.
+    """
     async_dal, dal = _dal()
     mode = request.args.get("mode", "login")
     redirect_uri = request.args.get("redirect_uri")
@@ -893,6 +990,14 @@ async def oauth_start(platform: str) -> OAuthStartResponse | tuple[dict[str, obj
                 error_response("Invalid redirect_uri", 400, "INVALID_REDIRECT_URI"),
             )
         is_desktop = True
+        try:
+            oauth_service.validate_pkce_challenge(
+                request.args.get("code_challenge"),
+                request.args.get("code_challenge_method"),
+            )
+        except ApiError as exc:
+            logger.warning("auth.oauth_start.refused code=%s", exc.code)
+            return _err(exc)
 
     try:
         nonce = binding.new_nonce()
@@ -904,6 +1009,7 @@ async def oauth_start(platform: str) -> OAuthStartResponse | tuple[dict[str, obj
             callback_base_url=_callback_base_url(),
             binding_nonce=nonce,
             desktop=is_desktop,
+            code_challenge=request.args.get("code_challenge") if is_desktop else None,
         )
     except ApiError as exc:
         logger.warning("auth.oauth_start.refused type=%s code=%s", type(exc).__name__, exc.code)
@@ -932,6 +1038,10 @@ async def oauth_callback(platform: str):  # type: ignore[no-untyped-def]
     the URL; the frontend immediately redeems it for the real JWT via
     `POST /exchange` (`exchange_oauth_code` below), delivered over the
     response BODY, never the URL. See `hub_api/PORTING.md` Gotcha #8.
+
+    Account MFA: when the user has an active local factor, no session and no exchange code are
+    minted; the redirect goes to the webui MFA step (`/auth/mfa#pending=...`) with the opaque
+    single-use pending token in the URL fragment, completed via `/api/v1/auth/mfa/login/verify`.
     """
     async_dal, dal = _dal()
     code = request.args.get("code")
@@ -944,7 +1054,14 @@ async def oauth_callback(platform: str):  # type: ignore[no-untyped-def]
     if not code or not state:
         return redirect(f"{frontend_origin}/login?error=oauth_failed")
 
+    is_desktop = state.startswith(oauth_service.DESKTOP_STATE_PREFIX)
+    code_challenge: str | None = None
     try:
+        if is_desktop:
+            # Read the PKCE challenge before `oauth_callback` consumes the state row.
+            code_challenge = await oauth_service.desktop_code_challenge(
+                async_dal, dal, state=state, platform=platform
+            )
         token = await oauth_service.oauth_callback(
             async_dal,
             dal,
@@ -957,21 +1074,22 @@ async def oauth_callback(platform: str):  # type: ignore[no-untyped-def]
         )
     except ApiError as exc:
         logger.warning("auth.oauth_callback.refused type=%s code=%s", type(exc).__name__, exc.code)
-        error = (
-            exc.code
-            if exc.code in (binding.ERR_BINDING, binding.ERR_STATE, ERR_PROVIDER_DISABLED)
-            else "oauth_failed"
-        )
+        error = exc.code if exc.code in _LOGIN_REDIRECT_ERRORS else "oauth_failed"
         return redirect(f"{frontend_origin}/login?error={error}")
+    except auth_service.MfaRequiredError as mfa:
+        # Enrolled account: no session, no exchange code -- hand off to the webui MFA step.
+        logger.info("auth.oauth_callback.mfa_required platform=%s", platform)
+        return _mfa_pending_redirect(frontend_origin, mfa, LOGIN_BINDING_COOKIE)
 
     exchange_code, exchange_nonce = await oauth_service.create_oauth_exchange_code(
         async_dal,
         dal,
         token=token,
         platform=platform,
-        desktop=state.startswith(oauth_service.DESKTOP_STATE_PREFIX),
+        desktop=is_desktop,
+        code_challenge=code_challenge,
     )
-    if state.startswith(oauth_service.DESKTOP_STATE_PREFIX):
+    if is_desktop:
         return redirect(f"waddles://oauth/callback?code={exchange_code}&state={state}")
 
     page = redirect(f"{frontend_origin}/auth/callback?code={exchange_code}")
@@ -982,6 +1100,24 @@ async def oauth_callback(platform: str):  # type: ignore[no-untyped-def]
         exchange_nonce,
         oauth_service.EXCHANGE_CODE_TTL_SECONDS,
     )
+    return page
+
+
+def _mfa_pending_redirect(
+    frontend_origin: str, mfa: auth_service.MfaRequiredError, binding_cookie: str
+) -> Response:
+    """302 to the webui MFA step for a federated sign-in held at the second factor.
+
+    The pending token rides in the URL fragment only (`auth_service.mfa_pending_redirect_url`);
+    `no-store` + `no-referrer` keep the redirect out of caches and outbound `Referer` headers.
+    The SSO callbacks do the same with their path-scoped binder cookie (`blueprints/v1/sso.py`).
+    """
+    page = cast(
+        Response, redirect(auth_service.mfa_pending_redirect_url(frontend_origin, mfa.challenge))
+    )
+    binding.clear_binding_cookie(page, binding_cookie)
+    page.headers["Cache-Control"] = "no-store"
+    page.headers["Referrer-Policy"] = "no-referrer"
     return page
 
 
@@ -1005,6 +1141,7 @@ async def exchange_oauth_code(
             dal,
             code=data.code,
             binding_nonce=request.cookies.get(oauth_service.EXCHANGE_BINDING_COOKIE),
+            code_verifier=data.code_verifier,
         )
     except ApiError as exc:
         logger.warning("auth.exchange.refused type=%s code=%s", type(exc).__name__, exc.code)
