@@ -20,7 +20,6 @@ const USERAPI_ROWS: readonly ContractRow[] = [
   ['deleteAvatar()', 'DELETE /api/v1/user/profile/avatar'],
   ['getLinkedPlatforms()', 'GET /api/v1/user/linked-platforms'],
   ['getPublicProfile(userId)', 'GET /api/v1/public/users/{userId}/profile'],
-  ['getMemberProfile(communityId, userId)', 'GET /api/v1/communities/{communityId}/members/{userId}/profile'],
 ];
 
 const ANALYTICSAPI_ROWS: readonly ContractRow[] = [
@@ -49,8 +48,7 @@ const WORKFLOWAPI_ROWS: readonly ContractRow[] = [
   ['updateWorkflow(communityId, workflowId, data)', 'PUT /api/v1/admin/{communityId}/workflows/{workflowId}', { body: '@data' }],
   ['deleteWorkflow(communityId, workflowId)', 'DELETE /api/v1/admin/{communityId}/workflows/{workflowId}'],
   ['publishWorkflow(communityId, workflowId)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/publish'],
-  ['unpublishWorkflow(communityId, workflowId)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/unpublish'],
-  ['validateWorkflow(communityId, workflowId)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/validate'],
+  ['validateWorkflow(communityId, definition)', 'POST /api/v1/admin/{communityId}/workflows/validate', { body: { definition: '@definition' } }],
   ['executeWorkflow(communityId, workflowId, data)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/execute', { body: '@data' }],
   ['testWorkflow(communityId, workflowId, data)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/test', { body: '@data' }],
   ['getExecutions(communityId, workflowId, params)', 'GET /api/v1/admin/{communityId}/workflows/{workflowId}/executions'],
@@ -59,7 +57,6 @@ const WORKFLOWAPI_ROWS: readonly ContractRow[] = [
   ['listWebhooks(communityId, workflowId)', 'GET /api/v1/admin/{communityId}/workflows/{workflowId}/webhooks'],
   ['createWebhook(communityId, workflowId, data)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/webhooks', { body: '@data' }],
   ['deleteWebhook(communityId, workflowId, webhookId)', 'DELETE /api/v1/admin/{communityId}/workflows/{workflowId}/webhooks/{webhookId}'],
-  ['regenerateWebhookSecret(communityId, workflowId, webhookId)', 'POST /api/v1/admin/{communityId}/workflows/{workflowId}/webhooks/{webhookId}/regenerate'],
 ];
 
 const INVENTORYAPI_ROWS: readonly ContractRow[] = [

@@ -27079,6 +27079,42 @@ paths:
                 type: object
           description: Response DTO for message-only endpoints.
       summary: Add tenant admin.
+  /api/v1/tenant/{tenant_slug}/admins/{user_id}:
+    delete:
+      description: ''
+      operationId: delete_remove_tenant_admin
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for message-only endpoints.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - message
+                title: MessageResponse
+                type: object
+          description: Response DTO for message-only endpoints.
+      summary: Remove tenant admin.
   /api/v1/tenant/{tenant_slug}/communities:
     get:
       description: ''
@@ -28646,42 +28682,6 @@ paths:
           description: Response DTO for `GET .../usage`.
       summary: Per-community usage, summed by `(community, workstream, stage, app,
         hour)`, paginated.
-  /api/v1/tenant/{user_id}:
-    delete:
-      description: ''
-      operationId: delete_remove_tenant_admin
-      parameters:
-      - in: path
-        name: tenant_slug
-        required: true
-        schema:
-          type: string
-      - in: path
-        name: user_id
-        required: true
-        schema:
-          format: uuid
-          type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                description: Response DTO for message-only endpoints.
-                properties:
-                  message:
-                    title: Message
-                    type: string
-                  success:
-                    title: Success
-                    type: boolean
-                required:
-                - success
-                - message
-                title: MessageResponse
-                type: object
-          description: Response DTO for message-only endpoints.
-      summary: Remove tenant admin.
   /api/v1/tenants/discord/install/authorize:
     post:
       description: '

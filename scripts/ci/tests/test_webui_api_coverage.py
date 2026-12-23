@@ -60,6 +60,8 @@ def test_webui_param_matches_literal_segment() -> None:
         ("/api/v1/auth/oauth/discord/callback", True),
         ("/api/v1/communities/{id}", False),
         ("/api/v1/internalish", False),
+        ("/mcp/v1", True),
+        ("/static/logo.png", True),
     ],
 )
 def test_exclusions(path: str, want: bool) -> None:
@@ -78,11 +80,25 @@ def test_parsers(tmp_path: Path) -> None:
     """Quart, webui, openapi and axum parsers each extract the expected pair."""
     (tmp_path / "bp.py").write_text(
         'bp = Blueprint("x", __name__, url_prefix="/api/v1/x")\n'
+        'bp2 = Blueprint("y", __name__, url_prefix="/api/v1/y")\n'
+        '_BASE = "/items"\n'
+        '_ONE = _BASE + "/<int:id>"\n'
         '@bp.route("/<int:id>", methods=["GET", "DELETE"])\nasync def f(): ...\n'
         '@bp.post("/y")\nasync def g(): ...\n'
+        '@bp.route(_ONE + "/test", methods=["POST"])\nasync def h(): ...\n'
+        'def _register(target):\n'
+        '    @target.route("/shared", methods=["GET"])\n'
+        '    async def shared(): ...\n'
+        '_register(bp2)\n'
     )
     got = {e.key for e in cov.parse_quart(tmp_path, tmp_path)}
-    assert got == {("GET", "/api/v1/x/{}"), ("DELETE", "/api/v1/x/{}"), ("POST", "/api/v1/x/y")}
+    assert got == {
+        ("GET", "/api/v1/x/{}"),
+        ("DELETE", "/api/v1/x/{}"),
+        ("POST", "/api/v1/x/y"),
+        ("POST", "/api/v1/x/items/{}/test"),
+        ("GET", "/api/v1/y/shared"),
+    }
     (tmp_path / "s.ts").write_text("apiClient\n  .get<Foo<Bar>>(\n  `/api/v1/x/${id}`)\nfetchy.get('/nope')\n")
     calls, files = cov.parse_webui(tmp_path, tmp_path)
     assert files == 1 and [c.key for c in calls] == [("GET", "/api/v1/x/{}")]
@@ -98,3 +114,33 @@ def test_parsers(tmp_path: Path) -> None:
         ("GET", "/api/v1/rooms/{}"),
         ("DELETE", "/api/v1/rooms/{}"),
     }
+
+
+def test_build_report_classifies_gated_calls(tmp_path: Path) -> None:
+    """Calls registered in `unservedFeatures.json` become B-gated rather than B."""
+    (tmp_path / "openapi").mkdir()
+    (tmp_path / "openapi/v1.yaml").write_text("paths:\n  /api/v1/ok:\n    get:\n      x: 1\n")
+    (tmp_path / "hub_api/blueprints").mkdir(parents=True)
+    (tmp_path / "hub_api/blueprints/ok.py").write_text(
+        'bp = Blueprint("ok", __name__, url_prefix="/api/v1")\n@bp.get("/ok")\nasync def ok(): ...\n'
+    )
+    (tmp_path / "hub_api/services").mkdir(parents=True)
+    (tmp_path / "hub_api/blueprints/v1").mkdir(parents=True)
+    (tmp_path / "hub_api/blueprints/v1/calls.py").write_text("")
+    (tmp_path / "hub_api/services/calls_proxy.py").write_text("")
+    (tmp_path / "core/svc_streaming/src").mkdir(parents=True)
+    (tmp_path / "core/svc_streaming/src/lib.rs").write_text(
+        'Router::new().route("/ok", get(ok_h))'
+    )
+    (tmp_path / "admin/hub_module/frontend/src/lib").mkdir(parents=True)
+    (tmp_path / "admin/hub_module/frontend/src/lib/unservedFeatures.json").write_text(
+        '{"feat": {"label": "Feat", "endpoints": ["GET /api/v1/gated/:id"]}}'
+    )
+    (tmp_path / "admin/hub_module/frontend/src/api.js").write_text(
+        "api.get('/api/v1/ok');\napi.get(`/api/v1/gated/${id}`);\napi.get('/api/v1/missing');\n"
+    )
+    rows, _ = cov.build_report(tmp_path)
+    by_cat = [(cat, e.path) for cat, e, _ in rows]
+    assert ("B-gated", "/api/v1/gated/${id}") in by_cat
+    assert ("B", "/api/v1/missing") in by_cat
+    assert ("B", "/api/v1/gated/${id}") not in by_cat

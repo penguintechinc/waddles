@@ -30,7 +30,7 @@ from quart import Quart, current_app, request
 from quart.routing import QuartMap
 from quart_schema.openapi import OpenAPIProvider
 from werkzeug.datastructures import ImmutableDict
-from werkzeug.routing import BaseConverter
+from werkzeug.routing import BaseConverter, Rule
 
 from services.errors import not_found
 from services.schema import bind_auth_tables, bind_tenant_tables
@@ -72,8 +72,20 @@ class CommunityUuidConverter(BaseConverter):
         return str(uuid.UUID(str(value)))
 
 
+_SAFE_PATH_RE = re.compile(r"<(?:[^:>]+:)?([^>]+)>")
+
+
 class CommunityOpenAPIProvider(OpenAPIProvider):
     """quart-schema provider documenting `cuuid` path params as `string`/`format: uuid`."""
+
+    def build_paths(self, rule: Rule) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Fix quart-schema's greedy `PATH_RE` when an untyped `<param>` precedes `<conv:param>`."""
+        paths, components = super().build_paths(rule)
+        safe_path = _SAFE_PATH_RE.sub(r"{\1}", rule.rule)
+        if safe_path not in paths and len(paths) == 1:
+            _, path_obj = paths.popitem()
+            paths[safe_path] = path_obj
+        return paths, components
 
     def build_path_parameter(self, name: str, converter: BaseConverter) -> dict[str, Any]:
         """Path parameter object; `cuuid` is a UUID string, everything else is stock."""
