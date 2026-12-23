@@ -30,12 +30,12 @@ const APP_ID: &str = "penguintechinc.waddles.fixture-ai-e2e";
 /// A prompt secret that must appear in NO label, metric line or log-bound string.
 const SECRET_PROMPT_WORD: &str = "zebrafish-tango-7731";
 
-/// Always-Professional tier source (production reads the license client).
-struct ProTier;
+/// Always-Enterprise tier source (production reads the license client).
+struct EnterpriseTier;
 
-impl svc_process::ai::TierSource for ProTier {
+impl svc_process::ai::TierSource for EnterpriseTier {
     fn tier<'a>(&'a self) -> svc_process::ai::BoxFuture<'a, Option<penguin_licensing::Tier>> {
-        Box::pin(async { Some(penguin_licensing::Tier::Professional) })
+        Box::pin(async { Some(penguin_licensing::Tier::Enterprise) })
     }
 }
 
@@ -142,7 +142,7 @@ fn caps(base: &str) -> StageCapabilities {
         AiWiring::new(
             Arc::new(backend),
             Arc::new(On),
-            Arc::new(ProTier),
+            Arc::new(EnterpriseTier),
             Duration::from_secs(5),
             4,
         ),

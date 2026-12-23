@@ -1123,6 +1123,65 @@ fn verified_numeric_scope(
     Ok(Some((t, c)))
 }
 
+/// Minimum executor deadline granted to invocations holding `ai.generate` (#858).
+const AI_INVOKE_MIN_TIMEOUT_MS: u64 = 8_500;
+/// Cap matching `config::EXECUTOR_MAX_CALL_TIMEOUT_MS` so AI invocations get at
+/// least 8.5s without unbounded executor waits.
+const AI_INVOKE_MAX_TIMEOUT_MS: u64 = 10_000;
+
+/// Computes the synchronous per-invoke deadline for `StageCapabilities`:
+/// promotes AI-granted invocations when `deps.ai_wiring` is provisioned and the
+/// grant snapshot currently grants `ai.generate` (#858).
+fn sync_effective_invoke_timeout_ms<S: SpineOps>(deps: &ProcessDeps<S>, app_version: i64) -> u64 {
+    let Some(ai) = &deps.ai_wiring else {
+        return deps.call_timeout_ms;
+    };
+    let Ok(scope) = bundle_capability_gate::HostInvokeScopeBuilder::new()
+        .tenant_id(deps.tenant_id)
+        .community_id(deps.community_id)
+        .app_id(deps.app_id.clone())
+        .app_version(app_version)
+        .tenant_tier(bundle_capability_gate::TenantTier::Enterprise)
+        .build()
+    else {
+        return deps.call_timeout_ms;
+    };
+    if deps
+        .gate
+        .check_granted(&scope, bundle_capability_gate::PermissionId::AiGenerate)
+        .is_err()
+    {
+        return deps.call_timeout_ms;
+    }
+    let ai_floor = u64::try_from(
+        (ai.max_call_timeout + crate::ai::DEADLINE_MARGIN + Duration::from_millis(250)).as_millis(),
+    )
+    .unwrap_or(AI_INVOKE_MIN_TIMEOUT_MS)
+    .max(AI_INVOKE_MIN_TIMEOUT_MS);
+    deps.call_timeout_ms
+        .max(ai_floor)
+        .min(AI_INVOKE_MAX_TIMEOUT_MS)
+}
+
+/// Async version for `handle_delivered_inner`: ensures the grant snapshot is
+/// loaded before checking whether `ai.generate` needs an expanded (>= 8.5s)
+/// executor timeout (#858).
+async fn effective_invoke_timeout_ms<S: SpineOps>(deps: &ProcessDeps<S>, app_version: i64) -> u64 {
+    if deps.ai_wiring.is_some() {
+        if let Ok(scope) = bundle_capability_gate::HostInvokeScopeBuilder::new()
+            .tenant_id(deps.tenant_id)
+            .community_id(deps.community_id)
+            .app_id(deps.app_id.clone())
+            .app_version(app_version)
+            .tenant_tier(bundle_capability_gate::TenantTier::Enterprise)
+            .build()
+        {
+            deps.gate.ensure_grants_loaded(&scope).await;
+        }
+    }
+    sync_effective_invoke_timeout_ms(deps, app_version)
+}
+
 /// Builds one invocation's capability set from the stage's process-wide wirings. Shared by the
 /// event path ([`handle_delivered_inner`]) and the hub-api bundle-admin path
 /// (`crate::bundle_admin`), so both authorize through exactly the same gate and wiring.
@@ -1193,11 +1252,12 @@ pub(crate) fn build_stage_capabilities<S: SpineOps>(
         None => caps,
     };
     // `ai`: every model call is clamped to what remains of THIS invoke's
-    // executor deadline, so the deadline is fixed here, at construction.
+    // executor deadline; AI-granted invocations are promoted to >= 8.5s (#858).
+    let ai_timeout_ms = sync_effective_invoke_timeout_ms(deps, app_version);
     let caps = match &deps.ai_wiring {
         Some(ai) => caps.with_ai(
             ai.clone(),
-            std::time::Instant::now() + Duration::from_millis(deps.call_timeout_ms),
+            std::time::Instant::now() + Duration::from_millis(ai_timeout_ms),
         ),
         None => caps,
     };
@@ -1579,19 +1639,8 @@ async fn handle_delivered_inner<S: SpineOps>(
     // straight to invoking, exactly as before this fix, so the executor's
     // own `UNKNOWN_BUNDLE` reply still drives the existing `BundleError`
     // DLQ path below.
+    let invoke_timeout_ms = effective_invoke_timeout_ms(deps, app_version).await;
     if !digest.is_empty() && !deps.load_state.is_loaded_on(&connection, &digest) {
-        // `(0, 0)`: this interim, env-configured single-app-per-pod path
-        // predates the numeric `(tenant_id, community_id)` scoping
-        // `bundle_active_set` introduced -- it has no real tenant row to
-        // resolve, only `d.env.tenant`/`d.env.community` STRING slugs
-        // (Valkey stream naming, a different identifier space entirely).
-        // `(0, 0)` is a reserved sentinel (`bundle_active_set` tenant ids
-        // start at 1 in every real schema row) naming "no real DB scope",
-        // never confusable with a genuine tenant. The multi-tenant
-        // `DigestSource::Active` path's OWN scope is a different concern
-        // entirely (which digest to use) -- `ensure_loaded`'s own
-        // `tenant_id`/`community_id` parameters here are the bundle
-        // executor's load-scoping, unrelated to which digest was resolved.
         if let Err(e) = ensure_loaded(
             &connection,
             0,
@@ -1602,7 +1651,7 @@ async fn handle_delivered_inner<S: SpineOps>(
             &deps.component_key,
             &deps.sidecar_key,
             LoadLimits {
-                timeout_ms: deps.call_timeout_ms,
+                timeout_ms: invoke_timeout_ms,
                 memory_mb: 64,
             },
         )
@@ -1699,7 +1748,7 @@ async fn handle_delivered_inner<S: SpineOps>(
         &deps.app_id,
         &digest,
         &tokenized_event,
-        deps.call_timeout_ms,
+        invoke_timeout_ms,
         trace,
         capabilities,
     )
@@ -6096,5 +6145,76 @@ mod tests {
             assert!(deps.spine.dead_lettered.lock().unwrap().is_empty());
             assert!(seen.lock().unwrap().is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn ai_granted_invocation_receives_at_least_eight_point_five_second_deadline() {
+        struct DummyAi;
+        impl crate::ai::AiBackend for DummyAi {
+            fn model_for(&self, _json: bool) -> &str {
+                "gemma4:e2b"
+            }
+            fn generate<'a>(
+                &'a self,
+                _req: &'a crate::ai::GenerateRequest,
+            ) -> crate::ai::BoxFuture<'a, Result<crate::ai::Completion, crate::ai::BackendError>>
+            {
+                Box::pin(async { unreachable!("never called") })
+            }
+        }
+        struct OnFlag;
+        impl crate::license::FeatureGate for OnFlag {
+            fn enabled<'a>(
+                &'a self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            {
+                Box::pin(async { true })
+            }
+        }
+        struct EntTier;
+        impl crate::ai::TierSource for EntTier {
+            fn tier<'a>(&'a self) -> crate::ai::BoxFuture<'a, Option<penguin_licensing::Tier>> {
+                Box::pin(async { Some(penguin_licensing::Tier::Enterprise) })
+            }
+        }
+
+        let (connections, _) = registry_capturing_invoke(pong()).await;
+        let mut deps = test_deps(FakeSpineOps::default(), connections);
+        deps.call_timeout_ms = 2_000;
+        assert_eq!(effective_invoke_timeout_ms(&deps, 1).await, 2_000);
+
+        let snap = Arc::new(bundle_capability_gate::InMemoryGrantSnapshot::new());
+        snap.set(
+            bundle_capability_gate::GrantScopeKey {
+                tenant_id: TENANT_ID,
+                community_id: COMMUNITY_ID,
+                app_id: deps.app_id.clone(),
+                app_version: 1,
+            },
+            bundle_capability_gate::GrantSet {
+                permission_snapshot_hash: "ai".to_string(),
+                grants: std::collections::HashMap::from([(
+                    "ai.generate".to_string(),
+                    bundle_capability_gate::GrantedPermission {
+                        permission_id: "ai.generate".to_string(),
+                        params: serde_json::json!({}),
+                    },
+                )]),
+            },
+        );
+        deps.gate = Arc::new(bundle_capability_gate::CapabilityGate::new(
+            snap,
+            Arc::new(bundle_capability_gate::InMemoryMembership::new()),
+            Arc::new(bundle_capability_gate::InMemoryQuotaLedger::new()),
+            Arc::new(bundle_capability_gate::InMemoryInstancePolicySnapshot::new()),
+        ));
+        deps.ai_wiring = Some(crate::ai::AiWiring::new(
+            Arc::new(DummyAi),
+            Arc::new(OnFlag),
+            Arc::new(EntTier),
+            Duration::from_secs(8),
+            4,
+        ));
+        assert!(effective_invoke_timeout_ms(&deps, 1).await >= 8_500);
     }
 }

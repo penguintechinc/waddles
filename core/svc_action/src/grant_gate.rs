@@ -308,18 +308,17 @@ async fn invalidate_matching<L: GrantLoader + 'static>(
     cache: &Arc<GrantCache<L>>,
     payload: &InvalidatePayload,
 ) {
-    for key in cache.keys() {
-        if key.tenant_id == payload.tenant_id
+    // Immediate half (spec SS4/SS5.3): drop any stale resident entry and bump
+    // generations for both resident AND non-resident in-flight loads (#872)
+    // before re-fetching, so an in-flight cold load cannot overwrite the revoke.
+    let matched = cache.invalidate_matching(|key| {
+        key.tenant_id == payload.tenant_id
             && key.community_id == payload.community_id
             && key.app_id == payload.app_id
-        {
-            // Immediate half (spec SS4/SS5.3): drop the stale entry first so
-            // the very next call fails closed even if the refresh below is
-            // slow or fails outright.
-            cache.invalidate(&key);
-            if let Err(err) = cache.refresh(&key).await {
-                tracing::warn!(error = %err, "grant refresh after invalidation failed");
-            }
+    });
+    for key in matched {
+        if let Err(err) = cache.refresh(&key).await {
+            tracing::warn!(error = %err, "grant refresh after invalidation failed");
         }
     }
 }
@@ -997,6 +996,89 @@ mod tests {
         // refresh attempt -- the scope now fails closed, exactly the
         // fail-closed posture the module doc promises.
         assert!(cache.current(&key()).is_none());
+    }
+
+    /// Regression (#872): a revocation arriving while a non-resident key's
+    /// `ensure_loaded` is in-flight must bump its generation and discard the
+    /// stale pre-revocation grant set rather than caching it.
+    #[tokio::test]
+    async fn invalidate_matching_prevents_stale_non_resident_inflight_load_from_sticking() {
+        use bundle_capability_gate::GrantSnapshot;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct GatedRevokeLoader {
+            calls: AtomicUsize,
+            first_started: AtomicBool,
+            release_first: AtomicBool,
+        }
+        impl GrantLoader for GatedRevokeLoader {
+            fn load<'a>(
+                &'a self,
+                _key: &'a GrantScopeKey,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = Result<Option<GrantSet>, GrantLoadError>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if n == 0 {
+                        self.first_started.store(true, Ordering::SeqCst);
+                        while !self.release_first.load(Ordering::SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
+                        return Ok(Some(GrantSet {
+                            permission_snapshot_hash: "stale-granted".to_string(),
+                            grants: HashMap::from([(
+                                "chat.send:discord".to_string(),
+                                GrantedPermission {
+                                    permission_id: "chat.send:discord".to_string(),
+                                    params: serde_json::json!({}),
+                                },
+                            )]),
+                        }));
+                    }
+                    Ok(Some(GrantSet {
+                        permission_snapshot_hash: "revoked".to_string(),
+                        grants: HashMap::new(),
+                    }))
+                })
+            }
+        }
+
+        let loader = Arc::new(GatedRevokeLoader {
+            calls: AtomicUsize::new(0),
+            first_started: AtomicBool::new(false),
+            release_first: AtomicBool::new(false),
+        });
+        let cache = Arc::new(GrantCache::new(Arc::clone(&loader)));
+        let k = key();
+        assert!(cache.current(&k).is_none());
+
+        let payload = InvalidatePayload {
+            tenant_id: k.tenant_id,
+            community_id: k.community_id,
+            app_id: k.app_id.clone(),
+        };
+        let load_fut = cache.ensure_loaded(&k);
+        let inv_fut = async {
+            while !loader.first_started.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            invalidate_matching(&cache, &payload).await;
+            loader.release_first.store(true, Ordering::SeqCst);
+        };
+        tokio::join!(load_fut, inv_fut);
+
+        let set = cache
+            .current(&k)
+            .expect("refresh after invalidation loaded the empty post-revoke set");
+        assert!(
+            set.get("chat.send:discord").is_none(),
+            "stale pre-revocation grant must not survive invalidation during non-resident load"
+        );
     }
 
     #[tokio::test]

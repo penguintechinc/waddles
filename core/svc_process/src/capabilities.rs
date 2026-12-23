@@ -592,6 +592,12 @@ pub struct StageCapabilities<K: KvBackend = redis::aio::ConnectionManager> {
     /// `None` until [`Self::with_ai`] -- every `ai.generate` call denies
     /// `not_implemented` in that state (never panics, never a canned answer).
     ai: Option<AiWiring>,
+    /// Optional platform-side license tier source used to resolve the real
+    /// [`TenantTier`] into `gate_scope` (#858).
+    tier_source: Option<Arc<dyn crate::ai::TierSource>>,
+    /// Explicit host-side tier override (used by tests or callers that already
+    /// resolved the tenant tier ahead of time).
+    tenant_tier_override: Option<TenantTier>,
     /// The instant this invocation's executor deadline expires, set with
     /// [`Self::with_ai`]. Every model call is clamped to what remains of it, so a
     /// slow model can never hold the stage past the invocation's own deadline.
@@ -748,6 +754,8 @@ impl<K: KvBackend> StageCapabilities<K> {
             gs_sessions: Arc::new(gameserver_net::SessionTable::default()),
             identity: None,
             ai: None,
+            tier_source: None,
+            tenant_tier_override: None,
             ai_deadline: None,
             media: None,
             surface: None,
@@ -862,17 +870,60 @@ impl<K: KvBackend> StageCapabilities<K> {
     /// posture `core/svc_action::capabilities::InvokeScope::gate_scope`
     /// takes).
     fn gate_scope(&self) -> bundle_capability_gate::InvokeScope {
+        self.gate_scope_for_tier(self.tenant_tier_override.unwrap_or(TenantTier::Free))
+    }
+
+    fn gate_scope_for_tier(&self, tier: TenantTier) -> bundle_capability_gate::InvokeScope {
         HostInvokeScopeBuilder::new()
             .tenant_id(self.tenant_id)
             .community_id(self.community_id)
             .app_id(self.app_id.clone())
             .app_version(self.app_version)
-            .tenant_tier(TenantTier::Free)
+            .tenant_tier(tier)
             .build()
             // `app_id` is always non-empty here -- always `deps.app_id`,
             // itself sourced from a live bundle assignment, never guest
             // input, never constructed empty.
             .expect("StageCapabilities::app_id is never empty for a live invocation")
+    }
+
+    /// Resolves the tenant's real [`TenantTier`] from `tenant_tier_override` or
+    /// `tier_source`, returning `(tier, tier_is_known)` (#858). Fail-closed to
+    /// `TenantTier::Free` when unconfigured or unknown.
+    async fn resolve_gate_tier(&self) -> (TenantTier, bool) {
+        if let Some(t) = self.tenant_tier_override {
+            return (t, true);
+        }
+        if let Some(source) = &self.tier_source {
+            return match source.tier().await {
+                Some(penguin_licensing::Tier::Enterprise) => (TenantTier::Enterprise, true),
+                Some(penguin_licensing::Tier::Professional) => (TenantTier::Professional, true),
+                Some(penguin_licensing::Tier::Free) => (TenantTier::Free, true),
+                None => (TenantTier::Free, false),
+            };
+        }
+        (TenantTier::Free, true)
+    }
+
+    /// Builds an [`InvokeScope`] populated with the real resolved tenant tier (#858).
+    async fn resolve_gate_scope(&self) -> bundle_capability_gate::InvokeScope {
+        let (tier, _) = self.resolve_gate_tier().await;
+        self.gate_scope_for_tier(tier)
+    }
+
+    /// Attaches a platform-side license tier resolver used to populate
+    /// `InvokeScope::tenant_tier` (#858).
+    #[must_use]
+    pub fn with_tier_source(mut self, tier_source: Arc<dyn crate::ai::TierSource>) -> Self {
+        self.tier_source = Some(tier_source);
+        self
+    }
+
+    /// Sets an explicit host-side [`TenantTier`] on this capability set (#858).
+    #[must_use]
+    pub fn with_tenant_tier(mut self, tier: TenantTier) -> Self {
+        self.tenant_tier_override = Some(tier);
+        self
     }
 
     /// Enables the `kv` capability over `backend` (production:
@@ -979,6 +1030,9 @@ impl<K: KvBackend> StageCapabilities<K> {
     /// executor deadline expires (`now + ProcessDeps::call_timeout_ms`), which
     /// bounds every model call [`Self::handle_ai`] makes.
     pub fn with_ai(mut self, ai: AiWiring, invoke_deadline: std::time::Instant) -> Self {
+        if self.tier_source.is_none() {
+            self.tier_source = Some(Arc::clone(&ai.tier));
+        }
         self.ai = Some(ai);
         self.ai_deadline = Some(invoke_deadline);
         self
@@ -2005,9 +2059,30 @@ impl<K: KvBackend> StageCapabilities<K> {
             )
         })?;
 
+        let (resolved_tier, tier_is_known) = self.resolve_gate_tier().await;
+        let gate_scope = self.gate_scope_for_tier(resolved_tier);
+        if !tier_is_known {
+            // Check grant/instance policy first so ungranted calls always return
+            // `not_granted` cleanly, then fail closed on unknown tier (#858).
+            self.gate
+                .check_granted(&gate_scope, PermissionId::AiGenerate)
+                .map_err(denied_from_gate)?;
+            ai::record_call("unknown", ai::outcome::TIER_UNKNOWN, 0.0);
+            tracing::warn!(
+                tenant_id = self.tenant_id,
+                community_id = self.community_id,
+                app_id = %self.app_id,
+                "ai.generate refused: license tier unknown (fail closed)"
+            );
+            return Err(denied(
+                "tier_unknown",
+                "AI features are unavailable: license tier could not be determined",
+            ));
+        }
+
         self.gate
             .authorize(
-                &self.gate_scope(),
+                &gate_scope,
                 PermissionId::AiGenerate,
                 ResourceRef::AppScoped(AppScopedResource::None),
             )
@@ -2027,7 +2102,7 @@ impl<K: KvBackend> StageCapabilities<K> {
         }
         let model = wiring.backend.model_for(args.json).to_string();
         let started = std::time::Instant::now();
-        // Platform-side tier enforcement (every bundle, none check it themselves).
+        // Defense-in-depth platform-side Enterprise tier check (#858).
         match wiring.tier.tier().await {
             Some(t) if t >= ai::AI_TIER_REQUIRED => {}
             Some(t) => {
@@ -2037,11 +2112,11 @@ impl<K: KvBackend> StageCapabilities<K> {
                     community_id = self.community_id,
                     app_id = %self.app_id,
                     tier = ?t,
-                    "ai.generate refused: license tier below Professional"
+                    "ai.generate refused: license tier below Enterprise"
                 );
                 return Err(denied(
                     "tier_required",
-                    "AI features require a Professional license or higher",
+                    "AI features require an Enterprise license",
                 ));
             }
             None => {
@@ -2151,9 +2226,13 @@ impl<K: KvBackend> StageCapabilities<K> {
             max_tokens,
             temperature,
         };
-        // The permit wait and the model call share ONE deadline-clamped timeout:
-        // a saturated model host fails loud at the deadline, never queues past it.
+        // Acquire the per-tenant fairness sub-semaphore BEFORE the global model
+        // concurrency semaphore so one busy tenant cannot saturate all slots and
+        // starve other tenants (#858). Wait and model call share the deadline.
+        let fair_tenant_id = i64::from(self.verified_scope.map_or(self.tenant_id, |(t, _)| t));
+        let tenant_sem = wiring.tenant_semaphore(fair_tenant_id);
         let guarded = async {
+            let _tenant_permit = tenant_sem.acquire().await;
             let _permit = wiring.concurrency.acquire().await;
             wiring.backend.generate(&request).await
         };
@@ -4660,12 +4739,15 @@ impl<K: KvBackend> StageCapabilities<K> {
                 "kv capability is not configured on this stage (no Valkey connection)",
             ));
         };
+        let (kv_tenant_id, kv_community_id) = self
+            .verified_scope
+            .unwrap_or((self.tenant_id, self.community_id));
         let kv_scope = KvScope::new(
             self.tenant.clone(),
             self.community.clone(),
             self.app_id.clone(),
         )
-        .with_ids(self.tenant_id, self.community_id);
+        .with_ids(kv_tenant_id, kv_community_id);
 
         // Every failed kv call is reported from here (ERROR/WARN log with the underlying
         // KvError kind + message, `waddles_bundle_kv_errors_total{stage,op,kind}`): the guest
@@ -5273,7 +5355,9 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
     async fn dispatch(&self, call: HostCallBody) -> Result<serde_json::Value, HostResultError> {
         // Load this scope's grants on first use (cold-cache fix) before any
         // arm's sync `authorize()` reads the snapshot.
-        self.gate.ensure_grants_loaded(&self.gate_scope()).await;
+        self.gate
+            .ensure_grants_loaded(&self.resolve_gate_scope().await)
+            .await;
         match call.capability {
             CapabilityKind::Clock => self.handle_clock(&call.op),
             CapabilityKind::Context => {

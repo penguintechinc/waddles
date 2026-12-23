@@ -1226,10 +1226,30 @@ async fn try_build_eventsub_state(
         ingest::twitch_eventsub::DEDUP_TTL,
     );
     let unban = build_twitch_unban(config, conn.clone());
+    let broadcaster_resolver = if config.cli.hub_api_grpc_endpoint.trim().is_empty() {
+        None
+    } else {
+        match config.cli.resolver_config().and_then(|cfg| {
+            connection_resolver::ConnectionResolver::new(
+                cfg,
+                Arc::new(twitch_sessions::boot::ResolverTelemetry),
+            )
+            .map_err(|e| anyhow::anyhow!("connection resolver unavailable: {e}"))
+        }) {
+            Ok(resolver) => Some(ingest::twitch_eventsub::ResolverBroadcasterLogin::new(
+                resolver,
+            )),
+            Err(err) => {
+                tracing::warn!(error = %err, "eventsub broadcaster login resolver unavailable; falling back to verified event payload login");
+                None
+            }
+        }
+    };
     let revocation = ingest::twitch_eventsub::RedisRevocationSink::new(conn);
 
     tracing::info!(
         unban_sync = unban.is_some(),
+        broadcaster_login_resolver = broadcaster_resolver.is_some(),
         "twitch eventsub webhook receiver configured"
     );
     Some(Arc::new(http::eventsub::EventSubState {
@@ -1243,6 +1263,7 @@ async fn try_build_eventsub_state(
         scope: config.ingest_scope(),
         dek_provider,
         unban,
+        broadcaster_resolver,
     }))
 }
 

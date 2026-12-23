@@ -350,6 +350,54 @@ pub fn normalize_twitch_eventsub(
     }
 }
 
+/// Validates a canonical Twitch channel login (`[a-z0-9_]{1,25}`, stripped of
+/// leading `#` and lowercased) and rejects numeric-only IDs (`123456`).
+#[must_use]
+pub fn validate_twitch_channel_login(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.is_empty() || trimmed.len() > 25 {
+        return None;
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Pins `event.source.channel_id` on a normalized Twitch EventSub
+/// [`PlatformEvent`] to a validated canonical channel login (#968), keeping
+/// `source.account_id` as the immutable numeric `broadcaster_id`.
+///
+/// Resolution order (fail-closed):
+/// 1. Host-side verified `broadcaster_id -> login` (`host_resolved_login`)
+/// 2. Twitch-HMAC-verified `event.broadcaster_user_login` (or
+///    `to_broadcaster_user_login` on `channel.raid`)
+/// 3. `None` (never leave numeric `broadcaster_id` in `source.channel_id`)
+pub fn apply_eventsub_channel_pin(
+    platform_event: &mut PlatformEvent,
+    host_resolved_login: Option<&str>,
+    event: &serde_json::Value,
+) {
+    let payload_login = event
+        .get("broadcaster_user_login")
+        .or_else(|| event.get("to_broadcaster_user_login"))
+        .and_then(|v| v.as_str());
+
+    let pinned_login = host_resolved_login
+        .and_then(validate_twitch_channel_login)
+        .or_else(|| payload_login.and_then(validate_twitch_channel_login));
+
+    if let Some(source) = platform_event.source.as_mut() {
+        source.channel_id = pinned_login;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +836,58 @@ mod tests {
     fn payload_map_passes_through_an_object_value() {
         let map = payload_map(serde_json::json!({"a": 1}));
         assert_eq!(map.get("a").and_then(|v| v.as_i64()), Some(1));
+    }
+
+    #[test]
+    fn eventsub_channel_pin_prefers_host_login_then_verified_payload_login_and_fails_closed() {
+        let event = serde_json::json!({
+            "broadcaster_user_id": "111",
+            "broadcaster_user_login": "PayloadLogin",
+        });
+        let mut pe = normalize_twitch_eventsub("channel.follow", &event, None);
+        apply_eventsub_channel_pin(&mut pe, Some("#HostLogin"), &event);
+        assert_eq!(
+            pe.source.as_ref().and_then(|s| s.channel_id.as_deref()),
+            Some("hostlogin")
+        );
+        assert_eq!(
+            pe.source.as_ref().map(|s| s.account_id.as_str()),
+            Some("111")
+        );
+
+        let mut pe_fallback = normalize_twitch_eventsub("channel.follow", &event, None);
+        apply_eventsub_channel_pin(&mut pe_fallback, None, &event);
+        assert_eq!(
+            pe_fallback
+                .source
+                .as_ref()
+                .and_then(|s| s.channel_id.as_deref()),
+            Some("payloadlogin")
+        );
+
+        let raid_event = serde_json::json!({
+            "to_broadcaster_user_id": "222",
+            "to_broadcaster_user_login": "RaidTarget",
+        });
+        let mut pe_raid = normalize_twitch_eventsub("channel.raid", &raid_event, Some("222"));
+        apply_eventsub_channel_pin(&mut pe_raid, None, &raid_event);
+        assert_eq!(
+            pe_raid
+                .source
+                .as_ref()
+                .and_then(|s| s.channel_id.as_deref()),
+            Some("raidtarget")
+        );
+
+        let missing_login = serde_json::json!({"broadcaster_user_id": "111"});
+        let mut pe_missing = normalize_twitch_eventsub("stream.online", &missing_login, None);
+        apply_eventsub_channel_pin(&mut pe_missing, Some("111"), &missing_login);
+        assert_eq!(
+            pe_missing
+                .source
+                .as_ref()
+                .and_then(|s| s.channel_id.as_deref()),
+            None
+        );
     }
 }

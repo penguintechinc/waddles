@@ -110,18 +110,26 @@ impl KvScope {
         self.community.as_deref().unwrap_or(TENANT_WIDE_SEGMENT)
     }
 
-    /// `bundlekv:{tenant}:{community|_tenant}:{app_id}` -- everything a
-    /// guest key is appended to, and the exact prefix every quota/count/
-    /// rate-limit key below also roots itself under (never something a
-    /// guest key could partially overlap with, since every one of these
-    /// adds its own reserved sub-segment: `:data:`, `:live`, `:count`, `:opr:`).
+    /// Key prefix for every Valkey entry of this scope.
+    ///
+    /// When authoritative numeric `(tenant_id, community_id)` ids are attached
+    /// (`tenant_id >= 1 && community_id >= 0`, every production v3 invoke), keys
+    /// are rooted under `bundlekv:id:{tenant_id}:{community_id}:{app_id}` so a
+    /// tenant slug or community name rename (e.g. `global`/`waddlebot`) never
+    /// orphans or aliases data (#872). Legacy / unscoped scopes without numeric
+    /// ids keep `bundlekv:{tenant}:{community|_tenant}:{app_id}`.
     fn app_prefix(&self) -> String {
-        format!(
-            "bundlekv:{}:{}:{}",
-            self.tenant,
-            self.community_segment(),
-            self.app_id
-        )
+        match self.ids {
+            Some((tenant_id, community_id)) if tenant_id >= 1 && community_id >= 0 => {
+                format!("bundlekv:id:{tenant_id}:{community_id}:{}", self.app_id)
+            }
+            _ => format!(
+                "bundlekv:{}:{}:{}",
+                self.tenant,
+                self.community_segment(),
+                self.app_id
+            ),
+        }
     }
 
     /// The Valkey key one guest `key` is actually stored under:
@@ -356,5 +364,43 @@ mod tests {
             validate_guest_key("has space"),
             Err(KeyValidationError::InvalidChars)
         );
+    }
+
+    // regression: #872 -- numeric ids key Valkey entries, not mutable slugs
+    #[test]
+    fn numeric_ids_key_by_id_rather_than_mutable_slug_and_community_name() {
+        let a = KvScope::new(
+            "global",
+            Some("waddlebot".to_string()),
+            "penguintechinc.waddles.fixture-bot-a",
+        )
+        .with_ids(7, 3);
+        let renamed = KvScope::new(
+            "renamed-tenant",
+            Some("renamed-community".to_string()),
+            "penguintechinc.waddles.fixture-bot-a",
+        )
+        .with_ids(7, 3);
+        assert_eq!(
+            a.data_key("counter"),
+            "bundlekv:id:7:3:penguintechinc.waddles.fixture-bot-a:data:counter"
+        );
+        assert_eq!(a.data_key("counter"), renamed.data_key("counter"));
+        assert_eq!(a.live_key(), renamed.live_key());
+        // Distinct numeric scopes never collide even if they carry identical slugs.
+        let other = KvScope::new(
+            "global",
+            Some("waddlebot".to_string()),
+            "penguintechinc.waddles.fixture-bot-a",
+        )
+        .with_ids(7, 4);
+        assert_ne!(a.data_key("counter"), other.data_key("counter"));
+        // Even a numeric-looking slug without ids never aliases an id-keyed namespace.
+        let slug_only = KvScope::new(
+            "7",
+            Some("3".to_string()),
+            "penguintechinc.waddles.fixture-bot-a",
+        );
+        assert_ne!(a.data_key("counter"), slug_only.data_key("counter"));
     }
 }
