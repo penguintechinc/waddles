@@ -727,7 +727,7 @@ mod real_backend {
                 .unwrap(),
             ),
             Arc::new(FixedGate(true)),
-            Arc::new(FixedTier(Some(penguin_licensing::Tier::Professional))),
+            Arc::new(FixedTier(Some(penguin_licensing::Tier::Enterprise))),
             ceiling,
             4,
         )
@@ -948,7 +948,7 @@ async fn per_tenant_sub_semaphore_prevents_single_tenant_starvation() {
 /// deployment tier is below Enterprise. Real gate + real `LicenseTierSource` over a cold
 /// (Free) client; the model must never be reached. The tier is entitlement, not env-overridable.
 #[tokio::test]
-async fn env_flag_baseline_true_does_not_grant_ai_capability_below_professional_tier() {
+async fn env_flag_baseline_true_does_not_grant_ai_capability_below_enterprise_tier() {
     use crate::license::test_support::ENV_LOCK;
     use crate::license::{BundleAiCapabilityGate, LicenseTierSource};
     let _guard = ENV_LOCK.lock().await;

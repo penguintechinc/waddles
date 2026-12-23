@@ -2027,9 +2027,9 @@ impl<K: KvBackend> StageCapabilities<K> {
     /// prompt nor the completion is ever logged or used as a metric label.
     ///
     /// Gating: the default-OFF flag, the `ai.generate` 'dangerous' consent-ack,
-    /// and a platform-side license-tier check (>= Professional; unknown tier
-    /// fails closed) applied here for every bundle. BYOK/Enterprise (#858) and
-    /// per-community effective-tier resolution are not yet implemented.
+    /// and a platform-side license-tier check (>= Enterprise, #858; unknown tier
+    /// fails closed) enforced via `CapabilityGate` (`resolve_gate_tier`) and a
+    /// defense-in-depth check in this handler.
     async fn handle_ai(&self, call: &HostCallBody) -> Result<serde_json::Value, HostResultError> {
         /// The only four fields a bundle may influence.
         #[derive(serde::Deserialize)]

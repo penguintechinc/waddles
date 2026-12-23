@@ -1011,7 +1011,7 @@ pub mod outcome {
     pub const UNAVAILABLE: &str = "unavailable";
     /// Any other backend or guard failure.
     pub const BACKEND_ERROR: &str = "backend_error";
-    /// Refused: license tier below Professional.
+    /// Refused: license tier below Enterprise (#858).
     pub const TIER_REFUSED: &str = "tier_refused";
     /// Refused: license tier unknown (fail closed).
     pub const TIER_UNKNOWN: &str = "tier_unknown";
