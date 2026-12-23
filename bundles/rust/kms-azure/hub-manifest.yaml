@@ -411,7 +411,7 @@ exported_tools:
       }
   - name: kms.issue_cert
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",
@@ -509,7 +509,7 @@ exported_tools:
       }
   - name: kms.rotate_key
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",
@@ -584,7 +584,7 @@ exported_tools:
       }
   - name: kms.revoke_key
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",
