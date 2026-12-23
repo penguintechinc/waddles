@@ -53,6 +53,7 @@ pub mod host_api;
 pub mod http;
 pub mod identity;
 pub mod identity_crypto;
+pub mod identity_db;
 pub mod kv_sealing;
 pub mod license;
 pub mod media;
@@ -372,6 +373,41 @@ async fn build_hub_client(
     }
 }
 
+/// Wraps `hub_client` in a replica-first [`identity_db::ReplicaFirstMinter`] when
+/// `DATABASE_REPLICA_URL` (or `DATABASE_URL` fallback) is configured, so known identities resolve
+/// straight from the read-only Postgres replica with zero `hub-api` gRPC calls and only misses
+/// hit `MintEphemeralPseudonyms`.
+fn build_identity_minter(
+    hub_client: Option<Arc<hub_client::HubClient>>,
+    db_cfg: &identity_db::DbIdentityConfig,
+) -> Option<Arc<dyn pii_tokenize::IdentityMinter>> {
+    let hub_minter: Arc<dyn pii_tokenize::IdentityMinter> =
+        Arc::new(pii_tokenize::HubClientMinter(hub_client?));
+    match &db_cfg.url {
+        Some(url) => {
+            let reader = Arc::new(identity_db::PgIdentityReader::new(
+                url.clone(),
+                identity_db::DB_TIMEOUT,
+            ));
+            tracing::info!(
+                db_source = ?db_cfg.source,
+                "inbound PII tokenization uses ReplicaFirstMinter (replica lookup first, \
+                 hub-api MintEphemeralPseudonyms on miss only)"
+            );
+            Some(Arc::new(
+                identity_db::ReplicaFirstMinter::with_global_metrics(reader, Some(hub_minter)),
+            ))
+        }
+        None => {
+            tracing::warn!(
+                "DATABASE_REPLICA_URL and DATABASE_URL unset; inbound PII tokenization falls \
+                 back to HubClientMinter directly (no replica read path configured)"
+            );
+            Some(hub_minter)
+        }
+    }
+}
+
 /// Resolves whether inbound PII tokenization is enabled for this startup.
 ///
 /// [`config::CliConfig::pii_tokenization_enabled_override`]'s explicit
@@ -631,13 +667,10 @@ where
     if config.identity_dek.set(dek_provider).is_err() {
         anyhow::bail!("identity DEK provider was already installed");
     }
-    let hub_minter: Option<Arc<dyn pii_tokenize::IdentityMinter>> =
-        build_hub_client(&config.cli, pii_tokenization_enabled)
-            .await?
-            .map(|client| {
-                Arc::new(pii_tokenize::HubClientMinter(client))
-                    as Arc<dyn pii_tokenize::IdentityMinter>
-            });
+    let hub_minter: Option<Arc<dyn pii_tokenize::IdentityMinter>> = build_identity_minter(
+        build_hub_client(&config.cli, pii_tokenization_enabled).await?,
+        &identity_db::DbIdentityConfig::from_env(),
+    );
 
     match decision {
         PathDecision::MultiTenant => {
@@ -4047,5 +4080,30 @@ mod tests {
         .expect("stop_all must return once shutdown is signalled");
         assert!(running.is_empty());
         assert_eq!(metrics.active_consumers.get(), 0);
+    }
+
+    #[test]
+    fn build_identity_minter_respects_replica_vs_unset_db() {
+        let client = Arc::new(
+            hub_client::HubClient::connect_lazy(
+                "http://127.0.0.1:1",
+                "http://127.0.0.1:1",
+                "/nonexistent/sa-token",
+                HUB_IDENTITY_MINT_SCOPE,
+                None,
+            )
+            .expect("lazy client builds"),
+        );
+        // None client -> None minter (tokenization disabled).
+        let replica_cfg = identity_db::DbIdentityConfig::from_values(
+            Some("postgresql://waddles_svc_process:pw@postgres-ro:5432/waddlebot".into()),
+            None,
+        );
+        assert!(build_identity_minter(None, &replica_cfg).is_none());
+        // Configured client + replica DSN -> Some(ReplicaFirstMinter).
+        assert!(build_identity_minter(Some(Arc::clone(&client)), &replica_cfg).is_some());
+        // Configured client + no DSN -> Some(HubClientMinter fallback).
+        let none_cfg = identity_db::DbIdentityConfig::from_values(None, None);
+        assert!(build_identity_minter(Some(client), &none_cfg).is_some());
     }
 }
