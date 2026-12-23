@@ -442,6 +442,7 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
     }
 
     // 7. Replica outage fails closed (no fallback stampede, no raw PII).
+    let before_outage_hub = hub.calls();
     exec(&w.su, &format!("ALTER ROLE {ROLE} NOLOGIN")).await;
     exec(
         &w.su,
@@ -454,7 +455,7 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
     assert!(matches!(err, TokenizeError::ResolutionUnavailable(_)));
     assert_eq!(
         hub.calls(),
-        before_hub,
+        before_outage_hub,
         "replica outage must not call hub-api"
     );
     let _ = w.hub_uuid_t2;
