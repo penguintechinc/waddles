@@ -4912,7 +4912,7 @@ mod tests {
         let own_eventsub_scope = InvokeScope {
             origin_platform: Some("twitch".to_string()),
             origin_guild_id: None,
-            origin_user_id: Some("222".to_string()),
+            origin_user_id: Some(ActorId("222".to_string())),
             origin_channel_id: Some("somechannel".to_string()),
             ..scope()
         };
@@ -4953,7 +4953,7 @@ mod tests {
         let unpinned_eventsub_scope = InvokeScope {
             origin_platform: Some("twitch".to_string()),
             origin_guild_id: None,
-            origin_user_id: Some("222".to_string()),
+            origin_user_id: Some(ActorId("222".to_string())),
             origin_channel_id: None,
             ..scope()
         };
