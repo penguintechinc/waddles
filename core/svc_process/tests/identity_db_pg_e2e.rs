@@ -341,7 +341,7 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
         t2_reads_1001.is_empty(),
         "tenant 2 must never resolve tenant 1 linked user"
     );
-    // Unknown tenant slug fails closed.
+    // Unknown tenant slug fails closed without tripping DB backoff for other healthy tenants.
     let unknown_tenant = reader
         .lookup_many(
             "no-such-tenant",
@@ -356,9 +356,34 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
         unknown_tenant,
         Err(TokenizeError::ResolutionUnavailable(_))
     ));
+    let t1_still_healthy = reader
+        .lookup_many(
+            "1",
+            &[MintItem {
+                platform: "discord".to_string(),
+                platform_user_id: "1001".to_string(),
+                handle: String::new(),
+            }],
+        )
+        .await
+        .expect("unknown tenant slug must not poison healthy tenants' replica reads");
+    assert_eq!(
+        t1_still_healthy.get("1001").map(String::as_str),
+        Some(w.hub_uuid_t1.to_string().as_str())
+    );
 
-    // 5. 160 concurrent consumers via TokenizeMemo against real Postgres: 0 hub-api calls.
-    let before_hub = hub.calls();
+    // 5. 160 concurrent consumers via TokenizeMemo against real Postgres (fresh reader/minter):
+    //    0 hub-api calls.
+    let fresh_reader = Arc::new(PgIdentityReader::new(
+        w.role_url.clone(),
+        Duration::from_secs(5),
+    ));
+    let fresh_hub = RecordingHubMinter::new();
+    let fresh_minter = Arc::new(ReplicaFirstMinter::new(
+        fresh_reader,
+        Some(fresh_hub.clone()),
+        metrics(),
+    ));
     let memo = Arc::new(TokenizeMemo::new(Duration::from_secs(60), 1024, metrics()));
     let k = MemoKey::new(
         "acme",
@@ -374,7 +399,7 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
     for _ in 0..160 {
         let (memo, minter, ev, k) = (
             Arc::clone(&memo),
-            Arc::clone(&minter),
+            Arc::clone(&fresh_minter),
             ev.clone(),
             k.clone(),
         );
@@ -387,11 +412,7 @@ async fn real_postgres_replica_hit_miss_cross_tenant_and_role_boundaries() {
         results.push(t.await.unwrap().expect("160-consumer tokenize succeeds"));
     }
     assert_eq!(results.len(), 160);
-    assert_eq!(
-        hub.calls(),
-        before_hub,
-        "0 hub-api calls across 160 consumers"
-    );
+    assert_eq!(fresh_hub.calls(), 0, "0 hub-api calls across 160 consumers");
 
     // 6. Least-privilege negative: PII columns and writes are refused for waddles_svc_process.
     let ro = Database::connect(w.role_url.clone()).await.unwrap();

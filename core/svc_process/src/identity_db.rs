@@ -223,6 +223,23 @@ pub struct PgIdentityReader {
     retry_after: std::sync::Mutex<Option<Instant>>,
 }
 
+enum LookupFailure {
+    Infra(TokenizeError),
+    Domain(TokenizeError),
+}
+
+impl LookupFailure {
+    fn trips_backoff(&self) -> bool {
+        matches!(self, Self::Infra(_))
+    }
+
+    fn into_tokenize_error(self) -> TokenizeError {
+        match self {
+            Self::Infra(e) | Self::Domain(e) => e,
+        }
+    }
+}
+
 impl PgIdentityReader {
     /// Creates a lazy reader. `url` carries the role credential and is never logged.
     #[must_use]
@@ -279,13 +296,13 @@ impl PgIdentityReader {
         &self,
         conn: &DatabaseConnection,
         tenant_ref: &str,
-    ) -> Result<i64, TokenizeError> {
-        validate_tenant_ref(tenant_ref)?;
+    ) -> Result<i64, LookupFailure> {
+        validate_tenant_ref(tenant_ref).map_err(LookupFailure::Domain)?;
         if let Ok(id) = tenant_ref.parse::<i64>() {
             if id <= 0 {
-                return Err(TokenizeError::ResolutionUnavailable(
+                return Err(LookupFailure::Domain(TokenizeError::ResolutionUnavailable(
                     "tenant_id must be positive".to_string(),
-                ));
+                )));
             }
             return Ok(id);
         }
@@ -298,26 +315,33 @@ impl PgIdentityReader {
             )),
         )
         .await
-        .map_err(|_| TokenizeError::ResolutionUnavailable("tenant lookup timed out".to_string()))?
+        .map_err(|_| {
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(
+                "tenant lookup timed out".to_string(),
+            ))
+        })?
         .map_err(|e| {
-            TokenizeError::ResolutionUnavailable(format!(
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                 "tenant lookup failed: {}: {}",
                 error_kind(&e),
                 redact(&e.to_string(), &self.url)
-            ))
+            )))
         })?;
         let Some(row) = row else {
-            return Err(TokenizeError::ResolutionUnavailable(
+            return Err(LookupFailure::Domain(TokenizeError::ResolutionUnavailable(
                 "unknown tenant".to_string(),
-            ));
+            )));
         };
         let id: i64 = row.try_get_by_index(0).map_err(|e| {
-            TokenizeError::ResolutionUnavailable(format!("decode tenant_id: {}", error_kind(&e)))
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
+                "decode tenant_id: {}",
+                error_kind(&e)
+            )))
         })?;
         if id <= 0 {
-            return Err(TokenizeError::ResolutionUnavailable(
+            return Err(LookupFailure::Domain(TokenizeError::ResolutionUnavailable(
                 "tenant_id must be positive".to_string(),
-            ));
+            )));
         }
         Ok(id)
     }
@@ -345,9 +369,16 @@ impl PgIdentityReader {
             }
         };
 
-        let result = self.run_lookup(&conn, tenant_ref, items).await;
-        self.note_outcome(result.is_err());
-        result
+        match self.run_lookup(&conn, tenant_ref, items).await {
+            Ok(hits) => {
+                self.note_outcome(false);
+                Ok(hits)
+            }
+            Err(err) => {
+                self.note_outcome(err.trips_backoff());
+                Err(err.into_tokenize_error())
+            }
+        }
     }
 
     async fn run_lookup(
@@ -355,7 +386,7 @@ impl PgIdentityReader {
         conn: &DatabaseConnection,
         tenant_ref: &str,
         items: &[MintItem],
-    ) -> Result<HashMap<String, String>, TokenizeError> {
+    ) -> Result<HashMap<String, String>, LookupFailure> {
         let tenant_id = self.resolve_tenant_pk(conn, tenant_ref).await?;
 
         let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(items.len());
@@ -379,14 +410,16 @@ impl PgIdentityReader {
         )
         .await
         .map_err(|_| {
-            TokenizeError::ResolutionUnavailable("identity replica begin timed out".to_string())
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(
+                "identity replica begin timed out".to_string(),
+            ))
         })?
         .map_err(|e| {
-            TokenizeError::ResolutionUnavailable(format!(
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                 "identity replica begin failed: {}: {}",
                 error_kind(&e),
                 redact(&e.to_string(), &url)
-            ))
+            )))
         })?;
 
         // Defense in depth: bind the verified numeric tenant into the transaction-local GUC
@@ -401,14 +434,16 @@ impl PgIdentityReader {
         )
         .await
         .map_err(|_| {
-            TokenizeError::ResolutionUnavailable("identity tenant scope timed out".to_string())
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(
+                "identity tenant scope timed out".to_string(),
+            ))
         })?
         .map_err(|e| {
-            TokenizeError::ResolutionUnavailable(format!(
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                 "identity tenant scope failed: {}: {}",
                 error_kind(&e),
                 redact(&e.to_string(), &url)
-            ))
+            )))
         })?;
 
         let rows = tokio::time::timeout(
@@ -421,14 +456,16 @@ impl PgIdentityReader {
         )
         .await
         .map_err(|_| {
-            TokenizeError::ResolutionUnavailable("identity replica query timed out".to_string())
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(
+                "identity replica query timed out".to_string(),
+            ))
         })?
         .map_err(|e| {
-            TokenizeError::ResolutionUnavailable(format!(
+            LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                 "identity replica query failed: {}: {}",
                 error_kind(&e),
                 redact(&e.to_string(), &url)
-            ))
+            )))
         })?;
 
         let _ = txn.commit().await;
@@ -436,21 +473,21 @@ impl PgIdentityReader {
         let mut out = HashMap::with_capacity(rows.len());
         for row in rows {
             let platform_user_id: String = row.try_get_by_index(1).map_err(|e| {
-                TokenizeError::ResolutionUnavailable(format!(
+                LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                     "decode platform_user_id: {}",
                     error_kind(&e)
-                ))
+                )))
             })?;
             let pseudonym: String = row.try_get_by_index(2).map_err(|e| {
-                TokenizeError::ResolutionUnavailable(format!(
+                LookupFailure::Infra(TokenizeError::ResolutionUnavailable(format!(
                     "decode pseudonym: {}",
                     error_kind(&e)
-                ))
+                )))
             })?;
             if pseudonym.trim().is_empty() {
-                return Err(TokenizeError::ResolutionUnavailable(
+                return Err(LookupFailure::Domain(TokenizeError::ResolutionUnavailable(
                     "replica returned an empty pseudonym".to_string(),
-                ));
+                )));
             }
             out.insert(platform_user_id, pseudonym);
         }
