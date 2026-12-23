@@ -263,6 +263,10 @@ roles:
     columns:
       streaming_destinations:
         UPDATE: [last_result_code, last_checked_at]
+      # Relay/transcode metering debits on behalf of the community's owner/admin (hub-api's
+      # internal debit route requires an ACTIVE member as `actor_user_id`); no PII columns.
+      community_members:
+        SELECT: [community_id, user_id, role, is_active]
 
   waddles_svc_analytics:
     description: svc-analytics stream consumer (analytics_fp DML + data_use_exclusions SELECT via analytics_writer)

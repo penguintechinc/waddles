@@ -17,6 +17,7 @@
 
 pub mod grpc;
 pub mod grpc_auth;
+pub mod relay_grpc;
 pub mod host_api;
 pub mod media;
 pub mod token;

@@ -180,10 +180,33 @@ pub struct CliConfig {
     )]
     pub service_jwt_sa_token_path: String,
 
-    /// Tokens debited per transcode-admission attempt. Mirrors the Python
-    /// alpha's `Config.transcode_token_cost`.
-    #[arg(long, env = "TRANSCODE_TOKEN_COST", default_value_t = 5)]
-    pub transcode_token_cost: i64,
+    /// Rate card (owner 2026-12-03): tokens per GB of relay egress. Every metered feature
+    /// (relay, transcode) debits `egress_GB*net + cpu_vcpu_hours*cpu + gpu_session_hours*gpu`
+    /// through hub-api's ledger every [`Self::token_meter_interval_secs`]. `0` disables the
+    /// debit for that component (alpha) but the would-be debit is still logged and counted.
+    #[arg(long, env = "RELAY_TOKEN_RATE_NET_PER_GB", default_value_t = 2.0)]
+    pub token_rate_net_per_gb: f64,
+
+    /// Rate card: tokens per vCPU-hour (ffmpeg process CPU time).
+    #[arg(long, env = "RELAY_TOKEN_RATE_CPU_PER_VCPU_HOUR", default_value_t = 2.0)]
+    pub token_rate_cpu_per_vcpu_hour: f64,
+
+    /// Rate card: tokens per GPU-encode-session-hour.
+    #[arg(long, env = "RELAY_TOKEN_RATE_GPU_PER_SESSION_HOUR", default_value_t = 10.0)]
+    pub token_rate_gpu_per_session_hour: f64,
+
+    /// Metering/debit interval in seconds (default 5 minutes).
+    #[arg(long, env = "TOKEN_METER_INTERVAL_SECS", default_value_t = 300)]
+    pub token_meter_interval_secs: u64,
+
+    /// hub-api internal gRPC endpoint for `KeyService.GetTenantDek` (tenant `stream-relay` key).
+    /// Unset = relay destinations cannot be opened (each is skipped loudly, never a fallback).
+    #[arg(long, env = "HUB_API_GRPC_ENDPOINT")]
+    pub hub_api_grpc_endpoint: Option<String>,
+
+    /// PEM CA bundle that signed hub-api's gRPC certificate (unset = webpki roots).
+    #[arg(long, env = "HUB_API_GRPC_CA_FILE")]
+    pub hub_api_grpc_ca_file: Option<String>,
 
     /// hub-api marketplace product key billed for a transcode-admission
     /// debit. Mirrors the Python alpha's `Config.transcode_product_key`.
@@ -371,7 +394,10 @@ mod tests {
         assert_eq!(cli.srt_port, 9000);
         assert_eq!(cli.webrtc_udp_range, "40000-40100");
         assert_eq!(cli.hub_api_url, "http://hub-api:8204");
-        assert_eq!(cli.transcode_token_cost, 5);
+        assert_eq!(cli.token_rate_net_per_gb, 2.0);
+        assert_eq!(cli.token_rate_cpu_per_vcpu_hour, 2.0);
+        assert_eq!(cli.token_rate_gpu_per_session_hour, 10.0);
+        assert_eq!(cli.token_meter_interval_secs, 300);
         assert_eq!(cli.transcode_product_key, "transcoding_minutes");
         cli.validate().expect("defaults must be valid");
     }

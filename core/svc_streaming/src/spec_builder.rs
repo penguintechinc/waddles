@@ -190,7 +190,49 @@ pub fn plan_push_outputs(
             explicit: target.video_codec.is_some() || target.audio_codec.is_some(),
         });
     }
+    finish_plan(config, default_choice, planned, transcode_applied)
+}
 
+/// Plans the push outputs for owner-entered relay destinations served by the loopback
+/// forwarder: one RTMP push per `loopback_urls` entry (H.264, the only codec FLV and the
+/// `streaming_destinations.video_codec` CHECK allow), each pointing at the forwarder's
+/// `rtmp://127.0.0.1:<port>/relay/<token>` -- never at a destination URL or key.
+pub fn plan_relay_outputs(
+    config: &streaming_config::Model,
+    loopback_urls: &[String],
+    transcode_applied: bool,
+) -> Result<PushPlan, PlanError> {
+    let default_choice =
+        parse_config_choice(&config.video_codec, &config.audio_codec).map_err(|source| {
+            PlanError::Config {
+                config_id: config.id,
+                source,
+            }
+        })?;
+    let (protocol, choice) = resolve_target_choice(default_choice, "rtmp", None, None)
+        .map_err(|source| PlanError::Config {
+            config_id: config.id,
+            source,
+        })?;
+    let planned = loopback_urls
+        .iter()
+        .map(|url| PlannedTarget {
+            secret: SecretRef::Loopback { url: url.clone() },
+            protocol,
+            choice,
+            explicit: false,
+        })
+        .collect();
+    finish_plan(config, default_choice, planned, transcode_applied)
+}
+
+/// Shared tail of the planners: transcode gating, profile ladder and push outputs.
+fn finish_plan(
+    config: &streaming_config::Model,
+    default_choice: EncodeChoice,
+    planned: Vec<PlannedTarget>,
+    transcode_applied: bool,
+) -> Result<PushPlan, PlanError> {
     if !config.transcode_enabled
         && (default_choice != EncodeChoice::DEFAULT || planned.iter().any(|t| t.explicit))
     {

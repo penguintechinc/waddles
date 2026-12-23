@@ -122,14 +122,6 @@ impl From<SecretRefDto> for SecretRef {
     }
 }
 
-impl From<SecretRef> for SecretRefDto {
-    fn from(sr: SecretRef) -> Self {
-        match sr {
-            SecretRef::Env { var } => SecretRefDto::Env { var },
-            SecretRef::File { path } => SecretRefDto::File { path },
-        }
-    }
-}
 
 /// `POST .../configs/{id}/targets` request body. Deliberately has no
 /// `forward_url`/`url` field: only a [`SecretRefDto`] is accepted, so a
@@ -259,9 +251,7 @@ mod tests {
         let dto = SecretRefDto::File {
             path: "/var/secrets/x".into(),
         };
-        let sr: SecretRef = dto.clone().into();
-        let back: SecretRefDto = sr.into();
-        assert!(matches!(back, SecretRefDto::File { path } if path == "/var/secrets/x"));
-        let _ = dto;
+        let sr: SecretRef = dto.into();
+        assert!(matches!(sr, SecretRef::File { path } if path == "/var/secrets/x"));
     }
 }

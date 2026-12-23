@@ -21,6 +21,13 @@ use crate::config::Secret;
 pub enum SecretRef {
     Env { var: String },
     File { path: String },
+    /// A relay destination served by the in-process loopback forwarder
+    /// (`crate::egress::relay::forwarder`): `url` is `rtmp://127.0.0.1:<port>/relay/<token>`
+    /// with a per-session random token -- never a destination URL or stream key. Built only by
+    /// the orchestrator at relay start; never deserialized from a stored row
+    /// (`#[serde(skip)]`).
+    #[serde(skip)]
+    Loopback { url: String },
 }
 
 /// Errors resolving a [`SecretRef`].
@@ -59,6 +66,7 @@ impl SecretResolver for DefaultSecretResolver {
                     path: path.clone(),
                     source,
                 }),
+            SecretRef::Loopback { url } => Ok(Secret::new(url.clone())),
         }
     }
 }

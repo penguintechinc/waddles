@@ -16,7 +16,9 @@
 //! output and `relay_bytes_total`'s `target` label use
 //! [`target::ResolvedRelayTarget::url_redacted`] only.
 
+pub mod dial;
 pub mod error;
+pub mod forwarder;
 pub mod guard;
 pub mod health;
 pub mod metrics;
@@ -262,11 +264,16 @@ impl<R: SecretResolver> RelaySink<R> {
             RelayTargetSpec::from_output_spec(spec).ok_or(RelayError::UnsupportedOutputSpec)?;
         let raw = self.resolver.resolve(&target_spec.url_secret_ref)?;
         let resolved = ResolvedRelayTarget::from_raw(target_spec.kind, raw)?;
-        // Re-validate + IP-pin immediately before dial (DNS-rebinding/TOCTOU defense).
-        let pinned = self
-            .guard
-            .pin(resolved.kind, resolved.raw_url_unredacted())
-            .await?;
+        // Re-validate + IP-pin immediately before dial (DNS-rebinding/TOCTOU defense). A
+        // loopback-forwarder target is our own 127.0.0.1 listener: the forwarder re-validates
+        // the REAL destination at its own dial time (`forwarder`/`dial`), so it is not pinned.
+        let pinned = if matches!(target_spec.url_secret_ref, crate::store::SecretRef::Loopback { .. }) {
+            resolved.raw_url_unredacted().to_string()
+        } else {
+            self.guard
+                .pin(resolved.kind, resolved.raw_url_unredacted())
+                .await?
+        };
         let resolved = resolved.with_dial_url(pinned);
 
         let mut state = self.state.write().await;
@@ -374,6 +381,7 @@ mod tests {
             let key = match secret_ref {
                 SecretRef::Env { var } => var.clone(),
                 SecretRef::File { path } => path.clone(),
+                SecretRef::Loopback { url } => url.clone(),
             };
             self.0
                 .lock()

@@ -4,7 +4,7 @@
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
-use crate::db::entities::{streaming_config, streaming_target};
+use crate::db::entities::streaming_config;
 use crate::error::ApiError;
 use crate::pipeline::codec::{AudioChoice, TargetProtocol, VideoFamily};
 use crate::pipeline::PipelineId;
@@ -61,21 +61,6 @@ pub(crate) fn canonical_protocol(raw: &str) -> Result<String, ApiError> {
     raw.parse::<TargetProtocol>()
         .map(|protocol| protocol.as_str().to_string())
         .map_err(|err| ApiError::BadRequest(err.to_string()))
-}
-
-/// The enabled forward targets of `config_id` -- the set a config or
-/// target write must stay consistent with (disabled rows never reach an
-/// ffmpeg argv).
-pub(crate) async fn enabled_targets(
-    db: &DatabaseConnection,
-    config_id: i32,
-) -> Result<Vec<streaming_target::Model>, ApiError> {
-    streaming_target::Entity::find()
-        .filter(streaming_target::Column::ConfigId.eq(config_id))
-        .filter(streaming_target::Column::Enabled.eq(true))
-        .all(db)
-        .await
-        .map_err(|err| ApiError::Internal(err.into()))
 }
 
 #[cfg(test)]
