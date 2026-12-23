@@ -145,6 +145,8 @@ def require_scope(*required_scopes: str) -> Callable:
 
             from .api_utils import error_response
 
+            needed: tuple[str, ...] = required_scopes
+
             auth_header = request.headers.get("Authorization")
             if not auth_header or not auth_header.startswith("Bearer "):
                 request.authz_decision = AuthzDecision(required_scopes, False, "no_bearer")
@@ -180,12 +182,31 @@ def require_scope(*required_scopes: str) -> Callable:
                     return error_response(
                         "Community access tokens are not accepted on this route", status_code=403
                     )
+                # A CAT is held to the route's declared per-action CAT scopes (published by
+                # `tenant_middleware` from the `allow_cat` policy), never to the user-session
+                # scopes this decorator names: one route, one machine contract. Re-checked here
+                # (defence in depth); a route with no capability scopes (CAT_SELF_ONLY) refuses.
+                cat_required = getattr(request, "cat_policy_scopes", ())
+                if not isinstance(cat_required, tuple) or not cat_required:
+                    request.authz_decision = AuthzDecision(
+                        required_scopes, False, "cat_no_policy_scopes", f"cat:{cat.token_id}"
+                    )
+                    logger.warning(
+                        "require_scope: CAT route declares no capability scopes",
+                        extra={
+                            "event_type": "AUTHZ",
+                            "action": "require_scope",
+                            "result": "FORBIDDEN",
+                        },
+                    )
+                    return error_response("Insufficient scope", status_code=403)
+                needed = cat_required
                 subject = f"cat:{cat.token_id}"
                 granted = cat.scopes
             else:
                 payload = verify_jwt_token(token)
                 if payload is None:
-                    request.authz_decision = AuthzDecision(required_scopes, False, "invalid_token")
+                    request.authz_decision = AuthzDecision(needed, False, "invalid_token")
                     logger.warning(
                         "require_scope: invalid or expired token",
                         extra={
@@ -200,13 +221,13 @@ def require_scope(*required_scopes: str) -> Callable:
                 raw_sub = payload.get("sub")
                 subject = None if raw_sub is None else str(raw_sub)
 
-            if not has_required_scopes(granted, required_scopes):
+            if not has_required_scopes(granted, needed):
                 request.authz_decision = AuthzDecision(
-                    required_scopes, False, "insufficient_scope", subject, granted
+                    needed, False, "insufficient_scope", subject, granted
                 )
                 logger.warning(
                     "require_scope: insufficient scope required=%s granted=%s",
-                    required_scopes,
+                    needed,
                     sorted(granted),
                     extra={
                         "event_type": "AUTHZ",
@@ -216,7 +237,7 @@ def require_scope(*required_scopes: str) -> Callable:
                 )
                 return error_response("Insufficient scope", status_code=403)
 
-            request.authz_decision = AuthzDecision(required_scopes, True, "ok", subject, granted)
+            request.authz_decision = AuthzDecision(needed, True, "ok", subject, granted)
             return await f(*args, **kwargs)
 
         return decorated_function
