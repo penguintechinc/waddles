@@ -173,8 +173,7 @@ struct Parsed {
 }
 
 fn parse(raw: &str) -> Result<Parsed, DialReject> {
-    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) || raw.contains(['@', '\\', '#'])
-    {
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) || raw.contains(['@', '\\', '#']) {
         return Err(DialReject::Malformed);
     }
     let (scheme_raw, _) = raw.split_once("://").ok_or(DialReject::Malformed)?;
@@ -209,7 +208,10 @@ fn parse(raw: &str) -> Result<Parsed, DialReject> {
         host.clone()
     };
     let port_part = url.port().map_or_else(String::new, |p| format!(":{p}"));
-    let tc_url = format!("{}://{host_for_tc}{port_part}/{app}", scheme_raw.to_ascii_lowercase());
+    let tc_url = format!(
+        "{}://{host_for_tc}{port_part}/{app}",
+        scheme_raw.to_ascii_lowercase()
+    );
     Ok(Parsed {
         scheme,
         host,
@@ -404,7 +406,12 @@ mod tests {
             .resolve("rtmp://live.example.net/app")
             .await
             .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(v.addr, "52.223.0.1:1935".parse::<SocketAddr>().unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(
+            v.addr,
+            "52.223.0.1:1935"
+                .parse::<SocketAddr>()
+                .unwrap_or_else(|e| panic!("{e}"))
+        );
         assert_eq!(v.app, "app");
         assert_eq!(v.tc_url, "rtmp://live.example.net/app");
         assert_eq!(v.scheme, DialScheme::Rtmp);

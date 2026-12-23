@@ -121,7 +121,11 @@ async fn rate_zero_never_calls_the_ledger_but_records_the_would_be_debit() {
         )
         .await;
     assert_eq!(out, MeterOutcome::WouldDebit);
-    assert!(ledger.seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    assert!(ledger
+        .seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty());
 }
 
 #[tokio::test]
@@ -137,15 +141,21 @@ async fn ledger_outage_and_missing_actor_carry_over_and_never_stop() {
         ..Usage::default()
     };
     assert_eq!(
-        m.settle(&ctx(Some(1), 2), MeterKind::Relay, "d", &mut acct, big).await,
+        m.settle(&ctx(Some(1), 2), MeterKind::Relay, "d", &mut acct, big)
+            .await,
         MeterOutcome::Error
     );
     assert_eq!(
-        m.settle(&ctx(None, 2), MeterKind::Relay, "d", &mut acct, big).await,
+        m.settle(&ctx(None, 2), MeterKind::Relay, "d", &mut acct, big)
+            .await,
         MeterOutcome::Error
     );
     // The first 10 tokens were restored and are re-attempted with the next 10.
-    let seen = ledger.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let seen = ledger
+        .seen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].1, 10);
 }
@@ -198,7 +208,10 @@ async fn debit_refusal_stops_only_that_destination() {
     assert!(!a.slot.is_stopped());
     assert!(b.slot.is_stopped());
     let ev = events.recv().await.unwrap_or_else(|| panic!("event"));
-    assert_eq!((ev.destination_id, ev.code), (2, RelayResultCode::TokensExhausted));
+    assert_eq!(
+        (ev.destination_id, ev.code),
+        (2, RelayResultCode::TokensExhausted)
+    );
     assert!(community_exhausted(3));
 
     // Next interval: only the live destination is settled; a success clears the mark.

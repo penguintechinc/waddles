@@ -6,7 +6,9 @@ use uuid::Uuid;
 
 use crate::db::entities::streaming_config;
 use crate::error::ApiError;
-use crate::pipeline::codec::{AudioChoice, TargetProtocol, VideoFamily};
+#[cfg(test)]
+use crate::pipeline::codec::TargetProtocol;
+use crate::pipeline::codec::{AudioChoice, VideoFamily};
 use crate::pipeline::PipelineId;
 
 /// Loads `streaming_configs` row `config_id`, scoped to `community_id` --
@@ -57,6 +59,7 @@ pub(crate) fn canonical_audio_codec(raw: &str) -> Result<String, ApiError> {
 
 /// Validates a request's target `protocol` and returns its canonical
 /// spelling.
+#[cfg(test)]
 pub(crate) fn canonical_protocol(raw: &str) -> Result<String, ApiError> {
     raw.parse::<TargetProtocol>()
         .map(|protocol| protocol.as_str().to_string())

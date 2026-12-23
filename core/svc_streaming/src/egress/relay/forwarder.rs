@@ -137,14 +137,12 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub fn default_tls_config() -> anyhow::Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Ok(
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth(),
-    )
+    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth())
 }
 
 /// 32 CSPRNG bytes, hex: the per-session loopback token.
@@ -206,11 +204,15 @@ impl LoopbackForwarder {
                     tracing::error!("relay forwarder: refused a non-loopback peer");
                     continue;
                 }
-                let span = tracing::info_span!("relay.forward", destination_uuid = tracing::field::Empty);
+                let span =
+                    tracing::info_span!("relay.forward", destination_uuid = tracing::field::Empty);
                 tokio::spawn(async move { this.handle_inbound(socket).await }.instrument(span));
             }
         });
-        tracing::info!(port = addr.port(), "relay forwarder: loopback listener bound");
+        tracing::info!(
+            port = addr.port(),
+            "relay forwarder: loopback listener bound"
+        );
         Ok(this)
     }
 
@@ -222,7 +224,11 @@ impl LoopbackForwarder {
 
     /// Registers one opened destination for `pipeline_id` and returns the loopback URL ffmpeg
     /// must publish to.
-    pub fn register(&self, pipeline_id: PipelineId, destination: OpenedDestination) -> Registration {
+    pub fn register(
+        &self,
+        pipeline_id: PipelineId,
+        destination: OpenedDestination,
+    ) -> Registration {
         let token = mint_token();
         let (stop_tx, _rx) = watch::channel(false);
         let slot = Arc::new(RelaySlot {
@@ -310,7 +316,7 @@ impl LoopbackForwarder {
 
     async fn handle_inbound(self: Arc<Self>, mut socket: TcpStream) {
         let setup = tokio::time::timeout(INBOUND_SETUP_TIMEOUT, inbound_setup(&mut socket)).await;
-        let (session, pending, token) = match setup {
+        let (mut session, request_id, mut queue, token) = match setup {
             Ok(Ok(v)) => v,
             Ok(Err(err)) => {
                 tracing::warn!(error = %err, "relay forwarder: loopback publish setup failed");
@@ -325,11 +331,26 @@ impl LoopbackForwarder {
             tracing::error!("relay forwarder: unknown or expired loopback token, refusing publish");
             return;
         };
-        tracing::Span::current().record("destination_uuid", tracing::field::display(&slot.destination_uuid));
+        tracing::Span::current().record(
+            "destination_uuid",
+            tracing::field::display(&slot.destination_uuid),
+        );
         if slot.is_stopped() {
             tracing::warn!(destination_uuid = %slot.destination_uuid, "relay forwarder: destination is stopped, refusing reconnect");
             return;
         }
+        let pending =
+            match accept_inbound_publish(&mut socket, &mut session, request_id, &mut queue).await {
+                Ok(p) => p,
+                Err(err) => {
+                    tracing::warn!(
+                        destination_uuid = %slot.destination_uuid,
+                        error = %err,
+                        "relay forwarder: failed to accept loopback publish"
+                    );
+                    return;
+                }
+            };
         let started = Instant::now();
         let validated = match self
             .guard
@@ -338,7 +359,12 @@ impl LoopbackForwarder {
         {
             Ok(v) => v,
             Err(reject) => {
-                self.fail(&slot, RelayResultCode::DestinationRejected, reject.label(), started);
+                self.fail(
+                    &slot,
+                    RelayResultCode::DestinationRejected,
+                    reject.label(),
+                    started,
+                );
                 return;
             }
         };
@@ -350,7 +376,8 @@ impl LoopbackForwarder {
             }
         };
         tracing::info!(destination_uuid = %slot.destination_uuid, "relay: destination publishing");
-        self.telemetry.start_latency(RelayResultCode::Ok, started.elapsed());
+        self.telemetry
+            .start_latency(RelayResultCode::Ok, started.elapsed());
         self.report(&slot, RelayResultCode::Ok);
         let code = self.pump(socket, session, pending, upstream, &slot).await;
         if let Some(code) = code {
@@ -369,7 +396,11 @@ impl LoopbackForwarder {
         let mut io = connect_upstream(&self.tls, dest).await?;
         let session = tokio::time::timeout(
             PUBLISH_TIMEOUT,
-            client_publish(&mut io, dest, slot.destination.secret.stream_key_unredacted()),
+            client_publish(
+                &mut io,
+                dest,
+                slot.destination.secret.stream_key_unredacted(),
+            ),
         )
         .await
         .map_err(|_| (RelayResultCode::Timeout, "publish timed out"))??;
@@ -461,12 +492,12 @@ impl LoopbackForwarder {
                 ServerSessionResult::UnhandleableMessageReceived(_) => {}
                 ServerSessionResult::RaisedEvent(event) => {
                     let out = match event {
-                        ServerSessionEvent::AudioDataReceived { data, timestamp, .. } => {
-                            upstream.session.publish_audio_data(data, timestamp, false)
-                        }
-                        ServerSessionEvent::VideoDataReceived { data, timestamp, .. } => {
-                            upstream.session.publish_video_data(data, timestamp, false)
-                        }
+                        ServerSessionEvent::AudioDataReceived {
+                            data, timestamp, ..
+                        } => upstream.session.publish_audio_data(data, timestamp, false),
+                        ServerSessionEvent::VideoDataReceived {
+                            data, timestamp, ..
+                        } => upstream.session.publish_video_data(data, timestamp, false),
                         ServerSessionEvent::StreamMetadataChanged { metadata, .. } => {
                             upstream.session.publish_metadata(&metadata)
                         }
@@ -504,11 +535,12 @@ struct Upstream {
     session: ClientSession,
 }
 
-/// ffmpeg side: server handshake, accept `connect`, wait for `publish(relay/<token>)`, accept
-/// it. Returns the session, any results produced after the publish accept, and the token.
+/// ffmpeg side: server handshake, accept `connect`, wait for `publish(relay/<token>)`.
+/// Returns the session, the pending publish `request_id`, any remaining queued results, and the
+/// token — without accepting the publish yet so the caller can validate the token first.
 async fn inbound_setup(
     socket: &mut TcpStream,
-) -> anyhow::Result<(ServerSession, Vec<ServerSessionResult>, String)> {
+) -> anyhow::Result<(ServerSession, u32, VecDeque<ServerSessionResult>, String)> {
     let leftover = server_handshake(socket).await?;
     let (mut session, initial) = ServerSession::new(ServerSessionConfig::new())?;
     let mut queue: VecDeque<ServerSessionResult> = initial.into();
@@ -539,19 +571,7 @@ async fn inbound_setup(
                     if app_name.trim_matches('/') != LOOPBACK_APP {
                         anyhow::bail!("loopback publish to an unexpected app");
                     }
-                    let mut rest: Vec<ServerSessionResult> = session.accept_request(request_id)?;
-                    rest.extend(queue.drain(..));
-                    // Write the accept responses now; media follows in the pump.
-                    let mut pending = Vec::new();
-                    for r in rest {
-                        match r {
-                            ServerSessionResult::OutboundResponse(p) => {
-                                socket.write_all(&p.bytes).await?;
-                            }
-                            other => pending.push(other),
-                        }
-                    }
-                    return Ok((session, pending, stream_key));
+                    return Ok((session, request_id, queue, stream_key));
                 }
                 ServerSessionResult::RaisedEvent(_) => {}
             }
@@ -562,6 +582,27 @@ async fn inbound_setup(
         }
         queue.extend(session.handle_input(&buf[..n])?);
     }
+}
+
+async fn accept_inbound_publish(
+    socket: &mut TcpStream,
+    session: &mut ServerSession,
+    request_id: u32,
+    queue: &mut VecDeque<ServerSessionResult>,
+) -> anyhow::Result<Vec<ServerSessionResult>> {
+    let mut rest: Vec<ServerSessionResult> = session.accept_request(request_id)?;
+    rest.extend(queue.drain(..));
+    // Write the accept responses now; media follows in the pump.
+    let mut pending = Vec::new();
+    for r in rest {
+        match r {
+            ServerSessionResult::OutboundResponse(p) => {
+                socket.write_all(&p.bytes).await?;
+            }
+            other => pending.push(other),
+        }
+    }
+    Ok(pending)
 }
 
 async fn server_handshake(socket: &mut TcpStream) -> anyhow::Result<Vec<u8>> {
@@ -595,13 +636,18 @@ async fn client_publish(
 ) -> Result<ClientSession, (RelayResultCode, &'static str)> {
     let hs_err = |_| (RelayResultCode::PublishRejected, "rtmp handshake failed");
     let mut handshake = Handshake::new(PeerType::Client);
-    let p0p1 = handshake.generate_outbound_p0_and_p1().map_err(|_| (RelayResultCode::PublishRejected, "rtmp handshake failed"))?;
+    let p0p1 = handshake
+        .generate_outbound_p0_and_p1()
+        .map_err(|_| (RelayResultCode::PublishRejected, "rtmp handshake failed"))?;
     io.write_all(&p0p1).await.map_err(hs_err)?;
     let mut buf = vec![0u8; 8192];
     let leftover = loop {
         let n = io.read(&mut buf).await.map_err(hs_err)?;
         if n == 0 {
-            return Err((RelayResultCode::PublishRejected, "upstream closed during handshake"));
+            return Err((
+                RelayResultCode::PublishRejected,
+                "upstream closed during handshake",
+            ));
         }
         match handshake
             .process_bytes(&buf[..n])
@@ -650,14 +696,20 @@ async fn client_publish(
                 ClientSessionResult::RaisedEvent(
                     ClientSessionEvent::ConnectionRequestRejected { .. },
                 ) => {
-                    return Err((RelayResultCode::PublishRejected, "connect rejected by platform"));
+                    return Err((
+                        RelayResultCode::PublishRejected,
+                        "connect rejected by platform",
+                    ));
                 }
                 _ => {}
             }
         }
         let n = io.read(&mut buf).await.map_err(hs_err)?;
         if n == 0 {
-            return Err((RelayResultCode::PublishRejected, "upstream closed before publish accepted"));
+            return Err((
+                RelayResultCode::PublishRejected,
+                "upstream closed before publish accepted",
+            ));
         }
         queue.extend(session.handle_input(&buf[..n]).map_err(rej)?);
     }
@@ -677,8 +729,12 @@ async fn connect_upstream(
     match dest.scheme {
         DialScheme::Rtmp => Ok(Box::new(tcp)),
         DialScheme::Rtmps => {
-            let name = rustls_pki_types::ServerName::try_from(dest.host.clone())
-                .map_err(|_| (RelayResultCode::DestinationRejected, "invalid tls server name"))?;
+            let name = rustls_pki_types::ServerName::try_from(dest.host.clone()).map_err(|_| {
+                (
+                    RelayResultCode::DestinationRejected,
+                    "invalid tls server name",
+                )
+            })?;
             let stream = tokio::time::timeout(
                 CONNECT_TIMEOUT,
                 tokio_rustls::TlsConnector::from(Arc::clone(tls)).connect(name, tcp),
@@ -698,7 +754,10 @@ pub async fn probe_destination(
     tls: &Arc<rustls::ClientConfig>,
     destination: &OpenedDestination,
 ) -> (RelayResultCode, &'static str) {
-    let dest = match guard.resolve(destination.secret.server_url_unredacted()).await {
+    let dest = match guard
+        .resolve(destination.secret.server_url_unredacted())
+        .await
+    {
         Ok(d) => d,
         Err(r) => return (RelayResultCode::DestinationRejected, r.label()),
     };

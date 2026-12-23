@@ -43,9 +43,8 @@ const HUB_CLIENT_MAX_RETRIES: u32 = 2;
 /// It must exceed the longest blocking call underneath it -- `(retries + 1)` per-RPC
 /// deadlines plus a connect -- so the inner deadline always fires first and reports the
 /// precise cause; this bound only catches a wedged connect or a hung token mint.
-pub const DEK_FETCH_TIMEOUT: Duration = Duration::from_secs(
-    DEFAULT_RPC_DEADLINE.as_secs() * (HUB_CLIENT_MAX_RETRIES as u64 + 1) + 8,
-);
+pub const DEK_FETCH_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_RPC_DEADLINE.as_secs() * (HUB_CLIENT_MAX_RETRIES as u64 + 1) + 8);
 
 /// Length of the server's one-time X25519 public key prefix in `sealed_dek`.
 const ENC_LEN: usize = 32;
@@ -238,7 +237,10 @@ mod tests {
     #[test]
     fn fetch_timeout_exceeds_every_inner_blocking_call() {
         let inner = DEFAULT_RPC_DEADLINE * (HUB_CLIENT_MAX_RETRIES + 1);
-        assert!(DEK_FETCH_TIMEOUT > inner, "{DEK_FETCH_TIMEOUT:?} <= {inner:?}");
+        assert!(
+            DEK_FETCH_TIMEOUT > inner,
+            "{DEK_FETCH_TIMEOUT:?} <= {inner:?}"
+        );
     }
 
     #[test]

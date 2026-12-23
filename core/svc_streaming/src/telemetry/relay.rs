@@ -89,9 +89,10 @@ impl RelayTelemetry {
 
     /// Bytes forwarded to one destination.
     pub fn bytes(&self, platform_code: i16, bytes: u64) {
-        self.inner
-            .bytes
-            .add(bytes, &[KeyValue::new("platform_code", i64::from(platform_code))]);
+        self.inner.bytes.add(
+            bytes,
+            &[KeyValue::new("platform_code", i64::from(platform_code))],
+        );
     }
 
     /// A destination was refused or stopped.
@@ -111,7 +112,10 @@ impl RelayTelemetry {
     /// Tokens metered for one interval (`kind` = relay|transcode, `outcome` = debited|
     /// would_debit|refused|error).
     pub fn tokens(&self, kind: &'static str, outcome: &'static str, tokens: f64) {
-        let attrs = [KeyValue::new("kind", kind), KeyValue::new("outcome", outcome)];
+        let attrs = [
+            KeyValue::new("kind", kind),
+            KeyValue::new("outcome", outcome),
+        ];
         self.inner.tokens.add(tokens, &attrs);
         self.inner.debits.add(1, &attrs);
     }
@@ -136,7 +140,12 @@ mod tests {
         t.key_unavailable(RelayResultCode::LegacySealRefused);
         t.tokens("relay", "would_debit", 0.5);
         provider.force_flush().unwrap_or_else(|e| panic!("{e}"));
-        let out = format!("{:?}", exporter.get_finished_metrics().unwrap_or_else(|e| panic!("{e}")));
+        let out = format!(
+            "{:?}",
+            exporter
+                .get_finished_metrics()
+                .unwrap_or_else(|e| panic!("{e}"))
+        );
         for name in [
             "streaming_relay_start_seconds",
             "streaming_relay_bytes_total",

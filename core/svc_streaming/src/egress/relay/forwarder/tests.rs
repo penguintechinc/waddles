@@ -15,7 +15,9 @@ struct Platform {
 }
 
 async fn spawn_platform() -> (SocketAddr, Arc<Platform>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap_or_else(|e| panic!("{e}"));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     let addr = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
     let state = Arc::new(Platform::default());
     let st = Arc::clone(&state);
@@ -57,9 +59,11 @@ async fn platform_conn(sock: &mut TcpStream, st: &Platform) -> anyhow::Result<()
                     queue.extend(session.accept_request(request_id)?);
                 }
                 ServerSessionResult::RaisedEvent(ServerSessionEvent::VideoDataReceived {
-                    data, ..
+                    data,
+                    ..
                 }) => {
-                    st.media_bytes.fetch_add(data.len() as u64, Ordering::SeqCst);
+                    st.media_bytes
+                        .fetch_add(data.len() as u64, Ordering::SeqCst);
                 }
                 _ => {}
             }
@@ -92,7 +96,9 @@ async fn fake_ffmpeg(
     let dest = ValidatedDestination {
         scheme: DialScheme::Rtmp,
         host: "127.0.0.1".into(),
-        addr: format!("127.0.0.1:{port}").parse().unwrap_or_else(|e| panic!("{e}")),
+        addr: format!("127.0.0.1:{port}")
+            .parse()
+            .unwrap_or_else(|e| panic!("{e}")),
         app: app.into(),
         tc_url: format!("rtmp://127.0.0.1:{port}/{app}"),
     };
@@ -106,13 +112,17 @@ async fn fake_ffmpeg(
             rml_rtmp::time::RtmpTimestamp::new(i as u32 * 33),
             false,
         ) {
-            io.write_all(&p.bytes).await.map_err(|_| (RelayResultCode::UpstreamLost, "write"))?;
+            io.write_all(&p.bytes)
+                .await
+                .map_err(|_| (RelayResultCode::UpstreamLost, "write"))?;
         }
     }
     Ok((io, session))
 }
 
-async fn forwarder(guard: DialGuard) -> (Arc<LoopbackForwarder>, mpsc::UnboundedReceiver<RelayEvent>) {
+async fn forwarder(
+    guard: DialGuard,
+) -> (Arc<LoopbackForwarder>, mpsc::UnboundedReceiver<RelayEvent>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let f = LoopbackForwarder::bind(
         guard,
@@ -139,16 +149,24 @@ async fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
 async fn loopback_url_carries_no_credential_and_media_reaches_the_platform_with_the_real_key() {
     let (platform_addr, platform) = spawn_platform().await;
     let (fwd, mut events) = forwarder(DialGuard::allow_loopback_for_tests()).await;
-    let pid = uuid::Uuid::new_v4().into();
-    let reg = fwd.register(pid, opened(1, format!("rtmp://127.0.0.1:{}/app", platform_addr.port())));
+    let pid = uuid::Uuid::new_v4();
+    let reg = fwd.register(
+        pid,
+        opened(1, format!("rtmp://127.0.0.1:{}/app", platform_addr.port())),
+    );
     assert!(reg.loopback_url.starts_with("rtmp://127.0.0.1:"));
     assert!(!reg.loopback_url.contains(STREAM_KEY));
     assert!(!reg.loopback_url.contains("/app"));
 
-    let (_io, _s) = fake_ffmpeg(&reg.loopback_url, 5).await.unwrap_or_else(|e| panic!("{e:?}"));
+    let (_io, _s) = fake_ffmpeg(&reg.loopback_url, 5)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(wait_until(|| platform.media_bytes.load(Ordering::SeqCst) > 0).await);
     assert_eq!(lock(&platform.keys).as_slice(), [STREAM_KEY.to_string()]);
-    assert!(reg.slot.bytes() > 0, "egress bytes are counted per destination");
+    assert!(
+        reg.slot.bytes() > 0,
+        "egress bytes are counted per destination"
+    );
     let ev = events.recv().await.unwrap_or_else(|| panic!("event"));
     assert_eq!(ev.code, RelayResultCode::Ok);
     assert_eq!(ev.destination_uuid, "dest-1");
@@ -158,28 +176,39 @@ async fn loopback_url_carries_no_credential_and_media_reaches_the_platform_with_
 async fn stopping_one_destination_cuts_only_it_and_refuses_reconnect() {
     let (platform_addr, platform) = spawn_platform().await;
     let (fwd, mut events) = forwarder(DialGuard::allow_loopback_for_tests()).await;
-    let pid = uuid::Uuid::new_v4().into();
+    let pid = uuid::Uuid::new_v4();
     let url = format!("rtmp://127.0.0.1:{}/app", platform_addr.port());
     let a = fwd.register(pid, opened(1, url.clone()));
     let b = fwd.register(pid, opened(2, url));
-    let (_ia, _sa) = fake_ffmpeg(&a.loopback_url, 2).await.unwrap_or_else(|e| panic!("{e:?}"));
-    let (mut ib, mut sb) = fake_ffmpeg(&b.loopback_url, 2).await.unwrap_or_else(|e| panic!("{e:?}"));
+    let (_ia, _sa) = fake_ffmpeg(&a.loopback_url, 2)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let (mut ib, mut sb) = fake_ffmpeg(&b.loopback_url, 2)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}"));
     assert!(wait_until(|| lock(&platform.keys).len() == 2).await);
     let _ = events.recv().await;
     let _ = events.recv().await;
 
     fwd.stop_destination(&a.slot, RelayResultCode::TokensExhausted);
     let ev = events.recv().await.unwrap_or_else(|| panic!("event"));
-    assert_eq!((ev.destination_id, ev.code), (1, RelayResultCode::TokensExhausted));
+    assert_eq!(
+        (ev.destination_id, ev.code),
+        (1, RelayResultCode::TokensExhausted)
+    );
     assert!(wait_until(|| platform.closed.load(Ordering::SeqCst) >= 1).await);
     assert!(a.slot.is_stopped() && !b.slot.is_stopped());
 
     // B keeps forwarding.
     let before = b.slot.bytes();
-    if let Ok(ClientSessionResult::OutboundResponse(p)) =
-        sb.publish_video_data(vec![0x17u8, 1, 0, 0, 0, 9, 9].into(), rml_rtmp::time::RtmpTimestamp::new(999), false)
-    {
-        ib.write_all(&p.bytes).await.unwrap_or_else(|e| panic!("{e}"));
+    if let Ok(ClientSessionResult::OutboundResponse(p)) = sb.publish_video_data(
+        vec![0x17u8, 1, 0, 0, 0, 9, 9].into(),
+        rml_rtmp::time::RtmpTimestamp::new(999),
+        false,
+    ) {
+        ib.write_all(&p.bytes)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
     }
     assert!(wait_until(|| b.slot.bytes() > before).await);
 
@@ -192,7 +221,11 @@ async fn stopping_one_destination_cuts_only_it_and_refuses_reconnect() {
 #[tokio::test]
 async fn unknown_token_is_refused() {
     let (fwd, _events) = forwarder(DialGuard::allow_loopback_for_tests()).await;
-    let url = format!("rtmp://127.0.0.1:{}/relay/{}", fwd.local_addr().port(), "0".repeat(64));
+    let url = format!(
+        "rtmp://127.0.0.1:{}/relay/{}",
+        fwd.local_addr().port(),
+        "0".repeat(64)
+    );
     assert!(fake_ffmpeg(&url, 1).await.is_err());
 }
 
@@ -201,8 +234,11 @@ async fn non_global_destination_is_rejected_at_dial_time_without_connecting() {
     let (platform_addr, platform) = spawn_platform().await;
     // Production guard: a loopback / private destination is refused even though it is live.
     let (fwd, mut events) = forwarder(DialGuard::system()).await;
-    let pid = uuid::Uuid::new_v4().into();
-    let reg = fwd.register(pid, opened(3, format!("rtmp://127.0.0.1:{}/app", platform_addr.port())));
+    let pid = uuid::Uuid::new_v4();
+    let reg = fwd.register(
+        pid,
+        opened(3, format!("rtmp://127.0.0.1:{}/app", platform_addr.port())),
+    );
     let _ = fake_ffmpeg(&reg.loopback_url, 1).await;
     let ev = events.recv().await.unwrap_or_else(|| panic!("event"));
     assert_eq!(ev.code, RelayResultCode::DestinationRejected);

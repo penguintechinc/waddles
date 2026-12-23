@@ -267,7 +267,10 @@ impl<R: SecretResolver> RelaySink<R> {
         // Re-validate + IP-pin immediately before dial (DNS-rebinding/TOCTOU defense). A
         // loopback-forwarder target is our own 127.0.0.1 listener: the forwarder re-validates
         // the REAL destination at its own dial time (`forwarder`/`dial`), so it is not pinned.
-        let pinned = if matches!(target_spec.url_secret_ref, crate::store::SecretRef::Loopback { .. }) {
+        let pinned = if matches!(
+            target_spec.url_secret_ref,
+            crate::store::SecretRef::Loopback { .. }
+        ) {
             resolved.raw_url_unredacted().to_string()
         } else {
             self.guard

@@ -81,7 +81,11 @@ mod tests {
 
     #[tokio::test]
     async fn every_retired_route_answers_410_with_a_pointer() {
-        for resp in [list_targets().await, add_target().await, remove_target().await] {
+        for resp in [
+            list_targets().await,
+            add_target().await,
+            remove_target().await,
+        ] {
             assert_eq!(resp.status(), StatusCode::GONE);
             let body = resp
                 .into_body()

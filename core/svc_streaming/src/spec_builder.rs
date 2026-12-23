@@ -209,10 +209,12 @@ pub fn plan_relay_outputs(
                 source,
             }
         })?;
-    let (protocol, choice) = resolve_target_choice(default_choice, "rtmp", None, None)
-        .map_err(|source| PlanError::Config {
-            config_id: config.id,
-            source,
+    let (protocol, choice) =
+        resolve_target_choice(default_choice, "rtmp", None, None).map_err(|source| {
+            PlanError::Config {
+                config_id: config.id,
+                source,
+            }
         })?;
     let planned = loopback_urls
         .iter()

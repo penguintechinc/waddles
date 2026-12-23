@@ -122,13 +122,16 @@ impl From<SecretRefDto> for SecretRef {
     }
 }
 
-
 /// `POST .../configs/{id}/targets` request body. Deliberately has no
 /// `forward_url`/`url` field: only a [`SecretRefDto`] is accepted, so a
 /// caller can never submit an inline `rtmp://...key` destination --
 /// `#[serde(deny_unknown_fields)]` rejects any extra field (e.g. a raw
 /// `forward_url`), and `SecretRefDto`'s tagged-enum shape rejects a bare
 /// URL string even under the right field name.
+#[allow(
+    dead_code,
+    reason = "retained for OpenAPI schema compatibility while /targets returns 410 Gone"
+)]
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddTargetRequest {

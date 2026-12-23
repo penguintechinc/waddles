@@ -222,8 +222,11 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// provider built with purpose `stream-relay`; tests: a fixed key.
 pub trait RelayKeySource: Send + Sync {
     /// The key for `tenant_id` at `dek_version`, or a secret-free reason.
-    fn relay_key<'a>(&'a self, tenant_id: &'a str, dek_version: u32)
-        -> BoxFuture<'a, Result<Dek, String>>;
+    fn relay_key<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        dek_version: u32,
+    ) -> BoxFuture<'a, Result<Dek, String>>;
 }
 
 impl<D: DekProvider> RelayKeySource for D {
@@ -255,10 +258,17 @@ pub fn open_field(
         .decode(wire_b64.trim())
         .map_err(|_| "not base64")?;
     let aad = build_aad(
-        &[AAD_DOMAIN, tenant_uuid, community_uuid, destination_uuid, field],
+        &[
+            AAD_DOMAIN,
+            tenant_uuid,
+            community_uuid,
+            destination_uuid,
+            field,
+        ],
         dek_version,
     );
-    let plain = Zeroizing::new(open_with_subkey(key, &envelope, &aad).map_err(|e| e.result_label())?);
+    let plain =
+        Zeroizing::new(open_with_subkey(key, &envelope, &aad).map_err(|e| e.result_label())?);
     let text = std::str::from_utf8(&plain).map_err(|_| "not utf-8")?;
     Ok(Zeroizing::new(text.to_string()))
 }
@@ -283,7 +293,11 @@ pub async fn community_relay_ctx(
         }
     };
     let Some(row) = db
-        .query_one_raw(Statement::from_sql_and_values(backend, sql, [community_id.into()]))
+        .query_one_raw(Statement::from_sql_and_values(
+            backend,
+            sql,
+            [community_id.into()],
+        ))
         .await?
     else {
         return Ok(None);
@@ -480,8 +494,26 @@ mod tests {
         );
         // Wrong field binding or version must not open.
         let wire = v["wire"].as_str().unwrap_or_default();
-        assert!(open_field(&key, wire, parts[1], parts[2], parts[3], FIELD_SERVER_URL, dek_version).is_err());
-        assert!(open_field(&key, wire, parts[1], parts[2], parts[3], parts[4], dek_version + 1).is_err());
+        assert!(open_field(
+            &key,
+            wire,
+            parts[1],
+            parts[2],
+            parts[3],
+            FIELD_SERVER_URL,
+            dek_version
+        )
+        .is_err());
+        assert!(open_field(
+            &key,
+            wire,
+            parts[1],
+            parts[2],
+            parts[3],
+            parts[4],
+            dek_version + 1
+        )
+        .is_err());
     }
 
     #[test]
@@ -504,16 +536,40 @@ mod tests {
         ];
         for c in all {
             let v = i32::from(c.code());
-            assert!(T::try_from(v).is_ok() && v != T::Unspecified as i32, "{c:?}");
+            assert!(
+                T::try_from(v).is_ok() && v != T::Unspecified as i32,
+                "{c:?}"
+            );
         }
         assert_eq!(i32::from(RelayResultCode::Ok.code()), T::Ok as i32);
-        assert_eq!(i32::from(RelayResultCode::LegacySealRefused.code()), T::KeyReentryRequired as i32);
-        assert_eq!(i32::from(RelayResultCode::DestinationRejected.code()), T::Blocked as i32);
-        assert_eq!(i32::from(RelayResultCode::Timeout.code()), T::Timeout as i32);
-        assert_eq!(i32::from(RelayResultCode::PublishRejected.code()), T::AuthRejected as i32);
-        assert_eq!(i32::from(RelayResultCode::ConnectFailed.code()), T::Unreachable as i32);
-        assert_eq!(i32::from(RelayResultCode::KeyUnavailable.code()), T::KeyUnavailable as i32);
-        assert_eq!(i32::from(RelayResultCode::NotFound.code()), T::NotFound as i32);
+        assert_eq!(
+            i32::from(RelayResultCode::LegacySealRefused.code()),
+            T::KeyReentryRequired as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::DestinationRejected.code()),
+            T::Blocked as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::Timeout.code()),
+            T::Timeout as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::PublishRejected.code()),
+            T::AuthRejected as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::ConnectFailed.code()),
+            T::Unreachable as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::KeyUnavailable.code()),
+            T::KeyUnavailable as i32
+        );
+        assert_eq!(
+            i32::from(RelayResultCode::NotFound.code()),
+            T::NotFound as i32
+        );
     }
 
     #[test]
@@ -527,7 +583,10 @@ mod tests {
     impl RelayKeySource for FixedKey {
         fn relay_key<'a>(&'a self, _t: &'a str, _v: u32) -> BoxFuture<'a, Result<Dek, String>> {
             let k = self.0;
-            Box::pin(async move { k.map(Zeroizing::new).ok_or_else(|| "broker down".to_string()) })
+            Box::pin(async move {
+                k.map(Zeroizing::new)
+                    .ok_or_else(|| "broker down".to_string())
+            })
         }
     }
 
@@ -543,7 +602,9 @@ mod tests {
     }
 
     async fn db_with(rows: &[(i32, &str, i16, bool)]) -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:").await.unwrap_or_else(|e| panic!("{e}"));
+        let db = Database::connect("sqlite::memory:")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
         db.execute_unprepared(
             "CREATE TABLE streaming_destinations (id INTEGER PRIMARY KEY, public_id TEXT NOT NULL, \
              config_id INTEGER NOT NULL, rtmp_url_enc TEXT NOT NULL, stream_key_enc TEXT NOT NULL, \
@@ -593,13 +654,27 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_seal_is_skipped_loudly_and_others_open() {
-        let db = db_with(&[(1, "d-1", 1, true), (2, "d-2", 2, true), (3, "d-3", 2, false)]).await;
-        let load = load_relay_destinations(&db, &FixedKey(Some(KEY)), 1, &ctx(false), &RelayTelemetry::shared())
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let db = db_with(&[
+            (1, "d-1", 1, true),
+            (2, "d-2", 2, true),
+            (3, "d-3", 2, false),
+        ])
+        .await;
+        let load = load_relay_destinations(
+            &db,
+            &FixedKey(Some(KEY)),
+            1,
+            &ctx(false),
+            &RelayTelemetry::shared(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(load.opened.len(), 1);
         assert_eq!(load.opened[0].destination_uuid, "d-2");
-        assert_eq!(load.opened[0].secret.stream_key_unredacted(), "live_sk_secret_2");
+        assert_eq!(
+            load.opened[0].secret.stream_key_unredacted(),
+            "live_sk_secret_2"
+        );
         assert_eq!(load.refused.len(), 1);
         assert_eq!(load.refused[0].code, RelayResultCode::LegacySealRefused);
         assert_eq!(result_code(&db, 1).await, Some(8)); // KEY_REENTRY_REQUIRED
@@ -609,9 +684,15 @@ mod tests {
     #[tokio::test]
     async fn broker_down_skips_every_destination_without_fallback() {
         let db = db_with(&[(1, "d-1", 2, true)]).await;
-        let load = load_relay_destinations(&db, &FixedKey(None), 1, &ctx(true), &RelayTelemetry::shared())
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let load = load_relay_destinations(
+            &db,
+            &FixedKey(None),
+            1,
+            &ctx(true),
+            &RelayTelemetry::shared(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
         assert!(load.opened.is_empty());
         assert_eq!(load.refused[0].code, RelayResultCode::KeyUnavailable);
         assert_eq!(result_code(&db, 1).await, Some(4)); // KEY_UNAVAILABLE
@@ -620,37 +701,66 @@ mod tests {
     #[tokio::test]
     async fn wrong_key_is_a_decrypt_failure() {
         let db = db_with(&[(1, "d-1", 2, true)]).await;
-        let load = load_relay_destinations(&db, &FixedKey(Some([8u8; 32])), 1, &ctx(true), &RelayTelemetry::shared())
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let load = load_relay_destinations(
+            &db,
+            &FixedKey(Some([8u8; 32])),
+            1,
+            &ctx(true),
+            &RelayTelemetry::shared(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(load.refused[0].code, RelayResultCode::DecryptFailed);
     }
 
     #[tokio::test]
     async fn free_community_cap_refuses_extras_oldest_kept_premium_uncapped() {
         let rows: Vec<(i32, String)> = (1..=5).map(|i| (i, format!("d-{i}"))).collect();
-        let spec: Vec<(i32, &str, i16, bool)> =
-            rows.iter().map(|(i, u)| (*i, u.as_str(), 2, true)).collect();
+        let spec: Vec<(i32, &str, i16, bool)> = rows
+            .iter()
+            .map(|(i, u)| (*i, u.as_str(), 2, true))
+            .collect();
         let db = db_with(&spec).await;
-        let load = load_relay_destinations(&db, &FixedKey(Some(KEY)), 1, &ctx(false), &RelayTelemetry::shared())
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
-        let kept: Vec<&str> = load.opened.iter().map(|d| d.destination_uuid.as_str()).collect();
+        let load = load_relay_destinations(
+            &db,
+            &FixedKey(Some(KEY)),
+            1,
+            &ctx(false),
+            &RelayTelemetry::shared(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        let kept: Vec<&str> = load
+            .opened
+            .iter()
+            .map(|d| d.destination_uuid.as_str())
+            .collect();
         assert_eq!(kept, ["d-1", "d-2", "d-3"]);
         assert_eq!(load.refused.len(), 2);
-        assert!(load.refused.iter().all(|r| r.code == RelayResultCode::CapExceeded));
+        assert!(load
+            .refused
+            .iter()
+            .all(|r| r.code == RelayResultCode::CapExceeded));
         assert_eq!(result_code(&db, 5).await, Some(7)); // BLOCKED
 
         let db = db_with(&spec).await;
-        let load = load_relay_destinations(&db, &FixedKey(Some(KEY)), 1, &ctx(true), &RelayTelemetry::shared())
-            .await
-            .unwrap_or_else(|e| panic!("{e}"));
+        let load = load_relay_destinations(
+            &db,
+            &FixedKey(Some(KEY)),
+            1,
+            &ctx(true),
+            &RelayTelemetry::shared(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(load.opened.len(), 5);
     }
 
     #[tokio::test]
     async fn community_ctx_resolves_uuids_and_tier() {
-        let db = Database::connect("sqlite::memory:").await.unwrap_or_else(|e| panic!("{e}"));
+        let db = Database::connect("sqlite::memory:")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
         db.execute_unprepared(
             "CREATE TABLE tenants (id INTEGER PRIMARY KEY, slug TEXT, public_id TEXT); \
              CREATE TABLE communities (id INTEGER PRIMARY KEY, tenant_id INTEGER, public_id TEXT, is_premium BOOLEAN); \
@@ -659,7 +769,9 @@ mod tests {
         )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-        let c = community_relay_ctx(&db, 9).await.unwrap_or_else(|e| panic!("{e}"));
+        let c = community_relay_ctx(&db, 9)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             c,
             Some(CommunityRelayCtx {
@@ -670,7 +782,17 @@ mod tests {
                 is_premium: true
             })
         );
-        assert_eq!(community_relay_ctx(&db, 10).await.unwrap_or_else(|e| panic!("{e}")), None);
-        assert_eq!(community_relay_ctx(&db, 99).await.unwrap_or_else(|e| panic!("{e}")), None);
+        assert_eq!(
+            community_relay_ctx(&db, 10)
+                .await
+                .unwrap_or_else(|e| panic!("{e}")),
+            None
+        );
+        assert_eq!(
+            community_relay_ctx(&db, 99)
+                .await
+                .unwrap_or_else(|e| panic!("{e}")),
+            None
+        );
     }
 }

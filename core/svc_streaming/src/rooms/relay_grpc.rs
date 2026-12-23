@@ -37,7 +37,11 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(25);
 #[async_trait]
 pub trait DestinationTester: Send + Sync {
     /// Tests `destination_uuid` of `community_uuid`; returns the outcome and a closed label.
-    async fn test(&self, community_uuid: &str, destination_uuid: &str) -> (RelayResultCode, &'static str);
+    async fn test(
+        &self,
+        community_uuid: &str,
+        destination_uuid: &str,
+    ) -> (RelayResultCode, &'static str);
 }
 
 static TESTER: OnceLock<Arc<dyn DestinationTester>> = OnceLock::new();
@@ -91,10 +95,14 @@ impl RelayService for RelayGrpc {
             uuid::Uuid::parse_str(&req.community_uuid),
             uuid::Uuid::parse_str(&req.destination_uuid),
         ) else {
-            return Err(Status::invalid_argument("community_uuid and destination_uuid must be UUIDs"));
+            return Err(Status::invalid_argument(
+                "community_uuid and destination_uuid must be UUIDs",
+            ));
         };
         let Some(tester) = &self.tester else {
-            return Err(Status::unavailable("relay destination testing is not configured"));
+            return Err(Status::unavailable(
+                "relay destination testing is not configured",
+            ));
         };
         let span = tracing::info_span!("relay.test_destination", destination_uuid = %destination);
         let (code, message) = tracing::Instrument::instrument(
@@ -121,8 +129,11 @@ pub struct DbDestinationTester {
 }
 
 /// Lazy DB-connection factory (the process-wide pooled connection in production).
-pub type DbFactory =
-    Arc<dyn Fn() -> futures::future::BoxFuture<'static, anyhow::Result<DatabaseConnection>> + Send + Sync>;
+pub type DbFactory = Arc<
+    dyn Fn() -> futures::future::BoxFuture<'static, anyhow::Result<DatabaseConnection>>
+        + Send
+        + Sync,
+>;
 
 impl DbDestinationTester {
     /// Builds a tester over a lazy DB-connection factory; the relay flag is read from its env
@@ -149,7 +160,11 @@ impl DbDestinationTester {
         self
     }
 
-    async fn run(&self, community_uuid: &str, destination_uuid: &str) -> (RelayResultCode, &'static str) {
+    async fn run(
+        &self,
+        community_uuid: &str,
+        destination_uuid: &str,
+    ) -> (RelayResultCode, &'static str) {
         if !(self.flag)() {
             return (RelayResultCode::RelayDisabled, "relay is disabled");
         }
@@ -157,7 +172,10 @@ impl DbDestinationTester {
             Ok(db) => db,
             Err(err) => {
                 tracing::error!(error = %err, "relay test: no database connection");
-                return (RelayResultCode::KeyUnavailable, "destination store unavailable");
+                return (
+                    RelayResultCode::KeyUnavailable,
+                    "destination store unavailable",
+                );
             }
         };
         let Some(row) = find_owned_destination(&db, community_uuid, destination_uuid).await else {
@@ -188,10 +206,17 @@ impl DbDestinationTester {
 
 #[async_trait]
 impl DestinationTester for DbDestinationTester {
-    async fn test(&self, community_uuid: &str, destination_uuid: &str) -> (RelayResultCode, &'static str) {
+    async fn test(
+        &self,
+        community_uuid: &str,
+        destination_uuid: &str,
+    ) -> (RelayResultCode, &'static str) {
         match tokio::time::timeout(TEST_TIMEOUT, self.run(community_uuid, destination_uuid)).await {
             Ok(r) => r,
-            Err(_) => (RelayResultCode::Timeout, closed_message(RelayResultCode::Timeout)),
+            Err(_) => (
+                RelayResultCode::Timeout,
+                closed_message(RelayResultCode::Timeout),
+            ),
         }
     }
 }
@@ -203,7 +228,9 @@ pub fn closed_message(code: RelayResultCode) -> &'static str {
         RelayResultCode::Ok => "connected",
         RelayResultCode::ConnectFailed | RelayResultCode::UpstreamLost => "destination unreachable",
         RelayResultCode::PublishRejected => "destination rejected the stream key",
-        RelayResultCode::KeyUnavailable | RelayResultCode::DecryptFailed => "destination key unavailable",
+        RelayResultCode::KeyUnavailable | RelayResultCode::DecryptFailed => {
+            "destination key unavailable"
+        }
         RelayResultCode::Timeout => "destination timed out",
         RelayResultCode::NotFound => "destination not found",
         RelayResultCode::DestinationRejected => "destination address is not allowed",
@@ -227,7 +254,11 @@ async fn find_owned_destination(
         _ => "SELECT id FROM communities WHERE CAST(public_id AS TEXT) = ?",
     };
     let community_id: i32 = db
-        .query_one_raw(Statement::from_sql_and_values(backend, sql, [community_uuid.into()]))
+        .query_one_raw(Statement::from_sql_and_values(
+            backend,
+            sql,
+            [community_uuid.into()],
+        ))
         .await
         .ok()??
         .try_get("", "id")

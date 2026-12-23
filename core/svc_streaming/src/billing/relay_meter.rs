@@ -30,7 +30,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::watch;
 
-use crate::billing::token_ledger::{TokenDebitResult, TokenLedgerClient, REASON_INSUFFICIENT_BALANCE};
+use crate::billing::token_ledger::{
+    TokenDebitResult, TokenLedgerClient, REASON_INSUFFICIENT_BALANCE,
+};
 use crate::egress::relay::forwarder::{LoopbackForwarder, RelaySlot};
 use crate::pipeline::model::PipelineId;
 use crate::relay_keys::RelayResultCode;
@@ -93,7 +95,10 @@ impl RateCard {
         Self {
             net_per_gb: pick(self.net_per_gb, Self::DEFAULT.net_per_gb),
             cpu_per_vcpu_hour: pick(self.cpu_per_vcpu_hour, Self::DEFAULT.cpu_per_vcpu_hour),
-            gpu_per_session_hour: pick(self.gpu_per_session_hour, Self::DEFAULT.gpu_per_session_hour),
+            gpu_per_session_hour: pick(
+                self.gpu_per_session_hour,
+                Self::DEFAULT.gpu_per_session_hour,
+            ),
         }
     }
 }
@@ -138,7 +143,12 @@ impl MeterKind {
 
 /// Stable debit idempotency key: `{kind}:{session}:{subject}:{interval}` (no timestamp).
 #[must_use]
-pub fn idempotency_key(kind: MeterKind, session_id: &str, subject: &str, interval_index: u64) -> String {
+pub fn idempotency_key(
+    kind: MeterKind,
+    session_id: &str,
+    subject: &str,
+    interval_index: u64,
+) -> String {
     format!("{}:{session_id}:{subject}:{interval_index}", kind.label())
 }
 
@@ -342,7 +352,11 @@ pub struct Meter {
 impl Meter {
     /// Builds a meter.
     #[must_use]
-    pub fn new(cfg: MeterConfig, debiter: Arc<dyn TokenDebiter>, telemetry: RelayTelemetry) -> Self {
+    pub fn new(
+        cfg: MeterConfig,
+        debiter: Arc<dyn TokenDebiter>,
+        telemetry: RelayTelemetry,
+    ) -> Self {
         Self {
             cfg,
             debiter,
@@ -414,7 +428,13 @@ impl Meter {
             .await;
         if result.ok {
             exhausted().remove(&ctx.community_id);
-            tracing::debug!(kind = kind.label(), subject, interval_index, tokens = whole, "metering: debited");
+            tracing::debug!(
+                kind = kind.label(),
+                subject,
+                interval_index,
+                tokens = whole,
+                "metering: debited"
+            );
             self.telemetry.tokens(kind.label(), "debited", whole as f64);
             MeterOutcome::Debited(whole)
         } else if result.blocked_reason.as_deref() == Some(REASON_INSUFFICIENT_BALANCE) {
@@ -454,8 +474,13 @@ impl Meter {
         cpu_delta: f64,
     ) -> Vec<(String, MeterOutcome)> {
         let live: Vec<&Arc<RelaySlot>> = slots.iter().filter(|s| !s.is_stopped()).collect();
-        let share = if live.is_empty() { 0.0 } else { cpu_delta / live.len() as f64 };
+        let share = if live.is_empty() {
+            0.0
+        } else {
+            cpu_delta / live.len() as f64
+        };
         let mut out = Vec::with_capacity(live.len());
+        let mut any_refused = false;
         for slot in live {
             let entry = state
                 .entry(slot.destination_uuid.clone())
@@ -468,12 +493,22 @@ impl Meter {
             };
             entry.0 = now;
             let outcome = self
-                .settle(ctx, MeterKind::Relay, &slot.destination_uuid, &mut entry.1, usage)
+                .settle(
+                    ctx,
+                    MeterKind::Relay,
+                    &slot.destination_uuid,
+                    &mut entry.1,
+                    usage,
+                )
                 .await;
             if outcome == MeterOutcome::Refused {
+                any_refused = true;
                 forwarder.stop_destination(slot, RelayResultCode::TokensExhausted);
             }
             out.push((slot.destination_uuid.clone(), outcome));
+        }
+        if any_refused {
+            exhausted().insert(ctx.community_id);
         }
         out
     }

@@ -188,11 +188,19 @@ pub struct CliConfig {
     pub token_rate_net_per_gb: f64,
 
     /// Rate card: tokens per vCPU-hour (ffmpeg process CPU time).
-    #[arg(long, env = "RELAY_TOKEN_RATE_CPU_PER_VCPU_HOUR", default_value_t = 2.0)]
+    #[arg(
+        long,
+        env = "RELAY_TOKEN_RATE_CPU_PER_VCPU_HOUR",
+        default_value_t = 2.0
+    )]
     pub token_rate_cpu_per_vcpu_hour: f64,
 
     /// Rate card: tokens per GPU-encode-session-hour.
-    #[arg(long, env = "RELAY_TOKEN_RATE_GPU_PER_SESSION_HOUR", default_value_t = 10.0)]
+    #[arg(
+        long,
+        env = "RELAY_TOKEN_RATE_GPU_PER_SESSION_HOUR",
+        default_value_t = 10.0
+    )]
     pub token_rate_gpu_per_session_hour: f64,
 
     /// Metering/debit interval in seconds (default 5 minutes).

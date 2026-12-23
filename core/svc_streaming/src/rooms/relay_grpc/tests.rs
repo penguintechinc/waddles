@@ -1,8 +1,8 @@
 use super::*;
 use crate::egress::relay::forwarder::default_tls_config;
+use base64::Engine as _;
 use bundle_host_crypto::envelope::{build_aad, seal_with_subkey};
 use bundle_host_crypto::Dek;
-use base64::Engine as _;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use sea_orm::Database;
 use serde_json::json;
@@ -34,7 +34,9 @@ fn seal(dest: &str, field: &str, value: &str) -> String {
 }
 
 async fn seeded() -> DatabaseConnection {
-    let db = Database::connect("sqlite::memory:").await.unwrap_or_else(|e| panic!("{e}"));
+    let db = Database::connect("sqlite::memory:")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     let url = seal(DEST_OK, "server_url", "rtmp://127.0.0.1:1935/app");
     let key = seal(DEST_OK, "stream_key", "live_sk_grpc_test");
     db.execute_unprepared(&format!(
@@ -95,7 +97,9 @@ async fn opened_destination_is_validated_at_dial_time_and_the_result_persisted()
 #[tokio::test]
 async fn legacy_seal_requires_key_reentry() {
     let db = seeded().await;
-    let (code, _) = tester(db.clone(), || true).test(COMMUNITY, DEST_LEGACY).await;
+    let (code, _) = tester(db.clone(), || true)
+        .test(COMMUNITY, DEST_LEGACY)
+        .await;
     assert_eq!(code, RelayResultCode::LegacySealRefused);
     assert_eq!(last_code(&db, 2).await, Some(8));
 }
@@ -103,7 +107,9 @@ async fn legacy_seal_requires_key_reentry() {
 #[tokio::test]
 async fn another_communitys_destination_is_not_found_and_untouched() {
     let db = seeded().await;
-    let (code, _) = tester(db.clone(), || true).test(OTHER_COMMUNITY, DEST_OK).await;
+    let (code, _) = tester(db.clone(), || true)
+        .test(OTHER_COMMUNITY, DEST_OK)
+        .await;
     assert_eq!(code, RelayResultCode::NotFound);
     assert_eq!(last_code(&db, 1).await, None);
     let (code, _) = tester(db.clone(), || true)
@@ -124,7 +130,8 @@ const KID: &str = "k1";
 const SUB: &str = "spiffe://penguintech.io/test/hub-api";
 
 fn verifier(pub_pem: &str) -> Arc<ServiceJwtVerifier> {
-    let keys = ServiceJwtVerifier::keys_from_pem([(KID, pub_pem)]).unwrap_or_else(|e| panic!("{e}"));
+    let keys =
+        ServiceJwtVerifier::keys_from_pem([(KID, pub_pem)]).unwrap_or_else(|e| panic!("{e}"));
     Arc::new(ServiceJwtVerifier::new(
         keys,
         "waddlebot-internal",
@@ -166,7 +173,9 @@ fn req(token: Option<&str>, api_version: &str) -> Request<TestDestinationRequest
     if let Some(t) = token {
         r.metadata_mut().insert(
             "authorization",
-            format!("Bearer {t}").parse().unwrap_or_else(|e| panic!("{e:?}")),
+            format!("Bearer {t}")
+                .parse()
+                .unwrap_or_else(|e| panic!("{e:?}")),
         );
     }
     r
@@ -182,7 +191,10 @@ async fn rpc_requires_the_relay_test_scope_and_v1() {
         .await
         .unwrap_or_else(|e| panic!("{e}"))
         .into_inner();
-    assert_eq!(ok.result_code, super::super::grpc::pb::TestDestinationResult::Ok as i32);
+    assert_eq!(
+        ok.result_code,
+        super::super::grpc::pb::TestDestinationResult::Ok as i32
+    );
     assert_eq!(ok.message, "connected");
 
     let denied = svc
@@ -192,7 +204,11 @@ async fn rpc_requires_the_relay_test_scope_and_v1() {
         .map(|s| s.code());
     assert_eq!(denied, Some(tonic::Code::PermissionDenied));
 
-    let missing = svc.test_destination(req(None, "v1")).await.err().map(|s| s.code());
+    let missing = svc
+        .test_destination(req(None, "v1"))
+        .await
+        .err()
+        .map(|s| s.code());
     assert_eq!(missing, Some(tonic::Code::Unauthenticated));
 
     let version = svc

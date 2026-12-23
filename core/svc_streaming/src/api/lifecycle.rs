@@ -405,6 +405,10 @@ static RUN_SESSIONS: LazyLock<Mutex<RunState>> =
 /// every start for free replays. The actor is part of the key so one member's admission can never
 /// satisfy another's (hub-api additionally rejects a key replayed by a different actor, and any
 /// replay older than its short TTL).
+#[allow(
+    dead_code,
+    reason = "retained for admission-key contract tests and docs"
+)]
 pub fn admission_idempotency_key(
     community_id: i32,
     config_id: i32,
@@ -624,7 +628,14 @@ pub async fn start(
         };
         if transcode_applied {
             if let (Some((actor, admission)), Some(community_uuid)) = (claimed, community_uuid) {
-                spawn_transcode_meter(&state, handle.id, community_id, community_uuid, actor, &admission.id);
+                spawn_transcode_meter(
+                    &state,
+                    handle.id,
+                    community_id,
+                    community_uuid,
+                    actor,
+                    &admission.id,
+                );
             }
         }
         let status = engine.status(handle.id).await.map_err(map_pipeline_error)?;
@@ -658,7 +669,12 @@ fn spawn_transcode_meter(
     let stop = crate::billing::relay_meter::register_meter_stop(pipeline_id);
     let gpu = state.gpu_encode;
     tokio::spawn(crate::billing::relay_meter::run_transcode_meter(
-        meter, pipeline_id, ctx, cpu, gpu, stop,
+        meter,
+        pipeline_id,
+        ctx,
+        cpu,
+        gpu,
+        stop,
     ));
 }
 
