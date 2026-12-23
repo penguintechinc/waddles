@@ -429,6 +429,8 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
             gs_sessions: std::sync::Arc::new(super::gameserver_net::SessionTable::default()),
             identity: self.identity.clone(),
             ai: self.ai.clone(),
+            tier_source: self.tier_source.clone(),
+            tenant_tier_override: self.tenant_tier_override,
             ai_deadline: self.ai_deadline,
             media: self.media.clone(),
             media_deadline: self.media_deadline,

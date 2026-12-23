@@ -6178,16 +6178,15 @@ mod tests {
             }
         }
 
-        let (connections, _) = registry_capturing_invoke(pong()).await;
-        let mut deps = test_deps(FakeSpineOps::default(), connections);
+        let mut deps = test_deps(FakeSpineOps::default(), Arc::new(ConnectionRegistry::new()));
         deps.call_timeout_ms = 2_000;
         assert_eq!(effective_invoke_timeout_ms(&deps, 1).await, 2_000);
 
         let snap = Arc::new(bundle_capability_gate::InMemoryGrantSnapshot::new());
         snap.set(
             bundle_capability_gate::GrantScopeKey {
-                tenant_id: TENANT_ID,
-                community_id: COMMUNITY_ID,
+                tenant_id: deps.tenant_id,
+                community_id: deps.community_id,
                 app_id: deps.app_id.clone(),
                 app_version: 1,
             },

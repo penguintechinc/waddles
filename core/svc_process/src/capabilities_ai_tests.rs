@@ -888,7 +888,7 @@ async fn per_tenant_sub_semaphore_prevents_single_tenant_starvation() {
 
     // Global slot #2 is still available for tenant 2!
     let fast_backend = ScriptedBackend::replying("tenant2-ok");
-    let caps_t2 = {
+    let caps_t2: StageCapabilities = {
         let mut s = wired.clone();
         s.backend = Arc::clone(&fast_backend) as Arc<dyn AiBackend>;
         let snapshot = InMemoryGrantSnapshot::new();
