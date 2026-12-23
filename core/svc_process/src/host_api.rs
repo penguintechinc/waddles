@@ -931,11 +931,9 @@ pub type ShutdownReceiver = oneshot::Receiver<()>;
 /// unregistered. Teardown ([`Self::remove`]) removes only its own id, so a
 /// session's close can never clear another session's registration. The
 /// connected-executor count is the live map size ([`Self::live_count`]).
-/// [`Self::active`] picks a live session to dispatch over -- **newest wins**
-/// (highest allocated id still reporting `!is_closed()`), preserving this
-/// landing's prior single-executor-replica behavior; TODO(M4+) is
-/// round-robin across all held connections once a replica legitimately
-/// holds more than one. The zero-executor watchdog and `/health` readiness
+/// [`Self::active`] picks a live session (newest wins), while
+/// [`Self::pick_dispatch`] and [`Self::pick_dispatch_for_app`]
+/// round-robin across all live connections. The zero-executor watchdog and `/health` readiness
 /// both read through `active`/`live_count`, so they observe exactly the
 /// same live set dispatch does.
 #[derive(Default)]
@@ -1204,7 +1202,7 @@ const ZERO_EXECUTOR_WATCHDOG_PERIOD: Duration = Duration::from_secs(60);
 /// fires when work is actually waiting to dispatch, so an idle stage with
 /// zero executors and nothing queued would otherwise go unlogged
 /// indefinitely. Runs for the lifetime of the process -- like
-/// `run_heartbeat`, it is not wired to `shutdown` and simply stops when the
+/// `run_heartbeat`, it has no shutdown hook and simply stops when the
 /// runtime does. `period` is a parameter (production wiring always passes
 /// [`ZERO_EXECUTOR_WATCHDOG_PERIOD`]) purely so tests can use a short tick
 /// instead of waiting out the real 60s cadence.

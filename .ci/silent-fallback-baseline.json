@@ -16,21 +16,9 @@
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_active_set/src/query.rs",
-      "line": 496,
-      "line_hash": "9ca8e9a861382951"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
       "path": "core/bundle_active_set/src/session_sync.rs",
       "line": 75,
       "line_hash": "37324de39bfe392d"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_capability_gate/src/permission.rs",
-      "line": 822,
-      "line_hash": "9c701932172dba01"
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
@@ -64,18 +52,6 @@
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_executor/src/invoke.rs",
-      "line": 1359,
-      "line_hash": "2a011270907acdbb"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_executor/src/lib.rs",
-      "line": 212,
-      "line_hash": "084695f5ea6d7228"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
       "path": "core/bundle_executor/src/lib.rs",
       "line": 259,
       "line_hash": "288c069b86984f99"
@@ -88,57 +64,9 @@
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 518,
-      "line_hash": "81dcbb9c6e44d117"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 560,
-      "line_hash": "f17145bcd12d47e9"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 593,
-      "line_hash": "de4ae5e33b8b2688"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 746,
-      "line_hash": "a629c5aee40c5d7d"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 777,
-      "line_hash": "16c23d4b433e34e1"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 1920,
-      "line_hash": "b1165d476ec89635"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/bundle_host_http/src/egress.rs",
-      "line": 1929,
-      "line_hash": "53f35e3802767330"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
       "path": "core/egress_assertion/src/lib.rs",
       "line": 373,
       "line_hash": "c2efa102eea5fd38"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/egress_proxy/src/assertion.rs",
-      "line": 106,
-      "line_hash": "bd5f7c8ee6eac709"
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
@@ -154,195 +82,9 @@
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 57,
-      "line_hash": "166616ce73424072"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 91,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 104,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 116,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 169,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 178,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 191,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 201,
-      "line_hash": "166616ce73424072"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 210,
-      "line_hash": "166616ce73424072"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 229,
-      "line_hash": "a46be085ca52080f"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/active_digests.rs",
-      "line": 240,
-      "line_hash": "f655793a8f8e9987"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/capabilities.rs",
-      "line": 539,
-      "line_hash": "b5c5befc415a4116"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/capabilities.rs",
-      "line": 647,
-      "line_hash": "b5c5befc415a4116"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/config.rs",
-      "line": 815,
-      "line_hash": "520f6f80e11867c6"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
       "path": "core/svc_action/src/dispatch.rs",
       "line": 430,
       "line_hash": "19a1d8034cad6178"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/dispatch.rs",
-      "line": 756,
-      "line_hash": "e859a692204ea1e9"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/dispatch.rs",
-      "line": 1840,
-      "line_hash": "03a59a80d34237f8"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/distribution.rs",
-      "line": 70,
-      "line_hash": "a468440630139236"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/distribution.rs",
-      "line": 77,
-      "line_hash": "59d05cf37d1e004d"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 188,
-      "line_hash": "8c9a736f0396e07c"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 194,
-      "line_hash": "63a723f70d081b92"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 201,
-      "line_hash": "8c9a736f0396e07c"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 215,
-      "line_hash": "8c9a736f0396e07c"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 668,
-      "line_hash": "134479a7e1e01cde"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 687,
-      "line_hash": "134479a7e1e01cde"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 697,
-      "line_hash": "7cb3a82aaf99f5ce"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 733,
-      "line_hash": "67c0c02e8f6d203f"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 751,
-      "line_hash": "27ac60c646b76ca1"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 770,
-      "line_hash": "e73f899799fdc9b2"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/host_api.rs",
-      "line": 1338,
-      "line_hash": "8ecad50c715e3046"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/wiring.rs",
-      "line": 50,
-      "line_hash": "65989ff178759670"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_action/src/wiring.rs",
-      "line": 88,
-      "line_hash": "93b71ba727f51933"
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",
@@ -403,126 +145,6 @@
       "path": "core/svc_ingest/src/normalize.rs",
       "line": 221,
       "line_hash": "752439cdf6bd2198"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/active_digests.rs",
-      "line": 51,
-      "line_hash": "166616ce73424072"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/active_digests.rs",
-      "line": 79,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/active_digests.rs",
-      "line": 90,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/active_digests.rs",
-      "line": 102,
-      "line_hash": "593d2089e96d51bd"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/capabilities.rs",
-      "line": 158,
-      "line_hash": "c063515a36e2102f"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/capabilities.rs",
-      "line": 167,
-      "line_hash": "3656e267a89da073"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/config.rs",
-      "line": 666,
-      "line_hash": "520f6f80e11867c6"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 238,
-      "line_hash": "29d35c0def748e6a"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 251,
-      "line_hash": "29d35c0def748e6a"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 263,
-      "line_hash": "29d35c0def748e6a"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 699,
-      "line_hash": "134479a7e1e01cde"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 718,
-      "line_hash": "134479a7e1e01cde"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 728,
-      "line_hash": "7cb3a82aaf99f5ce"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 761,
-      "line_hash": "67c0c02e8f6d203f"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 779,
-      "line_hash": "27ac60c646b76ca1"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/host_api.rs",
-      "line": 798,
-      "line_hash": "e73f899799fdc9b2"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/pii_tokenize.rs",
-      "line": 498,
-      "line_hash": "4fe5346a0086856f"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/spine.rs",
-      "line": 260,
-      "line_hash": "beb924cee8a8298e"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/spine.rs",
-      "line": 2610,
-      "line_hash": "03a59a80d34237f8"
-    },
-    {
-      "rule_id": "rust-silent-unwrap-or-default",
-      "path": "core/svc_process/src/spine.rs",
-      "line": 2666,
-      "line_hash": "03a59a80d34237f8"
     },
     {
       "rule_id": "rust-silent-unwrap-or-default",

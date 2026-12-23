@@ -15,8 +15,8 @@ mechanism here, verified BEFORE anything in the payload is trusted:
 
 **Both of Node's provider webhook handlers were stubs that never persist**
 (`hub_api/PORTING.md`/task security brief) -- `stripeService.js::
-handleWebhook` logs and returns an in-memory object with a `// TODO: Store
-in database` comment; `paypalService.js::verifyWebhookSignature`
+handleWebhook` logs and returns an in-memory object without persisting to
+the database; `paypalService.js::verifyWebhookSignature`
 unconditionally `return true`s without ever calling PayPal's verification
 endpoint (an unauthenticated payment webhook -- see `paypal_service.py`'s
 module docstring). This blueprint fixes both: real signature verification

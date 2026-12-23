@@ -36,10 +36,32 @@ rules:
       - pattern-not: $X.unwrap_or_else(|$E| $E.into_inner())
       # A closure that panics is loud, the opposite of a silent fallback.
       - pattern-not: $X.unwrap_or_else(|$E| panic!(...))
-      # Inline unit-test modules (`#[cfg(test)] mod tests { .. }`) are not shipped code. Semgrep's
-      # Rust grammar cannot match the attribute, so this keys on the conventional module name.
+      # Inline unit-test modules and helpers (`#[cfg(test)]`) are not shipped code.
+      # Note: Semgrep's Rust grammar does not bind `$M` in `mod $M { ... }`, and a bare
+      # `#[cfg(test)] ...` pattern over-broadly matches subsequent production code in the
+      # same file, so we scope explicitly to the concrete `#[cfg(test)]` test-only patterns
+      # (`mod tests`, `mod test_support`, `#[cfg(test)] fn/impl`).
       - pattern-not-inside: |
           mod tests {
+              ...
+          }
+      - pattern-not-inside: |
+          mod test_support {
+              ...
+          }
+      - pattern-not-inside: |
+          #[cfg(test)]
+          fn $F(...) {
+              ...
+          }
+      - pattern-not-inside: |
+          #[cfg(test)]
+          impl $T {
+              ...
+          }
+      - pattern-not-inside: |
+          #[cfg(test)]
+          impl $TR for $T {
               ...
           }
     paths:
@@ -51,6 +73,7 @@ rules:
         - "**/*_tests.rs"
         - "**/*_tests/**"
         - "**/test_support.rs"
+        - "**/testkit.rs"
         - "**/mock_hub.rs"
 
   # --- Python: `except ...: return <default>` with no logger call in the except body ---
