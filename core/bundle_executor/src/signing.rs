@@ -1054,7 +1054,8 @@ mod tests {
             let vk = VerifyingKey::from_bytes(&pub_arr).expect("valid public key");
             let sig_arr: [u8; 64] = hex_decode(sig_hex).try_into().expect("64-byte sig");
             let parsed = Signature::from_bytes(&sig_arr);
-            vk.verify_strict(&msg, &parsed).expect("RFC vector verifies strictly");
+            vk.verify_strict(&msg, &parsed)
+                .expect("RFC vector verifies strictly");
         }
     }
 }
