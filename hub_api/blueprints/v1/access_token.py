@@ -26,6 +26,7 @@ auto-discovery -- no edit to `routers/v1.py` needed.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -33,9 +34,12 @@ from typing import Any
 from flask_core.authz import require_scope
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
+
+logger = logging.getLogger(__name__)
 from quart_schema import validate_request
 
 from services import access_token_service as svc
+from services.cat_scopes import check_cat_grant, creator_community_scopes
 from services.community_common import api_error, community_in_tenant
 from services.current_user import get_current_user_id
 from services.errors import ApiError
@@ -292,6 +296,12 @@ async def create_cat(data: CreateCatRequest, community_id: int) -> tuple[dict[st
     dal = current_app.config["dal"]
     user_id = get_current_user_id(request)
     try:
+        # A CAT may only carry CAT-grantable scopes the minting user holds IN this community --
+        # a machine credential can never exceed (or launder) its creator's authority.
+        check_cat_grant(
+            data.scopes or [],
+            creator_community_scopes(request, dal, community_id=community_id),
+        )
         token = svc.create_cat(
             dal,
             community_id,
@@ -301,6 +311,7 @@ async def create_cat(data: CreateCatRequest, community_id: int) -> tuple[dict[st
             expires_at=_parse_expiry(data.expires_at),
         )
     except ApiError as exc:
+        logger.debug("handled %s creating CAT: %s", type(exc).__name__, exc)
         return _err(exc)
     return {
         "token": token,

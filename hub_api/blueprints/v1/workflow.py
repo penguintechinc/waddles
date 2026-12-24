@@ -68,11 +68,20 @@ import logging
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
+from flask_core.cat_auth import allow_cat, from_view_arg
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
 
+from services.cat_scopes import (
+    CAT_WORKFLOWS_CREATE,
+    CAT_WORKFLOWS_DELETE,
+    CAT_WORKFLOWS_READ,
+    CAT_WORKFLOWS_UPDATE,
+    actor_user_id,
+    authorize_cat_community,
+    request_cat,
+)
 from services.community_authz import require_community_admin, require_valid_community_id
-from services.current_user import get_current_user_id
 from services.errors import ApiError, bad_request, forbidden
 from services.scope_registry import SCOPE_WORKFLOW_MANAGE
 from services.workflow_service import (
@@ -117,6 +126,12 @@ def _int_arg(name: str, default: int) -> int:
 async def _require_admin(community_id: int) -> None:
     """Raise `ApiError` unless the caller admins `community_id` -- see module docstring Authz."""
     async_dal, dal = _dal()
+    cat = request_cat(request)
+    if cat is not None:
+        # `allow_cat` routes only: per-action scope already enforced by `tenant_middleware`;
+        # re-check binding + tenant. A CAT has no membership and is never its creator.
+        await authorize_cat_community(request, cat, async_dal, dal, community_id=community_id)
+        return
     await require_community_admin(
         async_dal, dal, request, community_id=community_id, scope=SCOPE_WORKFLOW_MANAGE
     )
@@ -171,6 +186,7 @@ def _default_pagination(page: int, limit: int) -> dict[str, int]:
 
 @workflow_bp.route("/<cuuid:community_id>/workflows", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_WORKFLOWS_READ], community_from=from_view_arg("community_id"))
 async def list_workflows(community_id: str) -> tuple[dict[str, object], int]:
     """List workflows."""
     guard = await _guard(community_id)
@@ -196,6 +212,7 @@ async def list_workflows(community_id: str) -> tuple[dict[str, object], int]:
 
 @workflow_bp.route("/<cuuid:community_id>/workflows", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_WORKFLOWS_CREATE], community_from=from_view_arg("community_id"))
 async def create_workflow(community_id: str) -> tuple[dict[str, object], int]:
     """Create workflow."""
     guard = await _guard(community_id)
@@ -216,7 +233,7 @@ async def create_workflow(community_id: str) -> tuple[dict[str, object], int]:
     if not license_check.valid:
         return _err(forbidden(f"Workflows not available: {license_check.reason}"))
 
-    user_id = get_current_user_id(request)
+    user_id = actor_user_id(request)
     result = await _client.request(
         "POST",
         "/workflows",
@@ -236,6 +253,7 @@ async def create_workflow(community_id: str) -> tuple[dict[str, object], int]:
 
 @workflow_bp.route("/<cuuid:community_id>/workflows/<workflow_id>", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_WORKFLOWS_READ], community_from=from_view_arg("community_id"))
 async def get_workflow(community_id: str, workflow_id: str) -> tuple[dict[str, object], int]:
     """Get workflow."""
     guard = await _guard(community_id)
@@ -251,6 +269,7 @@ async def get_workflow(community_id: str, workflow_id: str) -> tuple[dict[str, o
 
 @workflow_bp.route("/<cuuid:community_id>/workflows/<workflow_id>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_WORKFLOWS_UPDATE], community_from=from_view_arg("community_id"))
 async def update_workflow(community_id: str, workflow_id: str) -> tuple[dict[str, object], int]:
     """Update workflow."""
     guard = await _guard(community_id)
@@ -265,7 +284,7 @@ async def update_workflow(community_id: str, workflow_id: str) -> tuple[dict[str
         return denied
 
     payload = await request.get_json(silent=True) or {}
-    body: dict[str, Any] = {"communityId": guard, "updatedBy": get_current_user_id(request)}
+    body: dict[str, Any] = {"communityId": guard, "updatedBy": actor_user_id(request)}
     if payload.get("name"):
         body["name"] = payload["name"]
     if "description" in payload:
@@ -282,6 +301,7 @@ async def update_workflow(community_id: str, workflow_id: str) -> tuple[dict[str
 
 @workflow_bp.route("/<cuuid:community_id>/workflows/<workflow_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_WORKFLOWS_DELETE], community_from=from_view_arg("community_id"))
 async def delete_workflow(community_id: str, workflow_id: str) -> tuple[dict[str, object], int]:
     """Delete workflow."""
     guard = await _guard(community_id)
@@ -296,7 +316,7 @@ async def delete_workflow(community_id: str, workflow_id: str) -> tuple[dict[str
     result = await _client.request(
         "DELETE",
         f"/workflows/{workflow_id}",
-        json_body={"communityId": guard, "deletedBy": get_current_user_id(request)},
+        json_body={"communityId": guard, "deletedBy": actor_user_id(request)},
     )
     err = _proxy_response(result, not_found_message="Workflow not found")
     if err is not None:
@@ -332,7 +352,7 @@ async def publish_workflow(community_id: str, workflow_id: str) -> tuple[dict[st
     result = await _client.request(
         "POST",
         f"/workflows/{workflow_id}/publish",
-        json_body={"communityId": guard, "publishedBy": get_current_user_id(request)},
+        json_body={"communityId": guard, "publishedBy": actor_user_id(request)},
     )
     err = _proxy_response(result, not_found_message="Workflow not found")
     if err is not None:
@@ -401,7 +421,7 @@ async def execute_workflow(community_id: str, workflow_id: str) -> tuple[dict[st
             "communityId": guard,
             "input": payload.get("input") or {},
             "context": payload.get("context") or {},
-            "executedBy": get_current_user_id(request),
+            "executedBy": actor_user_id(request),
         },
     )
     err = _proxy_response(result, not_found_message="Workflow not found")
@@ -433,7 +453,7 @@ async def test_workflow(community_id: str, workflow_id: str) -> tuple[dict[str, 
             "communityId": guard,
             "input": payload.get("input") or {},
             "context": payload.get("context") or {},
-            "testedBy": get_current_user_id(request),
+            "testedBy": actor_user_id(request),
         },
     )
     err = _proxy_response(result, not_found_message="Workflow not found")
@@ -520,7 +540,7 @@ async def cancel_execution(
     result = await _client.request(
         "POST",
         f"/workflows/{workflow_id}/executions/{execution_id}/cancel",
-        json_body={"communityId": guard, "cancelledBy": get_current_user_id(request)},
+        json_body={"communityId": guard, "cancelledBy": actor_user_id(request)},
     )
     err = _proxy_response(result, not_found_message="Execution not found")
     if err is not None:
@@ -585,7 +605,7 @@ async def create_webhook(community_id: str, workflow_id: str) -> tuple[dict[str,
             "url": url,
             "retryCount": payload.get("retryCount") or 3,
             "retryDelay": payload.get("retryDelay") or 5000,
-            "createdBy": get_current_user_id(request),
+            "createdBy": actor_user_id(request),
         },
     )
     err = _proxy_response(result, not_found_message="Workflow not found")
@@ -614,7 +634,7 @@ async def delete_webhook(
     result = await _client.request(
         "DELETE",
         f"/workflows/{workflow_id}/webhooks/{webhook_id}",
-        json_body={"communityId": guard, "deletedBy": get_current_user_id(request)},
+        json_body={"communityId": guard, "deletedBy": actor_user_id(request)},
     )
     err = _proxy_response(result, not_found_message="Webhook not found")
     if err is not None:

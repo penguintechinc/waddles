@@ -30,6 +30,7 @@ from typing import Any
 
 from flask_core.auth import verify_jwt_token
 from flask_core.authz import AuthzDecision, get_authz_decision
+from flask_core.cat_auth import get_cat_principal
 from flask_core.tenancy import TenantContext, get_tenant_context
 from quart import Quart, Response, current_app, has_app_context, jsonify, request
 
@@ -111,7 +112,10 @@ async def _resolve_tenant(
 
 
 def _facts(response: Response, decision: AuthzDecision | None, user_id: int | None) -> RequestFacts:
-    """Collect the request/response facts the classifier needs (no user-supplied text)."""
+    """Collect the request/response facts the classifier needs (no user-supplied text).
+
+    A verified CAT principal is an authenticated (machine) actor even though it has no user id.
+    """
     rule = request.url_rule.rule if request.url_rule is not None else None
     return RequestFacts(
         method=request.method,
@@ -119,7 +123,7 @@ def _facts(response: Response, decision: AuthzDecision | None, user_id: int | No
         status_code=response.status_code,
         scope_checked=decision is not None,
         denied=decision is not None and not decision.allowed,
-        authenticated=user_id is not None,
+        authenticated=user_id is not None or get_cat_principal(request) is not None,
     )
 
 
@@ -143,11 +147,21 @@ def _build_event(
         details["required_scopes"] = list(decision.required_scopes)
     if decision is not None and not decision.allowed:
         details["reason"] = decision.reason
+    cat = get_cat_principal(request)
+    if cat is not None:
+        # Machine actor: attributed to the CAT itself (token id + bound community), never to the
+        # user who minted it. `actor_kind` stays inside the chain's CHECK vocabulary.
+        details["actor_type"] = "cat"
+        details["cat_id"] = cat.token_id
+        details["cat_community_id"] = cat.community_id
+        actor_kind = ActorKind.SERVICE
+    else:
+        actor_kind = ActorKind.USER if user_id is not None else ActorKind.EXTERNAL
     return AuditEvent(
         category=category,
         action=action,
         outcome=outcome,
-        actor_kind=ActorKind.USER if user_id is not None else ActorKind.EXTERNAL,
+        actor_kind=actor_kind,
         actor_user_id=user_id,
         tenant_id=tenant[0],
         tenant_slug=tenant[1],

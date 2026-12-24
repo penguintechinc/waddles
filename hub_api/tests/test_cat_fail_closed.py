@@ -32,8 +32,34 @@ from tests.test_v1_penguind_parity import _make_app, _seed_community, _seed_user
 
 #: EVERY route allowed to accept a CAT, with its exact declared scopes. Adding a route here is a
 #: security review decision: it must carry `@allow_cat(scopes=..., community_from=...)`.
+_ADMIN = "/api/v1/admin/<cuuid:community_id>"
+
 CAT_ROUTE_ALLOWLIST: dict[tuple[str, str], object] = {
     ("GET", "/api/v1/communities/my"): CAT_SELF_ONLY,
+    # penguind (`waddlebot-client`) admin surface -- one per-action scope each
+    # (`services/cat_scopes.py`); see `tests/test_cat_admin_optins.py`.
+    ("GET", _ADMIN + "/browser-sources"): ("overlay:browser_sources.read",),
+    ("POST", _ADMIN + "/browser-sources/regenerate"): ("overlay:browser_sources.rotate",),
+    ("GET", _ADMIN + "/music/settings"): ("music:settings.read",),
+    ("PUT", _ADMIN + "/music/settings"): ("music:station.manage",),
+    ("GET", _ADMIN + "/music/providers"): ("music:providers.read",),
+    ("DELETE", _ADMIN + "/music/providers/<provider>"): ("music:providers.disconnect",),
+    ("GET", _ADMIN + "/music/radio-stations"): ("music:radio.read",),
+    ("POST", _ADMIN + "/music/radio-stations"): ("music:radio.add",),
+    ("DELETE", _ADMIN + "/music/radio-stations/<puuid:station_id>"): ("music:radio.remove",),
+    ("GET", _ADMIN + "/announcements"): ("community.announcements:read",),
+    ("GET", _ADMIN + "/announcements/<puuid:announcement_id>"): ("community.announcements:read",),
+    ("POST", _ADMIN + "/announcements"): ("community.announcements:create",),
+    ("POST", _ADMIN + "/announcements/<puuid:announcement_id>/publish"): (
+        "community.announcements:publish",
+    ),
+    ("GET", _ADMIN + "/workflows"): ("workflow:read",),
+    ("GET", _ADMIN + "/workflows/<workflow_id>"): ("workflow:read",),
+    ("POST", _ADMIN + "/workflows"): ("workflow:create",),
+    ("PUT", _ADMIN + "/workflows/<workflow_id>"): ("workflow:update",),
+    ("DELETE", _ADMIN + "/workflows/<workflow_id>"): ("workflow:delete",),
+    ("GET", _ADMIN + "/loyalty/config"): ("community.loyalty:read",),
+    ("PUT", _ADMIN + "/loyalty/config"): ("community.loyalty:write",),
 }
 
 
