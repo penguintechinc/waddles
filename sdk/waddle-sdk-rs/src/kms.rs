@@ -318,11 +318,7 @@ pub trait KmsBackend: Send + Sync + 'static {
     fn capabilities(&self) -> ProviderCapabilities;
     fn wrap_dek(&self, req: &WrapDekRequest) -> Result<WrapDekResponse, ToolError>;
     fn unwrap_dek(&self, req: &UnwrapDekRequest) -> Result<UnwrapDekResponse, ToolError>;
-    fn sign(
-        &self,
-        req: &SignRequest,
-        algorithm: KmsAlgorithm,
-    ) -> Result<SignResponse, ToolError>;
+    fn sign(&self, req: &SignRequest, algorithm: KmsAlgorithm) -> Result<SignResponse, ToolError>;
     fn verify(&self, req: &VerifyRequest) -> Result<VerifyResponse, ToolError>;
     fn issue_cert(
         &self,

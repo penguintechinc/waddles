@@ -204,7 +204,7 @@
     },
     "kms.issue_cert": {
       "access": "write",
-      "risk": "high",
+      "risk": "dangerous",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -242,7 +242,7 @@
     },
     "kms.rotate_key": {
       "access": "write",
-      "risk": "high",
+      "risk": "dangerous",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -280,7 +280,7 @@
     },
     "kms.revoke_key": {
       "access": "write",
-      "risk": "high",
+      "risk": "dangerous",
       "input_schema": {
         "type": "object",
         "properties": {

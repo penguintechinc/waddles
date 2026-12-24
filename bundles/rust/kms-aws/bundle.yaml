@@ -1,7 +1,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.kms-aws
 name: AWS KMS & Private CA Service Bundle (Rust)
-version: 1.0.0
+version: 1.0.1
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -30,7 +30,7 @@ data:
 limits:
   timeout_ms: 10000
   memory_mb: 64
-  egress_rps: 20
+  egress_rps: 10
 permissions:
   - id: net.http.fqdn:kms.us-east-1.amazonaws.com
     justification: "calls AWS KMS & Private CA Service Bundle (Rust) API; credentials are injected host-side via secret_refs"
@@ -421,7 +421,7 @@ exported_tools:
       }
   - name: kms.issue_cert
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",
@@ -519,7 +519,7 @@ exported_tools:
       }
   - name: kms.rotate_key
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",
@@ -594,7 +594,7 @@ exported_tools:
       }
   - name: kms.revoke_key
     access: write
-    risk: high
+    risk: dangerous
     input_schema:
       {
         "type": "object",

@@ -31,7 +31,8 @@ WORKDIR /app
 
 # OS-package CVE fix: exact pin of the Debian bookworm security release for
 # perl-base, linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851), zlib1g
-# (CVE-2026-85091), glibc (CVE-2026-136270), and util-linux (CVE-2026-53613)
+# (CVE-2026-85091), glibc (CVE-2026-136270), util-linux (CVE-2026-53613),
+# and shadow (CVE-2026-150246)
 # (trivy HIGH/CRITICAL gate). Never a blanket `apt-get upgrade`
 # (devops-containers.md); drop once the base digest is rebuilt upstream.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -52,6 +53,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     mount=2.38.1-5+deb12u4 \
     util-linux=2.38.1-5+deb12u4 \
     util-linux-extra=2.38.1-5+deb12u4 \
+    login=1:4.13.1+dfsg1-0+deb12u1 \
+    passwd=1:4.13.1+dfsg1-0+deb12u1 \
     dumb-init curl \
     && rm -rf /var/lib/apt/lists/*
 
