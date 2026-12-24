@@ -1,7 +1,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.translate-service
 name: Translate Service Bundle (Rust)
-version: 1.0.1
+version: 1.0.2
 module: core
 provider: builtin
 author: github:penguintechinc

@@ -61,7 +61,11 @@ impl<T: HttpTransport> ProviderBackend<T> {
         }
     }
 
-    fn call_operation(&self, op: &str, payload: serde_json::Value) -> Result<serde_json::Value, ToolError> {
+    fn call_operation(
+        &self,
+        op: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, ToolError> {
         let bytes = serde_json::to_vec(&payload)
             .map_err(|e| ToolError::InvalidArgs(format!("serialize kms payload: {e}")))?;
         let url = format!("{}/{op}", self.endpoint.trim_end_matches('/'));
@@ -166,9 +170,7 @@ impl<T: HttpTransport> KmsBackend for ProviderBackend<T> {
                 "algorithm": req.algorithm,
             }),
         )?;
-        let valid = res["valid"]
-            .as_bool()
-            .ok_or(ToolError::TargetUnavailable)?;
+        let valid = res["valid"].as_bool().ok_or(ToolError::TargetUnavailable)?;
         Ok(VerifyResponse {
             valid,
             algorithm: req.algorithm,
@@ -260,7 +262,7 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
-    use waddle_sdk::kms::{register_kms_tools, KeyPurpose, KmsAlgorithm, RequestedAlgorithm};
+    use waddle_sdk::kms::{KmsAlgorithm, register_kms_tools};
     use waddle_sdk::tool::ToolRegistry;
 
     use super::*;
@@ -281,9 +283,16 @@ mod tests {
                     "ca_chain_pem": "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
                     "serial_number": "0x01"
                 }),
-                "rotate" => json!({ "new_key_ref": format!("{}-v2", req["key_ref"].as_str().unwrap()), "key_version": "v2" }),
+                "rotate" => {
+                    json!({ "new_key_ref": format!("{}-v2", req["key_ref"].as_str().unwrap()), "key_version": "v2" })
+                }
                 "revoke" => json!({ "revoked": true }),
-                _ => return Ok(HttpResponse { status: 404, body: vec![] }),
+                _ => {
+                    return Ok(HttpResponse {
+                        status: 404,
+                        body: vec![],
+                    });
+                }
             };
             Ok(HttpResponse {
                 status: 200,
