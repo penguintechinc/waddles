@@ -1997,3 +1997,42 @@ mod single_flight_tests {
         );
     }
 }
+
+/// RFC 7748 section 6.1 X25519 known-answer vector. Pins the x25519-dalek
+/// primitive byte-for-byte across library upgrades (2.x -> 3.x): fixed private
+/// scalars must derive the RFC public keys and agree on the RFC shared secret.
+#[cfg(test)]
+mod x25519_kat_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    fn unhex32(h: &str) -> [u8; 32] {
+        let v: Vec<u8> = (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("valid hex"))
+            .collect();
+        v.try_into().expect("32 bytes")
+    }
+
+    #[test]
+    fn x25519_rfc7748_known_answer_vector() {
+        let alice = x25519_dalek::StaticSecret::from(unhex32(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+        ));
+        let bob = x25519_dalek::StaticSecret::from(unhex32(
+            "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+        ));
+        let alice_pub = x25519_dalek::PublicKey::from(&alice);
+        let bob_pub = x25519_dalek::PublicKey::from(&bob);
+        assert_eq!(
+            alice_pub.as_bytes(),
+            &unhex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+        );
+        assert_eq!(
+            bob_pub.as_bytes(),
+            &unhex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+        );
+        let expected = unhex32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        assert_eq!(alice.diffie_hellman(&bob_pub).as_bytes(), &expected);
+        assert_eq!(bob.diffie_hellman(&alice_pub).as_bytes(), &expected);
+    }
+}
