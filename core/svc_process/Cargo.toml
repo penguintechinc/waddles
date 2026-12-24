@@ -132,6 +132,7 @@ sea-orm = { version = "=2.0.2", default-features = false, features = [
     "sqlx-postgres",
     "runtime-tokio-rustls",
     "macros",
+    "postgres-array",
 ] }
 # TODO(M4): per-bundle/per-stream rate limiting once the executor and
 # granted-stream consumption loop land (SS4.2 dependency list names

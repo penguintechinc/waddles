@@ -199,6 +199,19 @@ roles:
       # name/owner/other column (test_0055 least-privilege otherwise intact).
       communities:
         SELECT: [id, tenant_id, public_id]
+      # Replica-first inbound PII tokenization (core/svc_process/src/identity_db.rs,
+      # alembic 0149, issue #1307): non-PII pseudonym/user-uuid mappings only; NEVER
+      # handle / display_name / username / platform_username / email, and no writes.
+      ephemeral_pseudonyms:
+        SELECT: [tenant_id, platform, platform_user_id, pseudonym]
+      hub_user_identities:
+        SELECT: [hub_user_id, platform, platform_user_id]
+      hub_users:
+        SELECT: [id, uuid]
+      community_members:
+        SELECT: [community_id, user_id, platform, platform_user_id]
+      tenants:
+        SELECT: [id, slug]
 
   waddles_svc_core:
     description: svc-core placeholder stage (no table access)
