@@ -10,14 +10,24 @@ const HUB_MANIFEST: &str = include_str!("../hub-manifest.yaml");
 fn contract_and_manifests_agree_on_exported_tools() {
     let contract: serde_json::Value = serde_json::from_str(CONTRACT).unwrap();
     let providers = contract["providers"].as_array().unwrap();
-    assert!(providers.iter().any(|v| v.as_str() == Some("penguintechinc.waddles.kms-gcp")));
+    assert!(
+        providers
+            .iter()
+            .any(|v| v.as_str() == Some("penguintechinc.waddles.kms-gcp"))
+    );
 
     let tools = contract["tools"].as_object().unwrap();
     assert_eq!(tools.len(), 8);
     for tool_name in tools.keys() {
         let needle = format!("- name: {tool_name}");
-        assert!(BUNDLE_YAML.contains(&needle), "bundle.yaml missing {tool_name}");
-        assert!(HUB_MANIFEST.contains(&needle), "hub-manifest.yaml missing {tool_name}");
+        assert!(
+            BUNDLE_YAML.contains(&needle),
+            "bundle.yaml missing {tool_name}"
+        );
+        assert!(
+            HUB_MANIFEST.contains(&needle),
+            "hub-manifest.yaml missing {tool_name}"
+        );
     }
     assert!(BUNDLE_YAML.contains("kind: service"));
     assert!(HUB_MANIFEST.contains("kind: service"));
