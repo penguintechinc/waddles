@@ -17,7 +17,6 @@ use sea_orm::DatabaseConnection;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use crate::billing::token_ledger::{TokenLedgerClient, REASON_IDEMPOTENCY_CONFLICT};
 use crate::db::entities::{community, streaming_config};
 use crate::error::ApiError;
 use crate::http::auth::AuthenticatedClaims;
@@ -27,7 +26,7 @@ use crate::pipeline::{
 };
 use crate::spec_builder::{plan_push_outputs, DEFAULT_PROFILE};
 
-use super::common::{enabled_targets, fetch_config, pipeline_id_for_config};
+use super::common::{fetch_config, pipeline_id_for_config};
 use super::dto::PipelineStatusDto;
 use super::engine::SharedEngine;
 use super::extract::DbConn;
@@ -254,8 +253,10 @@ async fn build_pipeline_spec(
     config: &streaming_config::Model,
     transcode_applied: bool,
 ) -> Result<PipelineSpec, ApiError> {
-    let targets = enabled_targets(db, config.id).await?;
-    let plan = plan_push_outputs(config, &targets, transcode_applied)?;
+    // Relay destinations are served only on the ingest-triggered path (`crate::orchestrator`,
+    // loopback forwarder); the retired `streaming_targets` table is no longer read.
+    let _ = db;
+    let plan = plan_push_outputs(config, &[], transcode_applied)?;
 
     let mut outputs = plan.outputs;
     if config.record_enabled {
@@ -404,6 +405,10 @@ static RUN_SESSIONS: LazyLock<Mutex<RunState>> =
 /// every start for free replays. The actor is part of the key so one member's admission can never
 /// satisfy another's (hub-api additionally rejects a key replayed by a different actor, and any
 /// replay older than its short TTL).
+#[allow(
+    dead_code,
+    reason = "retained for admission-key contract tests and docs"
+)]
 pub fn admission_idempotency_key(
     community_id: i32,
     config_id: i32,
@@ -481,16 +486,12 @@ fn release_run_start(community_id: i32, config_id: i32, actor_user_id: i64, admi
 )]
 async fn resolve_transcode_admission(
     db: &DatabaseConnection,
-    token_ledger: &TokenLedgerClient,
-    hub_api_url: &str,
     actor_user_id: Option<i64>,
-    transcode_token_cost: i64,
-    transcode_product_key: &str,
     community_id: i32,
     config: &streaming_config::Model,
-) -> (bool, Option<Admission>) {
+) -> (bool, Option<Admission>, Option<String>) {
     if !config.transcode_enabled {
-        return (false, None);
+        return (false, None, None);
     }
 
     let Some(actor_user_id) = actor_user_id else {
@@ -501,7 +502,7 @@ async fn resolve_transcode_admission(
             config_id = config.id,
             "lifecycle: transcode admission requested but the caller's sub is not a numeric member id, falling back to passthrough"
         );
-        return (false, None);
+        return (false, None, None);
     };
 
     // hub-api addresses the community by its public UUID in the debit URL; the numeric id stays
@@ -515,7 +516,7 @@ async fn resolve_transcode_admission(
                 config_id = config.id,
                 "lifecycle: transcode admission cannot resolve the community's public id (no row / no public_id), falling back to passthrough"
             );
-            return (false, None);
+            return (false, None, None);
         }
         Err(err) => {
             tracing::error!(
@@ -524,50 +525,31 @@ async fn resolve_transcode_admission(
                 error = %err,
                 "lifecycle: transcode admission could not read the community's public id, falling back to passthrough"
             );
-            return (false, None);
+            return (false, None, None);
         }
     };
 
+    // Resource metering (owner rate card): no flat admission debit any more. Transcode is
+    // applied unless this community's last metered debit was refused (tokens exhausted), in which
+    // case the run is passthrough. The run's admission id becomes the meter session id, so the
+    // per-interval debit keys of one run are stable across start retries.
     let admission = run_session_id(community_id, config.id, actor_user_id);
-    let idempotency_key =
-        admission_idempotency_key(community_id, config.id, actor_user_id, &admission.id);
-    let reference = format!("stream:{}", config.id);
-    let result = token_ledger
-        .debit_transcoding_tokens(
-            hub_api_url,
-            actor_user_id,
-            community_id,
-            &community_public_id,
-            transcode_token_cost,
-            transcode_product_key,
-            &reference,
-            &idempotency_key,
-        )
-        .await;
-
-    if result.blocked_reason.as_deref() == Some(REASON_IDEMPOTENCY_CONFLICT) {
-        end_run_session(community_id, config.id, actor_user_id);
-    }
-
-    if result.ok {
-        tracing::info!(
-            community_id,
-            config_id = config.id,
-            balance_after = result.balance_after,
-            video_codec = %config.video_codec,
-            audio_codec = %config.audio_codec,
-            "lifecycle: transcode admission granted"
-        );
-        (true, Some(admission))
-    } else {
+    if crate::billing::relay_meter::community_exhausted(community_id) {
         tracing::warn!(
             community_id,
             config_id = config.id,
-            blocked_reason = result.blocked_reason.as_deref(),
-            "lifecycle: transcode admission denied or unreachable, falling back to passthrough"
+            "lifecycle: community tokens exhausted (last metered debit refused), falling back to passthrough"
         );
-        (false, Some(admission))
+        return (false, Some(admission), Some(community_public_id));
     }
+    tracing::info!(
+        community_id,
+        config_id = config.id,
+        video_codec = %config.video_codec,
+        audio_codec = %config.audio_codec,
+        "lifecycle: transcode admitted (resource-metered per interval)"
+    );
+    (true, Some(admission), Some(community_public_id))
 }
 
 /// `POST .../configs/{config_id}/start`.
@@ -609,17 +591,8 @@ pub async fn start(
                 return Ok(ApiSuccess::ok(status.into()));
             }
         }
-        let (transcode_applied, admission) = resolve_transcode_admission(
-            &db,
-            &state.token_ledger,
-            &state.config.cli.hub_api_url,
-            actor,
-            state.config.cli.transcode_token_cost,
-            &state.config.cli.transcode_product_key,
-            community_id,
-            &config,
-        )
-        .await;
+        let (transcode_applied, admission, community_uuid) =
+            resolve_transcode_admission(&db, actor, community_id, &config).await;
         let spec = build_pipeline_spec(
             &db,
             &claims.tenant,
@@ -653,12 +626,56 @@ pub async fn start(
                 return Err(map_pipeline_error(err));
             }
         };
+        if transcode_applied {
+            if let (Some((actor, admission)), Some(community_uuid)) = (claimed, community_uuid) {
+                spawn_transcode_meter(
+                    &state,
+                    handle.id,
+                    community_id,
+                    community_uuid,
+                    actor,
+                    &admission.id,
+                );
+            }
+        }
         let status = engine.status(handle.id).await.map_err(map_pipeline_error)?;
         return Ok(ApiSuccess::ok(status.into()));
     }
     Err(ApiError::Internal(anyhow::anyhow!(
         "stream start lost its billing admission twice; retry the start"
     )))
+}
+
+/// Starts the per-interval transcode meter for a control-plane-started pipeline (actor = the
+/// member who started it). Missing meter wiring (tests / no ledger) is logged, never fatal.
+fn spawn_transcode_meter(
+    state: &AppState,
+    pipeline_id: crate::pipeline::PipelineId,
+    community_id: i32,
+    community_uuid: String,
+    actor: i64,
+    session_id: &str,
+) {
+    let (Some(meter), Some(cpu)) = (state.meter.clone(), state.pipeline_cpu.clone()) else {
+        tracing::error!(%pipeline_id, "lifecycle: transcode meter unavailable (no meter/cpu source) -- transcode runs unmetered");
+        return;
+    };
+    let ctx = crate::billing::relay_meter::MeterCtx {
+        community_id,
+        community_uuid,
+        actor_user_id: Some(actor),
+        session_id: session_id.to_string(),
+    };
+    let stop = crate::billing::relay_meter::register_meter_stop(pipeline_id);
+    let gpu = state.gpu_encode;
+    tokio::spawn(crate::billing::relay_meter::run_transcode_meter(
+        meter,
+        pipeline_id,
+        ctx,
+        cpu,
+        gpu,
+        stop,
+    ));
 }
 
 /// `POST .../configs/{config_id}/stop` -- idempotent: stopping an
@@ -687,6 +704,7 @@ pub async fn stop(
     let config = fetch_config(&db, community_id, config_id).await?;
     let id = pipeline_id_for_config(config.id);
     engine.stop(id).await.map_err(map_pipeline_error)?;
+    crate::billing::relay_meter::stop_meters(id);
     // Retire only the stopping actor's session: other members' in-flight admissions are theirs.
     if let Some(actor) = actor_user_id(&claims) {
         end_run_session(community_id, config.id, actor);

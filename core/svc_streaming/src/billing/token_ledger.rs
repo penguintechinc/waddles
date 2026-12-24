@@ -254,11 +254,44 @@ impl TokenLedgerClient {
         reference: &str,
         idempotency_key: &str,
     ) -> TokenDebitResult {
+        self.debit_metered(
+            hub_api_url,
+            actor_user_id,
+            community_id,
+            community_public_id,
+            amount,
+            product_key,
+            "svc_streaming_transcode_admission",
+            reference,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// The same debit with an explicit ledger `reason` -- used by the resource meter
+    /// (`crate::billing::relay_meter`: `svc_streaming_relay_metered` /
+    /// `svc_streaming_transcode_metered`). Same contract: never `Err`, idempotent per key.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "flat wire-contract arguments of one debit call; a params struct adds no clarity"
+    )]
+    pub async fn debit_metered(
+        &self,
+        hub_api_url: &str,
+        actor_user_id: i64,
+        community_id: i32,
+        community_public_id: &str,
+        amount: i64,
+        product_key: &str,
+        reason: &'static str,
+        reference: &str,
+        idempotency_key: &str,
+    ) -> TokenDebitResult {
         let url = debit_url(hub_api_url, community_public_id);
         let body = DebitRequestBody {
             product_key,
             amount,
-            reason: "svc_streaming_transcode_admission",
+            reason,
             actor_user_id,
             reference,
             idempotency_key,

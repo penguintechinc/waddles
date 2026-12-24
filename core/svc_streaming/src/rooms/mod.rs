@@ -19,6 +19,7 @@ pub mod grpc;
 pub mod grpc_auth;
 pub mod host_api;
 pub mod media;
+pub mod relay_grpc;
 pub mod token;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};

@@ -78,6 +78,13 @@ pub struct AppState {
     /// only to whoever greps the startup log.
     /// [`crate::run_with_shutdown`] sets this from `RecordSink::from_env`.
     pub record: RecordReadiness,
+    /// Resource meter (rate card + ledger debiter) for transcode/relay token debits;
+    /// `None` until [`crate::run_with_shutdown`] wires it (tests: unmetered, logged).
+    pub meter: Option<Arc<crate::billing::relay_meter::Meter>>,
+    /// ffmpeg CPU sampler (the real supervisor) for the transcode meter.
+    pub pipeline_cpu: Option<Arc<dyn crate::billing::relay_meter::PipelineCpu>>,
+    /// True when a hardware (GPU) video encoder is in use: transcode meters GPU session time.
+    pub gpu_encode: bool,
 }
 
 /// Recording-sink readiness, reported by `/readyz`.
@@ -191,6 +198,9 @@ impl AppState {
             rooms,
             token_ledger: Arc::new(token_ledger_from_config(&config_for_ledger)),
             record: RecordReadiness::default(),
+            meter: None,
+            pipeline_cpu: None,
+            gpu_encode: false,
         }
     }
 }

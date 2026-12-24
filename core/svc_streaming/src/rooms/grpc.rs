@@ -145,7 +145,7 @@ pub const RPC_NAMES: [&str; 19] = [
 /// Verifies the `authorization: Bearer ...` machine JWT in `md` for `scope`. Failures never
 /// say which check failed: a bad scope/subject is `PERMISSION_DENIED`, anything else
 /// `UNAUTHENTICATED`.
-fn bearer_claims(
+pub(crate) fn bearer_claims(
     auth: &ServiceJwtVerifier,
     md: &MetadataMap,
     scopes: &[&str],
@@ -867,7 +867,13 @@ pub async fn router(rooms: Arc<RoomService>, auth: Arc<ServiceJwtVerifier>) -> a
     let health = InterceptedService::new(health, move |req: Request<()>| {
         bearer_claims(&health_auth, req.metadata(), &[SCOPE_READ]).map(|_| req)
     });
+    // RelayService (relay.proto) shares the listener and the service-JWT verifier; it answers
+    // UNAVAILABLE until startup installs a destination tester (`relay_grpc::install_tester`).
+    let relay = pb::relay_service_server::RelayServiceServer::new(
+        super::relay_grpc::RelayGrpc::new(Arc::clone(&auth)),
+    );
     tonic::service::Routes::new(RoomsServiceServer::new(RoomsGrpc::new(rooms, auth)))
+        .add_service(relay)
         .add_service(health)
         .into_axum_router()
 }

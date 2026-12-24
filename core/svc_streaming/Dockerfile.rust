@@ -54,6 +54,8 @@ RUN apt-get update \
 WORKDIR /build
 COPY platform_keys ./platform_keys
 COPY service_auth ./service_auth
+COPY bundle_host_crypto ./bundle_host_crypto
+COPY hub_client ./hub_client
 WORKDIR /build/svc_streaming
 COPY svc_streaming/Cargo.toml svc_streaming/Cargo.lock ./
 # tests/ must exist: Cargo.toml declares [[test]] e2e_real_media with an

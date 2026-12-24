@@ -126,6 +126,16 @@ platform-keys = { path = "../platform_keys", version = "=0.1.0" }
 # transcode-admission debit authenticates as THIS service instead of forwarding a member's JWT
 # (`src/billing/token_ledger.rs`). Same path-dependency shape svc_process/svc_action use.
 service_auth = { path = "../service_auth", version = "=0.1.0" }
+# Tenant `stream-relay` key over hub-api `KeyService.GetTenantDek` (purpose STREAM_RELAY), used
+# to open owner-entered relay destinations (`crate::relay_keys`). Same path dependency
+# svc_process/svc_action use; `grpc` pulls in core/hub_client (tonic, pinned CA, machine JWT).
+bundle-host-crypto = { path = "../bundle_host_crypto", version = "=0.1.0", features = ["grpc"] }
+# Relay destination secrets live only in memory and are wiped on drop (`crate::relay_keys`).
+# Already resolved at this exact version in Cargo.lock (bundle-host-crypto, rustls).
+zeroize = { version = "=1.9.0", features = ["derive"] }
+# rtmps:// upstream trust anchors for the loopback relay forwarder (Mozilla roots, no OS
+# store dependency in the slim runtime image). Already in Cargo.lock at this version.
+webpki-roots = "=1.0.10"
 
 # Direct process-group signalling (`killpg`) and non-reaping exit detection
 # (`waitid(WNOWAIT)`) for `pipeline::process_group` -- the supervisor used to

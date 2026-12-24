@@ -110,6 +110,7 @@ pub fn secret_ref_key(secret_ref: &SecretRef) -> String {
     match secret_ref {
         SecretRef::Env { var } => format!("env:{var}"),
         SecretRef::File { path } => format!("file:{path}"),
+        SecretRef::Loopback { url } => format!("loopback:{url}"),
     }
 }
 

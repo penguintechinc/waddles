@@ -51,6 +51,8 @@ pub const SCOPE_KICK: &str = "streaming.rooms:kick";
 pub const SCOPE_MUTE: &str = "streaming.rooms:mute";
 pub const SCOPE_LOCK: &str = "streaming.rooms:lock";
 pub const SCOPE_HANDS: &str = "streaming.rooms:hands";
+/// `RelayService.TestDestination` (hub-api relay destination test; its own per-action scope).
+pub const SCOPE_RELAY_TEST: &str = "streaming.relay:test";
 /// Claims every service JWT must carry: the exact `require` list of
 /// `flask_core.service_jwt.ServiceJwtVerifier.verify` (hub-api's issuer stamps all of them;
 /// `tenant` and `community` are optional extras it adds per identity/grant).
