@@ -37,6 +37,7 @@
     "label": "Bot detection",
     "endpoints": [
       "GET /api/v1/admin/:communityId/bot-detection",
+      "GET /api/v1/admin/:communityId/bot-score",
       "POST /api/v1/admin/:communityId/bot-detection/:resultId/review",
       "POST /api/v1/admin/:communityId/bot-detection/:resultId/mark-reviewed"
     ]

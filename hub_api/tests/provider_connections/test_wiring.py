@@ -166,3 +166,15 @@ class TestCommittedOpenApiSpec:
             body = operation["requestBody"]["content"]["application/json"]["schema"]
             assert body["additionalProperties"] is False
         assert spec["components"]["schemas"]["CredentialsBody"]["additionalProperties"] is False
+
+    def test_every_path_parameter_appears_in_its_openapi_path(self) -> None:
+        paths = self._spec()["paths"]
+        assert "/api/v1/tenant/{tenant_slug}/admins/{user_id}" in paths
+        assert "/api/v1/tenant/{user_id}" not in paths
+        for path, item in paths.items():
+            for op in item.values():
+                if not isinstance(op, dict):
+                    continue
+                for param in op.get("parameters", []):
+                    if param.get("in") == "path":
+                        assert f"{{{param['name']}}}" in path, f"{path} missing {{{param['name']}}}"
