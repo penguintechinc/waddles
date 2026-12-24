@@ -90,9 +90,13 @@ async fn fake_ffmpeg(
     loopback_url: &str,
     frames: usize,
 ) -> Result<(Box<dyn Io>, ClientSession), (RelayResultCode, &'static str)> {
-    let (_, rest) = loopback_url.split_once("127.0.0.1:").unwrap_or_default();
-    let (port, path) = rest.split_once('/').unwrap_or_default();
-    let (app, token) = path.split_once('/').unwrap_or_default();
+    let (_, rest) = loopback_url
+        .split_once("127.0.0.1:")
+        .expect("loopback URL missing 127.0.0.1:");
+    let (port, path) = rest.split_once('/').expect("loopback URL missing path");
+    let (app, token) = path
+        .split_once('/')
+        .expect("loopback URL missing app/token");
     let dest = ValidatedDestination {
         scheme: DialScheme::Rtmp,
         host: "127.0.0.1".into(),

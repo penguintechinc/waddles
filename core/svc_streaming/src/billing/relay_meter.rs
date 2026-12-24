@@ -332,13 +332,14 @@ pub fn register_meter_stop(pipeline_id: PipelineId) -> watch::Receiver<bool> {
 
 /// Stops every meter loop of `pipeline_id` (pipeline teardown). Idempotent.
 pub fn stop_meters(pipeline_id: PipelineId) {
-    let senders = METER_STOPS
+    let maybe_senders = METER_STOPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&pipeline_id)
-        .unwrap_or_default();
-    for tx in senders {
-        let _ = tx.send(true);
+        .remove(&pipeline_id);
+    if let Some(senders) = maybe_senders {
+        for tx in senders {
+            let _ = tx.send(true);
+        }
     }
 }
 

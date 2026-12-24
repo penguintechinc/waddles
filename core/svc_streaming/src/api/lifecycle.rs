@@ -657,7 +657,7 @@ fn spawn_transcode_meter(
     session_id: &str,
 ) {
     let (Some(meter), Some(cpu)) = (state.meter.clone(), state.pipeline_cpu.clone()) else {
-        tracing::error!(%pipeline_id, "lifecycle: transcode meter not wired (no meter/cpu source) -- transcode runs unmetered");
+        tracing::error!(%pipeline_id, "lifecycle: transcode meter unavailable (no meter/cpu source) -- transcode runs unmetered");
         return;
     };
     let ctx = crate::billing::relay_meter::MeterCtx {
