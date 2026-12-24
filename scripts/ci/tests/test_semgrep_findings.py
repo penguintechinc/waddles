@@ -139,6 +139,31 @@ mod tests {
         assert_eq!(v, 0);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    pub fn support_helper(x: Result<i32, &str>) -> i32 {
+        x.unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+fn standalone_test_helper(x: Result<i32, &str>) -> i32 {
+    x.unwrap_or_default()
+}
+
+pub struct ProdStruct;
+
+#[cfg(test)]
+impl ProdStruct {
+    fn test_method(x: Result<i32, &str>) -> i32 {
+        x.unwrap_or_default()
+    }
+}
+
+pub fn prod_after_cfg_test(x: Result<i32, &str>) -> i32 {
+    x.unwrap_or_default()
+}
 """
     )
 
@@ -190,15 +215,17 @@ def logged_py():
     results = json.loads(proc.stdout)["results"]
     found = {(Path(r["path"]).name, r["start"]["line"], r["check_id"].split(".")[-1]) for r in results}
 
-    # True positives: silent_default (line 2), silent_closure (line 6), silent_py (line 5)
+    # True positives: silent_default (line 2), silent_closure (line 6), prod_after_cfg_test (line 53), silent_py (line 5)
     assert ("sample.rs", 2, "rust-silent-unwrap-or-default") in found
     assert ("sample.rs", 6, "rust-silent-unwrap-or-default") in found
+    assert ("sample.rs", 53, "rust-silent-unwrap-or-default") in found
     assert ("sample.py", 5, "python-silent-except-return-default") in found
     assert ("sample.py", 5, "python-capability-silent-denial") in found
 
-    # True negatives: mutex_poison_recovery, loud_panic, logged_closure, nosemgrep_annotated, mod tests, *_tests.rs, logged_py
+    # True negatives: mutex_poison_recovery, loud_panic, nosemgrep_annotated, mod tests, mod test_support,
+    # #[cfg(test)] fn/impl, *_tests.rs, logged_py; and prod_after_cfg_test is NOT over-broadly excluded.
     rust_lines = {line for (fname, line, _) in found if fname == "sample.rs"}
-    assert rust_lines == {2, 6}
+    assert rust_lines == {2, 6, 53}
     assert not any(fname == "foo_tests.rs" for (fname, _, _) in found)
     py_lines = {line for (fname, line, _) in found if fname == "sample.py"}
     assert py_lines == {5}

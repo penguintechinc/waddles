@@ -6,9 +6,7 @@
 //!
 //! `action_dispatch_log` (migration 074) is this service's own table (see
 //! `rules/backend-database.md` Per-Service Database Accounts) -- no other
-//! service writes it. TODO(M3): executor integration -- blocked on M2 --
-//! is what actually inserts rows through this entity; this scaffold only
-//! declares the shape.
+//! service writes it; `crate::wiring` inserts rows through this entity.
 
 pub mod action_dispatch_log;
 pub mod communities;
