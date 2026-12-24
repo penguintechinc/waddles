@@ -26,6 +26,7 @@ auto-discovery -- no edit to `routers/v1.py` needed.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -33,6 +34,8 @@ from typing import Any
 from flask_core.authz import require_scope
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
+
+logger = logging.getLogger(__name__)
 from quart_schema import validate_request
 
 from services import access_token_service as svc
@@ -308,6 +311,7 @@ async def create_cat(data: CreateCatRequest, community_id: int) -> tuple[dict[st
             expires_at=_parse_expiry(data.expires_at),
         )
     except ApiError as exc:
+        logger.debug("handled %s creating CAT: %s", type(exc).__name__, exc)
         return _err(exc)
     return {
         "token": token,

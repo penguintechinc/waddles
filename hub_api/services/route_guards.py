@@ -62,6 +62,7 @@ def _guard(kind: str) -> Callable[[Any], Any]:
                 try:
                     require_cat_bound(cat, community_id)
                 except ApiError as exc:
+                    logger.debug("handled %s in CAT route guard: %s", type(exc).__name__, exc)
                     return api_error(exc.message, exc.status_code, exc.code)
                 return await fn(*args, **kwargs)
             try:
