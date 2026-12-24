@@ -148,6 +148,15 @@ impl CapabilityGate {
             .get(&canonical_id)
             .ok_or_else(|| self.deny(scope, &permission, Denied::NotGranted))?;
 
+        // AI generation requires the Enterprise license tier (#858): enforce
+        // host-side inside CapabilityGate even when a grant row or env flag is
+        // present.
+        if permission == PermissionId::AiGenerate
+            && scope.tenant_tier() < crate::scope::TenantTier::Enterprise
+        {
+            return Err(self.deny(scope, &permission, Denied::TierRequired));
+        }
+
         let family = permission.family();
 
         // AppScoped/ReputationScoped shape match (spec SS5.2) -- and, for
@@ -1616,6 +1625,54 @@ mod tests {
             .unwrap_err(),
             Denied::RateLimited
         );
+    }
+
+    #[test]
+    fn ai_generate_requires_enterprise_tier_in_gate() {
+        let pro_scope = HostInvokeScopeBuilder::new()
+            .tenant_id(1)
+            .community_id(5)
+            .app_id("acme.ai-bundle")
+            .app_version(1)
+            .tenant_tier(crate::scope::TenantTier::Professional)
+            .build()
+            .unwrap();
+        let ent_scope = HostInvokeScopeBuilder::new()
+            .tenant_id(1)
+            .community_id(5)
+            .app_id("acme.ai-bundle")
+            .app_version(1)
+            .tenant_tier(crate::scope::TenantTier::Enterprise)
+            .build()
+            .unwrap();
+
+        let snapshot = InMemoryGrantSnapshot::new();
+        snapshot.set(
+            GrantScopeKey::from_scope(&pro_scope),
+            grants(&[("ai.generate", serde_json::json!({}))]),
+        );
+        snapshot.set(
+            GrantScopeKey::from_scope(&ent_scope),
+            grants(&[("ai.generate", serde_json::json!({}))]),
+        );
+        let gate = gate_with(Arc::new(snapshot));
+
+        assert_eq!(
+            gate.authorize(
+                &pro_scope,
+                PermissionId::AiGenerate,
+                ResourceRef::AppScoped(AppScopedResource::None),
+            )
+            .unwrap_err(),
+            Denied::TierRequired
+        );
+        assert!(gate
+            .authorize(
+                &ent_scope,
+                PermissionId::AiGenerate,
+                ResourceRef::AppScoped(AppScopedResource::None),
+            )
+            .is_ok());
     }
 }
 

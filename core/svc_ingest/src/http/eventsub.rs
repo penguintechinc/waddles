@@ -57,6 +57,10 @@ pub struct EventSubState {
     pub dek_provider: crate::identity_crypto::ConfiguredDekProvider,
     /// Twitch-native unban forwarder (`channel.unban`); `None` = off.
     pub unban: Option<crate::twitch_unban::TwitchUnban>,
+    /// Host-side resolver mapping numeric Twitch `broadcaster_id` -> canonical
+    /// login (#968); `None` when connection resolver endpoints are unconfigured.
+    pub broadcaster_resolver:
+        Option<twitch_eventsub::ResolverBroadcasterLogin<connection_resolver::ConnectionResolver>>,
 }
 
 /// Body-size cap enforced at the HTTP layer via
@@ -231,7 +235,7 @@ async fn process(
             .and_then(|v| v.to_str().ok()),
     };
 
-    let result = twitch_eventsub::handle_webhook_with(
+    let result = twitch_eventsub::handle_webhook_with_login_resolver(
         &es.resolver,
         &es.dedup,
         &es.revocation,
@@ -246,6 +250,7 @@ async fn process(
         &raw_headers,
         &body,
         es.unban.as_ref(),
+        es.broadcaster_resolver.as_ref(),
     )
     .await;
 

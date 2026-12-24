@@ -72,6 +72,10 @@ pub enum Denied {
     /// push-invalidation cascade not having landed yet). Triggered by this
     /// crate.
     InstanceDenied,
+    /// The tenant's license tier is below what this capability requires
+    /// (for example `ai.generate` requiring `Enterprise`, issue #858).
+    /// Triggered by this crate.
+    TierRequired,
 }
 
 impl Denied {
@@ -88,6 +92,7 @@ impl Denied {
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::ContainsPii => "contains_pii",
             Self::InstanceDenied => "instance_denied",
+            Self::TierRequired => "tier_required",
         }
     }
 }
@@ -125,5 +130,6 @@ mod tests {
         );
         assert_eq!(Denied::ContainsPii.reason_str(), "contains_pii");
         assert_eq!(Denied::InstanceDenied.reason_str(), "instance_denied");
+        assert_eq!(Denied::TierRequired.reason_str(), "tier_required");
     }
 }

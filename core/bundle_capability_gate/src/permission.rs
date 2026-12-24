@@ -850,7 +850,7 @@ impl PermissionFamily {
                     max_calls: 10,
                     window: Duration::from_secs(60),
                 },
-                notes: "2k prompt / 512 completion tokens; Enterprise enforcement NOT YET implemented (issue #858)",
+                notes: "2k prompt / 512 completion tokens; Enterprise tier enforced host-side (issue #858)",
             },
             Self::MediaGenerate => CatalogEntry {
                 family: *self,

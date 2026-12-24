@@ -186,12 +186,40 @@ pub struct GrantCache<L: GrantLoader> {
     /// that attempt -- a repeated miss inside [`NEGATIVE_TTL`] is answered
     /// without hitting the loader again, so denied keys cannot hammer it.
     negative: Mutex<HashMap<GrantScopeKey, Instant>>,
-    /// Per-key invalidation generation. `invalidate` bumps it; `refresh`
+    /// Per-key invalidation generation + currently in-flight loads.
+    /// `invalidate` / `invalidate_matching` bumps generation; `refresh`
     /// captures it before its load and applies the result only if it is
     /// unchanged, so an in-flight load can never overwrite a newer
-    /// invalidation (revocation race). Always mutated while holding the
-    /// `memo` write lock, which makes the compare-and-set atomic.
-    generations: Mutex<HashMap<GrantScopeKey, u64>>,
+    /// invalidation (revocation race). Tracking `in_flight` lets
+    /// `invalidate_matching` also bump generations for matching
+    /// non-resident keys whose initial `ensure_loaded` is still in flight.
+    /// Always mutated while holding the `memo` write lock on invalidation,
+    /// which makes the compare-and-set atomic.
+    gen_state: Mutex<GenerationState>,
+}
+
+#[derive(Default)]
+struct GenerationState {
+    generations: HashMap<GrantScopeKey, u64>,
+    in_flight: HashMap<GrantScopeKey, usize>,
+}
+
+struct InFlightGuard<'a, L: GrantLoader> {
+    cache: &'a GrantCache<L>,
+    key: &'a GrantScopeKey,
+}
+
+impl<L: GrantLoader> Drop for InFlightGuard<'_, L> {
+    fn drop(&mut self) {
+        let mut state = self.cache.gen_state.lock().expect("lock poisoned");
+        if let Some(count) = state.in_flight.get_mut(self.key) {
+            if *count <= 1 {
+                state.in_flight.remove(self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 /// How long a lazy-load miss is remembered before the loader is retried.
@@ -203,7 +231,7 @@ impl<L: GrantLoader> GrantCache<L> {
             loader,
             memo: RwLock::new(HashMap::new()),
             negative: Mutex::new(HashMap::new()),
-            generations: Mutex::new(HashMap::new()),
+            gen_state: Mutex::new(GenerationState::default()),
         }
     }
 
@@ -252,9 +280,15 @@ impl<L: GrantLoader> GrantCache<L> {
     /// (spec SS4). A loader answer of `None` (revoked/deactivated) removes
     /// the memo entry, so the very next `current()` call fails closed.
     pub async fn refresh(&self, key: &GrantScopeKey) -> Result<(), GrantLoadError> {
-        // Capture the generation BEFORE the load; no lock is held across the
-        // await below.
-        let gen_before = self.generation(key);
+        // Register in-flight and capture the generation BEFORE the load; no
+        // lock is held across the await below. Drop guard ensures cleanup even
+        // if the future is cancelled or panics.
+        let gen_before = {
+            let mut state = self.gen_state.lock().expect("lock poisoned");
+            *state.in_flight.entry(key.clone()).or_insert(0) += 1;
+            state.generations.get(key).copied().unwrap_or(0)
+        };
+        let _in_flight = InFlightGuard { cache: self, key };
         let loaded = self.loader.load(key).await?;
         let mut memo = self.memo.write().expect("lock poisoned");
         if self.generation(key) != gen_before {
@@ -276,9 +310,10 @@ impl<L: GrantLoader> GrantCache<L> {
     }
 
     fn generation(&self, key: &GrantScopeKey) -> u64 {
-        self.generations
+        self.gen_state
             .lock()
             .expect("lock poisoned")
+            .generations
             .get(key)
             .copied()
             .unwrap_or(0)
@@ -296,9 +331,10 @@ impl<L: GrantLoader> GrantCache<L> {
         let mut memo = self.memo.write().expect("lock poisoned");
         memo.remove(key);
         *self
-            .generations
+            .gen_state
             .lock()
             .expect("lock poisoned")
+            .generations
             .entry(key.clone())
             .or_insert(0) += 1;
         // Tombstone: until an explicit `refresh` completes, the lazy-load
@@ -308,6 +344,38 @@ impl<L: GrantLoader> GrantCache<L> {
             .lock()
             .expect("lock poisoned")
             .insert(key.clone(), Instant::now());
+    }
+
+    /// Invalidates every key matching `pred` -- BOTH resident keys in `memo`
+    /// and non-resident keys currently in-flight in [`Self::refresh`] /
+    /// [`Self::ensure_loaded`], returning the deduplicated list of matched
+    /// keys so the caller can eagerly re-fetch them.
+    pub fn invalidate_matching(
+        &self,
+        mut pred: impl FnMut(&GrantScopeKey) -> bool,
+    ) -> Vec<GrantScopeKey> {
+        let mut memo = self.memo.write().expect("lock poisoned");
+        let mut matched: Vec<GrantScopeKey> = memo.keys().filter(|k| pred(k)).cloned().collect();
+        for key in &matched {
+            memo.remove(key);
+        }
+        {
+            let mut state = self.gen_state.lock().expect("lock poisoned");
+            for key in state.in_flight.keys() {
+                if pred(key) && !matched.contains(key) {
+                    matched.push(key.clone());
+                }
+            }
+            for key in &matched {
+                *state.generations.entry(key.clone()).or_insert(0) += 1;
+            }
+        }
+        let now = Instant::now();
+        let mut negative = self.negative.lock().expect("lock poisoned");
+        for key in &matched {
+            negative.insert(key.clone(), now);
+        }
+        matched
     }
 
     /// Every key currently resident in the memo -- the poll-fallback path
@@ -568,5 +636,50 @@ mod tests {
         // Tombstone intact: lazy path does not silently reload inside the window.
         cache.ensure_loaded(&key(1)).await;
         assert!(cache.current(&key(1)).is_none());
+    }
+
+    /// Regression (#872): `invalidate_matching` must bump the generation for
+    /// matching NON-RESIDENT in-flight loads too (not just keys already in
+    /// `memo`), so a cold `ensure_loaded` racing a revocation cannot insert a
+    /// stale pre-revocation grant set.
+    #[tokio::test]
+    async fn invalidate_matching_bumps_generation_for_non_resident_inflight_load() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let inner = InMemoryGrantLoader::new();
+        inner.set(
+            key(1),
+            grant_set("chat.send:discord", serde_json::json!({})),
+        );
+        let loader = Arc::new(GatedLoader {
+            inner,
+            started: false.into(),
+            release: false.into(),
+        });
+        let cache = GrantCache::new(loader.clone());
+        assert!(
+            cache.current(&key(1)).is_none(),
+            "precondition: non-resident"
+        );
+
+        let k = key(1);
+        let ensure = cache.ensure_loaded(&k);
+        let revoke = async {
+            while !loader.started.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+            let matched = cache.invalidate_matching(|cand| {
+                cand.tenant_id == k.tenant_id
+                    && cand.community_id == k.community_id
+                    && cand.app_id == k.app_id
+            });
+            assert_eq!(matched, vec![k.clone()]);
+            loader.release.store(true, SeqCst);
+        };
+        tokio::join!(ensure, revoke);
+
+        assert!(
+            cache.current(&key(1)).is_none(),
+            "stale in-flight non-resident load must not populate a revoked grant"
+        );
     }
 }
