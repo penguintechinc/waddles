@@ -36,17 +36,25 @@ function harness() {
   return captured;
 }
 
-const serverConsent = (preferences) => ({
+const policyResponse = (version = '1.0.0') => ({
+  data: {
+    success: true,
+    data: { version },
+  },
+});
+
+const serverConsent = (preferences, overrides = {}) => ({
   data: {
     success: true,
     data: {
       consentId: 'consent-abc',
       userId: null,
       preferences: { necessary: true, ...preferences },
-      version: '1.0',
+      version: '1.0.0',
       consentedAt: '2026-08-26T00:00:00Z',
       expiresAt: null,
       requiresUpdate: false,
+      ...overrides,
     },
   },
 });
@@ -76,7 +84,7 @@ function installLocalStorage() {
 beforeEach(() => {
   installLocalStorage();
   api.get.mockImplementation((url) => {
-    if (url === '/api/v1/cookie/policy') return Promise.resolve({ data: { version: '1.0' } });
+    if (url === '/api/v1/cookie/policy') return Promise.resolve(policyResponse('1.0.0'));
     return Promise.resolve(serverConsent({ functional: false, analytics: false, marketing: false }));
   });
   api.post.mockResolvedValue(
@@ -151,7 +159,7 @@ describe('cookie consent persistence', () => {
 
   it('reads the server record back into the context shape', async () => {
     api.get.mockImplementation((url) => {
-      if (url === '/api/v1/cookie/policy') return Promise.resolve({ data: { version: '1.0' } });
+      if (url === '/api/v1/cookie/policy') return Promise.resolve(policyResponse('1.0.0'));
       return Promise.resolve(
         serverConsent({ functional: true, analytics: false, marketing: false }),
       );
@@ -204,9 +212,19 @@ describe('cookie consent persistence', () => {
   });
 
   it('surfaces a save failure instead of swallowing it', async () => {
+    api.get.mockImplementation((url) => {
+      if (url === '/api/v1/cookie/policy') return Promise.resolve(policyResponse('1.0.0'));
+      return Promise.resolve(
+        serverConsent(
+          { functional: false, analytics: false, marketing: false },
+          { consentId: null, consentedAt: null, version: '1.0.0', requiresUpdate: false },
+        ),
+      );
+    });
     api.post.mockRejectedValue(new Error('Request failed with status code 400'));
     const ctx = harness();
-    await screen.findByTestId('ready');
+    await waitFor(() => expect(ctx.loading).toBe(false));
+    expect(ctx.showBanner).toBe(true);
 
     await act(async () => {
       await ctx.acceptAll();
@@ -215,5 +233,104 @@ describe('cookie consent persistence', () => {
     // The original defect was precisely that this stayed null while the banner
     // dismissed itself, leaving the user believing their choice was recorded.
     await waitFor(() => expect(ctx.error).toBeTruthy());
+    expect(ctx.showBanner).toBe(true);
+    expect(localStorage.getItem('cookie_consent')).toBeNull();
+  });
+
+  it('hides the banner for a returning visitor matching the nested policy envelope', async () => {
+    const ctx = harness();
+    await waitFor(() => expect(ctx.loading).toBe(false));
+
+    expect(ctx.showBanner).toBe(false);
+    expect(JSON.parse(localStorage.getItem('cookie_consent'))).toMatchObject({
+      consent_version: '1.0.0',
+    });
+  });
+
+  it('keeps the banner visible for a first-time visitor receiving the anonymous default', async () => {
+    api.get.mockImplementation((url) => {
+      if (url === '/api/v1/cookie/policy') return Promise.resolve(policyResponse('1.0.0'));
+      return Promise.resolve(
+        serverConsent(
+          { functional: false, analytics: false, marketing: false },
+          { consentId: null, consentedAt: null, version: '1.0.0', requiresUpdate: false },
+        ),
+      );
+    });
+
+    const ctx = harness();
+    await waitFor(() => expect(ctx.loading).toBe(false));
+
+    expect(ctx.showBanner).toBe(true);
+    expect(localStorage.getItem('cookie_consent')).toBeNull();
+  });
+
+  it('re-prompts on policy bump and stores the updated server version after accepting', async () => {
+    api.get.mockImplementation((url) => {
+      if (url === '/api/v1/cookie/policy') return Promise.resolve(policyResponse('2.0.0'));
+      return Promise.resolve(
+        serverConsent(
+          { functional: true, analytics: true, marketing: false },
+          { version: '1.0.0', requiresUpdate: true },
+        ),
+      );
+    });
+    api.post.mockResolvedValue(
+      serverConsent(
+        { functional: true, analytics: true, marketing: true },
+        { version: '2.0.0', requiresUpdate: false },
+      ),
+    );
+
+    const ctx = harness();
+    await waitFor(() => expect(ctx.loading).toBe(false));
+    expect(ctx.showBanner).toBe(true);
+
+    await act(async () => {
+      await ctx.acceptAll();
+    });
+
+    expect(ctx.showBanner).toBe(false);
+    expect(JSON.parse(localStorage.getItem('cookie_consent'))).toMatchObject({
+      consent_version: '2.0.0',
+    });
+  });
+
+  it('still loads server consent when the policy endpoint returns 404', async () => {
+    api.get.mockImplementation((url) => {
+      if (url === '/api/v1/cookie/policy') return Promise.reject(new Error('404 Not Found'));
+      return Promise.resolve(
+        serverConsent(
+          { functional: true, analytics: false, marketing: false },
+          { version: '1.0.0', requiresUpdate: false },
+        ),
+      );
+    });
+
+    const ctx = harness();
+    await waitFor(() => expect(ctx.loading).toBe(false));
+
+    expect(ctx.showBanner).toBe(false);
+    expect(ctx.consentId).toBe('consent-abc');
+  });
+
+  it('preserves a standing CCPA opt-out when rejecting non-essential cookies', async () => {
+    const ctx = harness();
+    await screen.findByTestId('ready');
+
+    await act(async () => {
+      await ctx.setDoNotSell(true);
+    });
+    await act(async () => {
+      await ctx.rejectNonEssential();
+    });
+
+    const [, body] = api.post.mock.calls[1];
+    expect(body.preferences).toEqual({
+      functional: false,
+      analytics: false,
+      marketing: false,
+      doNotSell: true,
+    });
   });
 });

@@ -250,7 +250,7 @@ async def get_consent() -> ConsentResponse:
     async_dal, dal = _dal()
     user_id = get_optional_current_user_id(request)
     consent_id = request.cookies.get(svc.CONSENT_COOKIE_NAME)
-    version = _cfg_version()
+    version = await svc.get_active_policy_version(async_dal, dal, default=_cfg_version())
 
     if user_id is None and not consent_id:
         return _default_consent_response(version)
@@ -301,7 +301,7 @@ async def save_consent(data: SaveConsentRequest) -> tuple[Any, int]:
         requested["doNotSell"] = data.preferences.doNotSell
     preferences, gpc_applied = svc.apply_gpc(request, requested)
     consent_id = request.cookies.get(svc.CONSENT_COOKIE_NAME)
-    version = _cfg_version()
+    version = await svc.get_active_policy_version(async_dal, dal, default=_cfg_version())
 
     record = await svc.save_consent(
         async_dal,

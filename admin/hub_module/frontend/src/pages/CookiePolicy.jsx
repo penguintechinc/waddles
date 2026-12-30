@@ -62,8 +62,13 @@ export default function CookiePolicy() {
       setLoading(true);
       try {
         const response = await api.get('/api/v1/cookie/policy');
-        if (response.data?.success) {
-          setPolicy(response.data.policy);
+        const rawPolicy = response.data?.data ?? response.data?.policy;
+        if (response.data?.success && rawPolicy) {
+          setPolicy({
+            ...rawPolicy,
+            lastUpdated:
+              rawPolicy.lastUpdated ?? rawPolicy.effective_date ?? rawPolicy.created_at ?? null,
+          });
         }
         setError(null);
       } catch (err) {
