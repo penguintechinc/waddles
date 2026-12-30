@@ -65,6 +65,11 @@ _MIGRATION_0132 = (
     / "versions"
     / "0132_community_public_id_read.py"
 )
+_MIGRATION_0149 = (
+    Path(__file__).resolve().parent.parent
+    / "versions"
+    / "0149_svc_process_identity_reads.py"
+)
 _RUST_SOURCE = REPO_ROOT / "core" / "bundle_config_db" / "src" / "lib.rs"
 _PRIOR = "0106_backfill_kv_capability"
 _ROLES = ("waddles_svc_process", "waddles_svc_action")
@@ -97,6 +102,10 @@ def _effective_grants() -> dict[str, dict[str, tuple[str, ...]]]:
     assert spec is not None and spec.loader is not None
     m0132 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m0132)
+    spec = importlib.util.spec_from_file_location("migration_0149", _MIGRATION_0149)
+    assert spec is not None and spec.loader is not None
+    m0149 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m0149)
     out: dict[str, dict[str, tuple[str, ...]]] = {}
     for role, tables in _load().GRANTS.items():
         kept: dict[str, tuple[str, ...]] = {}
@@ -111,6 +120,10 @@ def _effective_grants() -> dict[str, dict[str, tuple[str, ...]]]:
         # 0132 grants svc-process the community public-id lookup columns (additive).
         for table, cols in m0132.GRANTS.get(role, {}).items():
             kept[table] = tuple(dict.fromkeys((*kept.get(table, ()), *cols)))
+        if role == "waddles_svc_process":
+            # 0149 grants svc-process non-PII pseudonym lookup columns (additive).
+            for table, cols in m0149.GRANTS.items():
+                kept[table] = tuple(dict.fromkeys((*kept.get(table, ()), *cols)))
         out[role] = kept
     return out
 
@@ -289,7 +302,7 @@ def test_catalog_matches_the_migration_grants() -> None:
         }
         assert declared == dict(tables), f"{role}: catalog columns != 0107+0108 grants"
         examined += len(tables)
-    assert examined == 10, "denominator: 6 tables for svc-process + 4 for svc-action"
+    assert examined == 15, "denominator: 11 tables for svc-process + 4 for svc-action"
     # svc-action keeps its pre-existing table-level communities grant; svc-process has only the
     # 0132 column-scoped public-id lookup (id, tenant_id, public_id) -- never table-level.
     assert "communities" in by_name["waddles_svc_action"].tables
@@ -376,8 +389,8 @@ def test_downgrade_revokes_exactly_then_upgrade_regrants(
             for col in cols:
                 assert _col_priv(owner, role, table, col), f"{role} lacks {table}.{col}"
                 checked += 1
-    assert checked == 32, (
-        "denominator: 17 svc-process + 15 svc-action columns (0107+0108+0112+0132)"
+    assert checked == 47, (
+        "denominator: 32 svc-process + 15 svc-action columns (0107+0108+0112+0132+0149)"
     )
 
     alembic_cli("downgrade", _PRIOR, dsn=real_chain.dsn)

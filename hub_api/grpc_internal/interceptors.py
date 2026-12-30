@@ -35,6 +35,44 @@ MAX_RPC_DEADLINE_SECONDS = 5.0
 #: safe without additional locking.
 service_claims: ContextVar[dict[str, Any] | None] = ContextVar("service_claims", default=None)
 
+#: Caller classification propagated from `AuthInterceptor` (or `bootstrap` for
+#: explicit `public_methods`) up to `OTelInterceptor` (outermost) so every
+#: completed/rejected RPC records a bounded, PII-free `caller_class` label.
+caller_class_var: ContextVar[str] = ContextVar("grpc_caller_class", default="unauthenticated")
+
+#: Closed set of service names accepted in `caller_class` from a verified SPIFFE `sub`.
+_KNOWN_CALLER_CLASSES: frozenset[str] = frozenset(
+    {
+        "svc-process",
+        "svc-ingest",
+        "svc-action",
+        "svc-streaming",
+        "svc-presentation",
+        "svc-analytics",
+        "svc-core",
+        "svc-tenant",
+        "hub-api",
+        "bundle-executor",
+        "bundle-compiler",
+        "admin-hub",
+    }
+)
+
+
+def caller_class_from_sub(sub: Any, *, is_bootstrap: bool = False) -> str:
+    """Derives a bounded, PII-free `caller_class` label from a verified SPIFFE `sub`.
+
+    Never records raw peer IP, user handle, tenant, or unrecognized subject strings.
+    """
+    if is_bootstrap:
+        return "bootstrap"
+    if isinstance(sub, str) and sub.startswith("spiffe://"):
+        service_name = sub.rsplit("/", 1)[-1].strip()
+        if service_name in _KNOWN_CALLER_CLASSES:
+            return service_name
+        return "other"
+    return "unauthenticated"
+
 logger = logging.getLogger(__name__)
 
 _tenantless_counter = metrics.get_meter("hub_api.grpc_internal").create_counter(
@@ -68,12 +106,12 @@ def _rpc_instruments() -> _RpcInstruments:
             latency=meter.create_histogram(
                 name="grpc_server_request_duration_seconds",
                 unit="s",
-                description="Internal gRPC request latency, by RPC method and status code.",
+                description="Internal gRPC request latency, by RPC method, status code, and caller class.",
             ),
             handled=meter.create_counter(
                 name="grpc_server_handled",
                 unit="{call}",
-                description="Internal gRPC calls completed, by RPC method and status code.",
+                description="Internal gRPC calls completed, by RPC method, status code, and caller class.",
             ),
         )
         _instrument_cache.clear()
@@ -162,10 +200,22 @@ class AuthInterceptor(grpc.aio.ServerInterceptor):
             return handler
 
         method = handler_call_details.method
-        if method in self.public_methods:
-            return handler
-        required_scope = self.required_scopes.get(method)
         inner = handler.unary_unary
+        if method in self.public_methods:
+
+            async def bootstrap_wrapped(
+                request: Any, context: grpc.aio.ServicerContext[Any, Any]
+            ) -> Any:
+                caller_class_var.set("bootstrap")
+                return await inner(request, cast(grpc.ServicerContext, context))
+
+            return grpc.unary_unary_rpc_method_handler(
+                bootstrap_wrapped,
+                request_deserializer=handler.request_deserializer,
+                response_serializer=handler.response_serializer,
+            )
+
+        required_scope = self.required_scopes.get(method)
 
         async def wrapped(request: Any, context: grpc.aio.ServicerContext[Any, Any]) -> Any:
             if required_scope is None:
@@ -197,6 +247,7 @@ class AuthInterceptor(grpc.aio.ServerInterceptor):
                 # (security.md Service-to-Service Auth / JWT Claims).
                 await context.abort(grpc.StatusCode.UNAUTHENTICATED, "unauthorized")
                 raise AssertionError("unreachable")
+            caller_class_var.set(caller_class_from_sub(claims.get("sub")))
             tenant_claim = claims.get("tenant")
             if not isinstance(tenant_claim, str) or not tenant_claim.strip():
                 _tenantless_counter.add(1, {"rpc.method": method})
@@ -328,6 +379,7 @@ class OTelInterceptor(grpc.aio.ServerInterceptor):
         async def wrapped(request: Any, context: grpc.aio.ServicerContext[Any, Any]) -> Any:
             start = time.monotonic()
             status_code = "OK"
+            caller_token = caller_class_var.set("unauthenticated")
             carrier = {
                 key.lower(): value
                 for key, value in (context.invocation_metadata() or ())
@@ -357,8 +409,15 @@ class OTelInterceptor(grpc.aio.ServerInterceptor):
                     span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
                     raise
                 finally:
+                    caller_class = caller_class_var.get()
+                    caller_class_var.reset(caller_token)
                     span.set_attribute("rpc.grpc.status_code", status_code)
-                    attributes = {"rpc.method": method, "rpc.grpc.status_code": status_code}
+                    span.set_attribute("rpc.grpc.caller_class", caller_class)
+                    attributes = {
+                        "rpc.method": method,
+                        "rpc.grpc.status_code": status_code,
+                        "caller_class": caller_class,
+                    }
                     instruments = _rpc_instruments()
                     instruments.latency.record(time.monotonic() - start, attributes=attributes)
                     instruments.handled.add(1, attributes=attributes)

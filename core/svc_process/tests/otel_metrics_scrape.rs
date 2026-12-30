@@ -135,6 +135,8 @@ async fn stage_metrics_and_gate_counters_surface_on_the_prometheus_scrape() {
     metrics.identity_decrypt_failure("dek_unavailable");
     metrics.tokenize_memo("hit");
     metrics.tokenize_mint_call("ok");
+    metrics.identity_replica_lookup("hit");
+    metrics.identity_hub_mint_fallback("ok");
 
     // And the real capability gate, through the real host-call handler: one
     // authorized call (clock), one denied (http to an ungranted host).

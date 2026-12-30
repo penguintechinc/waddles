@@ -55,7 +55,7 @@ pub const COUNT_BUCKETS: [f64; 12] = [
 /// against the emitted data in tests and mirrored in
 /// `docs/observability/data-plane-metrics.md`, so a rename is a conscious,
 /// documented act.
-pub const METRIC_NAMES: [&str; 21] = [
+pub const METRIC_NAMES: [&str; 23] = [
     "waddles_stage_latency_seconds",
     "waddles_executor_call_seconds",
     "waddles_host_call_latency_seconds",
@@ -77,6 +77,8 @@ pub const METRIC_NAMES: [&str; 21] = [
     "waddles_identity_decrypt_failures_total",
     "waddles_process_tokenize_memo_total",
     "waddles_process_tokenize_mint_calls_total",
+    "waddles_process_identity_replica_lookup_total",
+    "waddles_process_identity_hub_mint_fallback_total",
 ];
 
 /// The OTel instrument name behind a documented (Prometheus-form) metric
@@ -279,6 +281,8 @@ pub struct StageMetrics {
     identity_decrypt_failures: Counter<u64>,
     tokenize_memo: Counter<u64>,
     tokenize_mint_calls: Counter<u64>,
+    identity_replica_lookup: Counter<u64>,
+    identity_hub_mint_fallback: Counter<u64>,
 }
 
 impl StageMetrics {
@@ -415,6 +419,14 @@ impl StageMetrics {
                 "waddles_process_tokenize_mint_calls_total",
                 "hub-api MintEphemeralPseudonyms calls issued by the tokenization pass, by outcome",
             ),
+            identity_replica_lookup: counter(
+                "waddles_process_identity_replica_lookup_total",
+                "Replica-first identity lookups for inbound PII tokenization, by outcome (hit/miss/error)",
+            ),
+            identity_hub_mint_fallback: counter(
+                "waddles_process_identity_hub_mint_fallback_total",
+                "hub-api MintEphemeralPseudonyms fallback calls on replica miss, by outcome (ok/error)",
+            ),
         }
     }
 
@@ -479,6 +491,30 @@ impl StageMetrics {
     /// tracks distinct messages, not messages x consuming apps; `outcome` is `ok` or `error`.
     pub fn tokenize_mint_call(&self, outcome: &'static str) {
         self.tokenize_mint_calls.add(
+            1,
+            &[
+                KeyValue::new("stage", STAGE),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+
+    /// Counts one replica identity lookup (`waddles_process_identity_replica_lookup_total`).
+    /// `outcome` is a closed vocabulary (`hit`, `miss`, `error`) -- zero PII in labels.
+    pub fn identity_replica_lookup(&self, outcome: &'static str) {
+        self.identity_replica_lookup.add(
+            1,
+            &[
+                KeyValue::new("stage", STAGE),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+
+    /// Counts one hub-api `MintEphemeralPseudonyms` fallback triggered by a replica miss
+    /// (`waddles_process_identity_hub_mint_fallback_total`). `outcome` is `ok` or `error`.
+    pub fn identity_hub_mint_fallback(&self, outcome: &'static str) {
+        self.identity_hub_mint_fallback.add(
             1,
             &[
                 KeyValue::new("stage", STAGE),
@@ -1324,6 +1360,8 @@ mod tests {
         m.identity_decrypt_failure("dek_unavailable");
         m.tokenize_memo("hit");
         m.tokenize_mint_call("ok");
+        m.identity_replica_lookup("hit");
+        m.identity_hub_mint_fallback("ok");
 
         let exported: std::collections::BTreeSet<String> =
             h.points().into_iter().map(|p| p.name).collect();
@@ -1335,7 +1373,7 @@ mod tests {
             );
         }
         // Verification Integrity: report the denominator, and fail on zero.
-        assert_eq!(METRIC_NAMES.len(), 21);
+        assert_eq!(METRIC_NAMES.len(), 23);
         assert!(
             exported.len() >= METRIC_NAMES.len(),
             "examined {} exported series for {} documented names",

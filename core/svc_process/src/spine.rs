@@ -1416,9 +1416,13 @@ async fn handle_delivered_inner<S: SpineOps>(
                 // per-app consumer of this entry shares one tokenization / one
                 // hub-api mint; failures are shared with in-flight waiters and
                 // never cached, so the fail-closed arm below is unchanged.
+                let mint_tenant = d
+                    .env
+                    .tenant_id
+                    .map_or_else(|| d.env.tenant.clone(), |id| id.to_string());
                 match deps
                     .tokenize_memo
-                    .tokenize_delivered(d, &raw_event, &d.env.tenant, minter.as_ref())
+                    .tokenize_delivered(d, &raw_event, &mint_tenant, minter.as_ref())
                     .instrument(tracing::info_span!("process.tokenize"))
                     .await
                 {
@@ -3152,6 +3156,107 @@ mod tests {
         assert_eq!(healthy.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(deps.spine.dead_lettered.lock().unwrap().is_empty());
         assert_eq!(*deps.spine.acked.lock().unwrap(), vec![d.entry_id.clone()]);
+    }
+
+    /// Replica-first integration inside `handle_delivered`: 160 concurrent consumers for a
+    /// known user resolve via the replica with ZERO hub-api fallback calls and 1 replica query,
+    /// and a replica failure dead-letters every consumer without forwarding raw PII.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn handle_delivered_160_consumers_replica_hit_zero_hub_calls_and_fail_closed_on_error() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct FakeReplica {
+            calls: AtomicUsize,
+            fail: AtomicBool,
+        }
+        impl crate::identity_db::IdentityLookup for FakeReplica {
+            fn lookup_many<'a>(
+                &'a self,
+                _tenant_id: &'a str,
+                items: &'a [crate::pii_tokenize::MintItem],
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<
+                                HashMap<String, String>,
+                                crate::pii_tokenize::TokenizeError,
+                            >,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async move {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    if self.fail.load(Ordering::SeqCst) {
+                        return Err(crate::pii_tokenize::TokenizeError::ResolutionUnavailable(
+                            "replica down (simulated)".to_string(),
+                        ));
+                    }
+                    Ok(items
+                        .iter()
+                        .map(|i| (i.platform_user_id.clone(), "uuid-replica-hit".to_string()))
+                        .collect())
+                })
+            }
+        }
+        struct PanicFallback;
+        impl crate::pii_tokenize::IdentityMinter for PanicFallback {
+            fn mint_many<'a>(
+                &'a self,
+                _tenant_id: &'a str,
+                _items: Vec<crate::pii_tokenize::MintItem>,
+            ) -> crate::pii_tokenize::MintResult<'a> {
+                Box::pin(async move {
+                    panic!(
+                        "hub-api fallback must not be called on full replica hit or replica error"
+                    )
+                })
+            }
+        }
+
+        let ring = test_ring();
+        let d = fixture_delivered("acme", Some("main"), &ring, "k1");
+        let replica = Arc::new(FakeReplica {
+            calls: AtomicUsize::new(0),
+            fail: AtomicBool::new(false),
+        });
+        let minter = Arc::new(crate::identity_db::ReplicaFirstMinter::with_global_metrics(
+            replica.clone(),
+            Some(Arc::new(PanicFallback)),
+        ));
+        let memo = Arc::new(crate::tokenize_memo::TokenizeMemo::default());
+        let mut all = Vec::with_capacity(160);
+        for _ in 0..160 {
+            let connections = connected_registry_with_fake_executor(serde_json::json!(null)).await;
+            let mut deps = test_deps(FakeSpineOps::default(), connections);
+            deps.pii_gate = Arc::new(crate::license::test_support::FixedGate(true));
+            deps.pii_minter = Some(minter.clone());
+            deps.tokenize_memo = Arc::clone(&memo);
+            all.push(deps);
+        }
+        let results =
+            futures_util::future::join_all(all.iter().map(|deps| handle_delivered(&d, deps))).await;
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(replica.calls.load(Ordering::SeqCst), 1);
+        for deps in &all {
+            assert!(deps.spine.dead_lettered.lock().unwrap().is_empty());
+            assert_eq!(*deps.spine.acked.lock().unwrap(), vec![d.entry_id.clone()]);
+        }
+
+        // Now simulate replica outage on a fresh entry: must dead-letter, never call fallback or invoke.
+        let mut d2 = fixture_delivered("acme", Some("main"), &ring, "k1");
+        d2.entry_id = "9999999999-0".to_string();
+        replica.fail.store(true, Ordering::SeqCst);
+        let mut deps = test_deps(FakeSpineOps::default(), Arc::new(ConnectionRegistry::new()));
+        deps.pii_gate = Arc::new(crate::license::test_support::FixedGate(true));
+        deps.pii_minter = Some(minter);
+        deps.tokenize_memo = memo;
+        handle_delivered(&d2, &deps).await.unwrap();
+        assert!(deps.spine.acked.lock().unwrap().is_empty());
+        let dlq = deps.spine.dead_lettered.lock().unwrap();
+        assert_eq!(dlq.len(), 1);
+        assert_eq!(dlq[0].1, DlqErrorKind::BundleError);
     }
 
     /// Kill-switch regression test: with the opt-out flag ON (tokenization
