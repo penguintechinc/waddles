@@ -61,6 +61,13 @@ _AUTH_TIER_PREFIXES: tuple[str, ...] = (
 #: starts killing healthy pods for the wrong reason.
 _EXEMPT_PATHS: frozenset[str] = frozenset({"/health", "/healthz"})
 
+#: Exact (method, path) pairs that stay in the standard tier even though their
+#: path sits under an auth prefix. `GET /api/v1/auth/me` is the read-only session
+#: probe the web UI calls on every page load; at 10/min it 429s normal use.
+#: Exact match only -- no prefix -- so `/api/v1/auth/meX`, `/api/v1/auth/me/` and
+#: `POST /api/v1/auth/me` all stay strict.
+_STANDARD_TIER_EXACT: frozenset[tuple[str, str]] = frozenset({("GET", "/api/v1/auth/me")})
+
 #: `app.config` key the installed `RateLimiter` instance is stored under,
 #: so `app.py`'s `before_serving`/`after_serving` hooks can `connect()`/
 #: `disconnect()` its Redis connection as part of the ASGI lifespan.
@@ -162,7 +169,7 @@ def install_rate_limiting(app: Quart, cfg: HubAPIConfig) -> RateLimiter:
         if path in _EXEMPT_PATHS:
             return None
 
-        auth_tier = _is_auth_tier(path)
+        auth_tier = _is_auth_tier(path) and (request.method, path) not in _STANDARD_TIER_EXACT
         if auth_tier:
             limit = cfg.rate_limit_auth_max_requests
             window = cfg.rate_limit_auth_window_seconds

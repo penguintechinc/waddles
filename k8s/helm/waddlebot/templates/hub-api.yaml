@@ -164,6 +164,14 @@ spec:
         - name: TRUSTED_PROXY_CIDRS
           value: {{ join "," .Values.hubApi.trustedProxyCidrs | quote }}
         {{- end }}
+        # Rate limiting and client-IP resolution (hub_api/services/rate_limiting.py). Hops 0 means
+        # X-Forwarded-For is ignored; raise only after confirming the proxy chain depth.
+        - name: TRUSTED_PROXY_HOPS
+          value: {{ .Values.hubApi.trustedProxyHops | int | quote }}
+        - name: RATE_LIMIT_MAX_REQUESTS
+          value: {{ .Values.hubApi.rateLimitMaxRequests | int | quote }}
+        - name: RATE_LIMIT_AUTH_MAX_REQUESTS
+          value: {{ .Values.hubApi.rateLimitAuthMaxRequests | int | quote }}
         # Event-sync request key (hub-api signs, svc-action verifies) -- templates/event-sync-request-secret.yaml.
         - name: EVENT_SYNC_REQUEST_KEYS
           valueFrom:
