@@ -26,6 +26,7 @@ from flask_core.auth import (
     DEFAULT_JWT_ISSUER,
     DEFAULT_TENANT_SLUG,
     SCOPE_BUNDLES,
+    SCOPE_TENANT_ACCESS_POLICY_WRITE,
     create_jwt_token,
     setup_default_roles,
     verify_jwt_token,
@@ -269,6 +270,11 @@ class TestScopeBundles:
                 "'users:admin' scope -- this reopens the C3 tenant-owner-to-"
                 "platform-super-admin privilege escalation"
             )
+
+    def test_tenant_access_policy_write_scope_is_admin_bundle_only(self):
+        assert SCOPE_TENANT_ACCESS_POLICY_WRITE in SCOPE_BUNDLES["tenant"]["admin"]
+        assert SCOPE_TENANT_ACCESS_POLICY_WRITE not in SCOPE_BUNDLES["tenant"]["maintainer"]
+        assert SCOPE_TENANT_ACCESS_POLICY_WRITE not in SCOPE_BUNDLES["tenant"]["viewer"]
 
 
 class TestResolveTenantContextDbResilience:

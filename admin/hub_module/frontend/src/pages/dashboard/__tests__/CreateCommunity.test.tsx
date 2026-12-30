@@ -13,10 +13,15 @@ import { createTestQueryClient } from '../../../test/renderWithProviders';
 import { communityKeys } from '../../../hooks/useMyCommunities';
 import { httpError, ok } from '../../../test/api';
 
-const auth = vi.hoisted(() => ({ isSuperAdmin: true }));
+const auth = vi.hoisted(() => ({ isSuperAdmin: true, canCreateCommunity: undefined as boolean | undefined }));
 
 vi.mock('../../../contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { username: 'tux' }, isAuthenticated: true, isSuperAdmin: auth.isSuperAdmin, refreshUser: vi.fn() }),
+  useAuth: () => ({
+    user: { username: 'tux', canCreateCommunity: auth.canCreateCommunity },
+    isAuthenticated: true,
+    isSuperAdmin: auth.isSuperAdmin,
+    refreshUser: vi.fn(),
+  }),
 }));
 
 function renderPage(client = createTestQueryClient()) {
@@ -35,6 +40,7 @@ function renderPage(client = createTestQueryClient()) {
 describe('CreateCommunity', () => {
   beforeEach(() => {
     auth.isSuperAdmin = true;
+    auth.canCreateCommunity = undefined;
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
   afterEach(() => vi.restoreAllMocks());
@@ -134,6 +140,13 @@ describe('CreateCommunity', () => {
     fireEvent.click(screen.getByRole('button', { name: /create/i }));
     expect(await screen.findByTestId('community-form-error')).toHaveTextContent('Community creation is not enabled for your account yet');
     expect(screen.queryByText('community dashboard')).not.toBeInTheDocument();
+  });
+
+  it('shows an informational banner when canCreateCommunity is false for a non-admin', () => {
+    auth.isSuperAdmin = false;
+    auth.canCreateCommunity = false;
+    renderPage();
+    expect(screen.getByTestId('community-create-notice')).toHaveTextContent(/verified account/i);
   });
 });
 

@@ -44,6 +44,7 @@ from flask_core.feature_flags import feature_enabled
 from config import HubAPIConfig
 from services import email_verification as ev
 from services import mfa_service, sso_crypto, sso_saml, sso_state
+from services import tenant_access_policy as tap
 from services.audit_events import AuditAction, AuditCategory, AuditOutcome
 from services.audit_http import record_mfa_event
 from services.auth_service import (
@@ -1209,6 +1210,12 @@ async def _finish_login(
         # restricted tenant is created unverified, mailed a link and gets no session; an
         # existing unverified user is held at login. Unrestricted tenants: IdP email suffices.
         is_new = await _find_identity_link(ctx, conn.id, identity.subject) is None
+        if is_new:
+            await _email_gate(
+                tap.enforce_registration_allowed(
+                    ctx.async_dal, ctx.dal, flow="sso", tenant_slug=tenant.slug
+                )
+            )
         needs_verification = is_new and await _email_gate(
             ev.external_signup_needs_verification(
                 ctx.async_dal, ctx.dal, email=identity.email, tenant_slug=tenant.slug

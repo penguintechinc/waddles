@@ -45,9 +45,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from flask_core.auth import DEFAULT_TENANT_SLUG
 from flask_core.tenancy import TenantContext, tenant_scoped
 
 from config import HubAPIConfig
+from services import tenant_access_policy as tap
 from services.auth_service import get_hub_settings_map
 from services.default_tenant import require_default_tenant
 from services.errors import not_found
@@ -211,18 +213,36 @@ async def get_stream_details(async_dal: Any, dal: Any, *, entity_id: str) -> Any
     return rows.first()
 
 
-async def get_signup_settings(async_dal: Any, dal: Any) -> tuple[bool, list[str]]:
-    """`(signup_enabled, allowed_domains)` derived from `hub_settings`."""
+@dataclass(slots=True, frozen=True)
+class SignupSettings:
+    """Resolved public signup settings combining platform flags and default-tenant policy."""
+
+    signup_enabled: bool
+    allowed_domains: list[str]
+    registration_mode: str = "allow_all"
+    requires_discord_registration: bool = False
+
+
+async def get_signup_settings(async_dal: Any, dal: Any) -> SignupSettings:
+    """Resolve effective public signup settings from `hub_settings` and default tenant policy."""
     settings = await get_hub_settings_map(async_dal, dal)
-    signup_enabled = settings.get("signup_enabled", "true") == "true"
+    platform_signup_enabled = settings.get("signup_enabled", "true") == "true"
     email_configured = settings.get("email_configured", "false") == "true"
-    allowed_domains_raw = settings.get("signup_allowed_domains", "")
-    allowed_domains = (
-        [d.strip() for d in allowed_domains_raw.split(",") if d.strip()]
-        if allowed_domains_raw
-        else []
+    policy = await tap.resolve_tenant_access_policy(async_dal, dal, tenant_slug=DEFAULT_TENANT_SLUG)
+    local_signup_enabled = (
+        platform_signup_enabled
+        and email_configured
+        and policy.registration_mode
+        in (tap.RegistrationMode.ALLOW_ALL, tap.RegistrationMode.EMAIL_DOMAINS)
     )
-    return (signup_enabled and email_configured), allowed_domains
+    return SignupSettings(
+        signup_enabled=local_signup_enabled,
+        allowed_domains=list(policy.effective_domains),
+        registration_mode=policy.mode_name,
+        requires_discord_registration=(
+            policy.registration_mode is tap.RegistrationMode.DISCORD_MEMBERS
+        ),
+    )
 
 
 async def get_banner(async_dal: Any, dal: Any) -> dict[str, Any]:

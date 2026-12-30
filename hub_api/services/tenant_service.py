@@ -42,6 +42,12 @@ from typing import Any
 from services.errors import ApiError, bad_request, forbidden, not_found
 from services.free_tier_caps import add_tenant_admin_capped
 from services.global_identity import SYSTEM_TENANT_SLUG
+from services.tenant_access_policy import (
+    KEY_REGISTRATION_MODE,
+    KEY_SIGNUP_ALLOWED_DOMAINS,
+    RESERVED_POLICY_KEYS,
+    RegistrationMode,
+)
 
 VALID_TENANT_ADMIN_ROLES = ("tenant-admin", "tenant-owner")
 
@@ -89,18 +95,15 @@ async def update_tenant(
 
 
 #: `tenant_settings` keys the generic key/value routes neither list nor write: each has a
-#: dedicated route with its own per-action scope and validation (e.g. the signup allowlist,
-#: `services/email_verification.py`, written only by PUT /api/v1/tenant/<slug>/signup-domains).
-RESERVED_SETTING_KEYS: frozenset[str] = frozenset({"signup_allowed_domains"})
+#: dedicated route with its own per-action scope and validation (the signup allowlist and
+#: tenant access policy -- `services/tenant_access_policy.py` and `services/email_verification.py`).
+RESERVED_SETTING_KEYS: frozenset[str] = RESERVED_POLICY_KEYS
 
 
-async def set_tenant_signup_domains(
-    async_dal: Any, dal: Any, *, tenant_id: int, domains: list[str]
+async def _upsert_tenant_setting_row(
+    async_dal: Any, dal: Any, *, tenant_id: int, key: str, value: str, now: datetime
 ) -> None:
-    """Write the tenant's (already validated) signup allowlist; empty list = no restriction."""
-    now = datetime.now(UTC)
-    key = "signup_allowed_domains"
-    value = ",".join(domains)
+    """Portable select-then-update/insert for one `tenant_settings` row."""
     where = (dal.tenant_settings.tenant_id == tenant_id) & (dal.tenant_settings.key == key)
     if await async_dal.select_async(dal(where)):
         await async_dal.update_async(where, value=value, updated_at=now)
@@ -112,6 +115,46 @@ async def set_tenant_signup_domains(
             value=value,
             created_at=now,
             updated_at=now,
+        )
+
+
+async def set_tenant_signup_domains(
+    async_dal: Any, dal: Any, *, tenant_id: int, domains: list[str]
+) -> None:
+    """Write the tenant's validated signup allowlist and keep registration mode in sync."""
+    now = datetime.now(UTC)
+    await _upsert_tenant_setting_row(
+        async_dal,
+        dal,
+        tenant_id=tenant_id,
+        key=KEY_SIGNUP_ALLOWED_DOMAINS,
+        value=",".join(domains),
+        now=now,
+    )
+    mode_rows = await async_dal.select_async(
+        dal(
+            (dal.tenant_settings.tenant_id == tenant_id)
+            & (dal.tenant_settings.key == KEY_REGISTRATION_MODE)
+        )
+    )
+    raw_mode = str(mode_rows.first().value or "").strip() if mode_rows else ""
+    if domains and raw_mode in ("", str(int(RegistrationMode.ALLOW_ALL))):
+        await _upsert_tenant_setting_row(
+            async_dal,
+            dal,
+            tenant_id=tenant_id,
+            key=KEY_REGISTRATION_MODE,
+            value=str(int(RegistrationMode.EMAIL_DOMAINS)),
+            now=now,
+        )
+    elif not domains and raw_mode == str(int(RegistrationMode.EMAIL_DOMAINS)):
+        await _upsert_tenant_setting_row(
+            async_dal,
+            dal,
+            tenant_id=tenant_id,
+            key=KEY_REGISTRATION_MODE,
+            value=str(int(RegistrationMode.ALLOW_ALL)),
+            now=now,
         )
 
 

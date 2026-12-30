@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
-from flask_core.auth import SCOPE_TENANT_SIGNUP_DOMAINS_WRITE
+from flask_core.auth import SCOPE_TENANT_ACCESS_POLICY_WRITE, SCOPE_TENANT_SIGNUP_DOMAINS_WRITE
 from flask_core.authz import require_scope
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
@@ -34,6 +34,7 @@ from quart_schema import validate_request, validate_response
 
 from services import branding_service
 from services import email_verification as ev
+from services import tenant_access_policy as access_policy_svc
 from services import tenant_service as svc
 from services.errors import ApiError, payment_required
 from services.pagination import parse_limit
@@ -49,6 +50,8 @@ tenant_bp = Blueprint("v1_tenant", __name__, url_prefix="/api/v1/tenant")
 async def _handle_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
     """Render any service-layer `ApiError` as the flask_core error envelope."""
     return _err(exc)
+
+
 use_user_public_ids(tenant_bp)
 
 
@@ -453,6 +456,96 @@ async def put_signup_domains(
     await svc.set_tenant_signup_domains(async_dal, dal, tenant_id=tenant_id, domains=domains)
     logger.info("tenant.signup_domains.updated tenant_id=%s count=%d", tenant_id, len(domains))
     return await _signup_domains_response(async_dal, dal, tenant_id, tenant_slug)
+
+
+@dataclass(slots=True, frozen=True)
+class UpdateTenantAccessPolicyRequest:
+    """Request DTO for `PUT /<slug>/access-policy` (omitted fields stay unchanged)."""
+
+    allowVerifiedCommunityCreation: bool | None = None
+    registrationMode: str | None = None
+    allowedDomains: list[str] | None = None
+    discordGuildIds: list[str] | None = None
+    discordClanIds: list[str] | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class TenantAccessPolicyResponse:
+    """Effective tenant access & registration policy (camelCase wire contract)."""
+
+    success: bool
+    allowVerifiedCommunityCreation: bool
+    registrationMode: str
+    registrationModeCode: int
+    allowedDomains: list[str]
+    platformDomains: list[str]
+    effectiveDomains: list[str]
+    discordGuildIds: list[str]
+    discordClanIds: list[str]
+
+
+def _access_policy_response(
+    policy: access_policy_svc.TenantAccessPolicy,
+) -> TenantAccessPolicyResponse:
+    return TenantAccessPolicyResponse(
+        success=True,
+        allowVerifiedCommunityCreation=policy.allow_verified_community_creation,
+        registrationMode=policy.mode_name,
+        registrationModeCode=int(policy.registration_mode),
+        allowedDomains=list(policy.allowed_domains),
+        platformDomains=list(policy.platform_domains),
+        effectiveDomains=list(policy.effective_domains),
+        discordGuildIds=list(policy.discord_guild_ids),
+        discordClanIds=list(policy.discord_clan_ids),
+    )
+
+
+@tenant_bp.route("/<tenant_slug>/access-policy", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@require_scope("tenant:admin")  # type: ignore[misc]
+@validate_response(TenantAccessPolicyResponse)
+async def get_access_policy(
+    tenant_slug: str,
+) -> TenantAccessPolicyResponse | tuple[dict[str, object], int]:
+    """Read the tenant's verified-user community creation toggle and registration policy."""
+    async_dal, dal = _dal()
+    tenant_id = _tenant_id(tenant_slug)
+    policy = await access_policy_svc.get_tenant_access_policy(async_dal, dal, tenant_id=tenant_id)
+    return _access_policy_response(policy)
+
+
+@tenant_bp.route("/<tenant_slug>/access-policy", methods=["PUT"])
+@tenant_middleware  # type: ignore[misc]
+@require_scope("tenant:admin", SCOPE_TENANT_ACCESS_POLICY_WRITE)  # type: ignore[misc]
+@validate_request(UpdateTenantAccessPolicyRequest)
+@validate_response(TenantAccessPolicyResponse)
+async def put_access_policy(
+    data: UpdateTenantAccessPolicyRequest, tenant_slug: str
+) -> TenantAccessPolicyResponse | tuple[dict[str, object], int]:
+    """Update the tenant's community creation toggle and/or registration restriction mode."""
+    async_dal, dal = _dal()
+    tenant_id = _tenant_id(tenant_slug)
+    policy = await access_policy_svc.update_tenant_access_policy(
+        async_dal,
+        dal,
+        tenant_id=tenant_id,
+        allow_verified_community_creation=data.allowVerifiedCommunityCreation,
+        registration_mode=data.registrationMode,
+        allowed_domains=data.allowedDomains,
+        discord_guild_ids=data.discordGuildIds,
+        discord_clan_ids=data.discordClanIds,
+    )
+    logger.info(
+        "tenant.access_policy.updated tenant_id=%s mode=%s self_create=%s "
+        "domains=%d guilds=%d clans=%d",
+        tenant_id,
+        policy.mode_name,
+        policy.allow_verified_community_creation,
+        len(policy.allowed_domains),
+        len(policy.discord_guild_ids),
+        len(policy.discord_clan_ids),
+    )
+    return _access_policy_response(policy)
 
 
 @tenant_bp.route("/<tenant_slug>/communities", methods=["GET"])

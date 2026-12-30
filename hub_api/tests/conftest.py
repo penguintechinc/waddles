@@ -488,6 +488,7 @@ def automation_db(tmp_path: Any) -> Any:
         Field("config", "json"),
     )
     bind_auth_tables(dal, migrate=True)
+    bind_tenant_tables(dal, migrate=True)
     bind_community_authz_tables(dal, migrate=True)
     bind_github_sync_tables(dal, migrate=True)
     dal.tenants.insert(slug=TENANT_SLUG, display_name="Acme Corp", is_active=True)
@@ -698,6 +699,7 @@ def platform_db(tmp_path: Any) -> Any:
         Field("config", "json"),
     )
     bind_platform_tables(dal, migrate=True)
+    bind_tenant_tables(dal, migrate=True)
     bind_marketplace_module_tables(dal, migrate=True)
     dal.tenants.insert(slug=TENANT_SLUG, display_name="Acme Corp", is_active=True)
     dal.commit()

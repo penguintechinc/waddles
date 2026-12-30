@@ -3182,6 +3182,10 @@ components:
           - type: string
           - type: 'null'
           title: Avatarurl
+        canCreateCommunity:
+          default: false
+          title: Cancreatecommunity
+          type: boolean
         communities:
           items:
             $ref: '#/components/schemas/CommunityMembershipDTO'
@@ -3206,6 +3210,10 @@ components:
           type: boolean
         isVendor:
           title: Isvendor
+          type: boolean
+        isVerified:
+          default: false
+          title: Isverified
           type: boolean
         linkedPlatforms:
           items:
@@ -17760,7 +17768,7 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: Self-create a community in the caller's tenant (scope + flag gated,
+      summary: Self-create a community in the caller's tenant (scope + policy gated,
         free-tier capped).
   /api/v1/communities/my:
     get:
@@ -24703,6 +24711,14 @@ paths:
                   hasAllowedDomains:
                     title: Hasalloweddomains
                     type: boolean
+                  registrationMode:
+                    default: allow_all
+                    title: Registrationmode
+                    type: string
+                  requiresDiscordRegistration:
+                    default: false
+                    title: Requiresdiscordregistration
+                    type: boolean
                   signupEnabled:
                     title: Signupenabled
                     type: boolean
@@ -24928,6 +24944,14 @@ paths:
                     title: Alloweddomains
                   hasAllowedDomains:
                     title: Hasalloweddomains
+                    type: boolean
+                  registrationMode:
+                    default: allow_all
+                    title: Registrationmode
+                    type: string
+                  requiresDiscordRegistration:
+                    default: false
+                    title: Requiresdiscordregistration
                     type: boolean
                   signupEnabled:
                     title: Signupenabled
@@ -27000,6 +27024,192 @@ paths:
                 type: object
           description: Response DTO for message-only endpoints.
       summary: Update tenant.
+  /api/v1/tenant/{tenant_slug}/access-policy:
+    get:
+      description: ''
+      operationId: get_get_access_policy
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Effective tenant access & registration policy (camelCase
+                  wire contract).
+                properties:
+                  allowVerifiedCommunityCreation:
+                    title: Allowverifiedcommunitycreation
+                    type: boolean
+                  allowedDomains:
+                    items:
+                      type: string
+                    title: Alloweddomains
+                    type: array
+                  discordClanIds:
+                    items:
+                      type: string
+                    title: Discordclanids
+                    type: array
+                  discordGuildIds:
+                    items:
+                      type: string
+                    title: Discordguildids
+                    type: array
+                  effectiveDomains:
+                    items:
+                      type: string
+                    title: Effectivedomains
+                    type: array
+                  platformDomains:
+                    items:
+                      type: string
+                    title: Platformdomains
+                    type: array
+                  registrationMode:
+                    title: Registrationmode
+                    type: string
+                  registrationModeCode:
+                    title: Registrationmodecode
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - allowVerifiedCommunityCreation
+                - registrationMode
+                - registrationModeCode
+                - allowedDomains
+                - platformDomains
+                - effectiveDomains
+                - discordGuildIds
+                - discordClanIds
+                title: TenantAccessPolicyResponse
+                type: object
+          description: Effective tenant access & registration policy (camelCase wire
+            contract).
+      summary: Read the tenant's verified-user community creation toggle and registration
+        policy.
+    put:
+      description: ''
+      operationId: put_put_access_policy
+      parameters:
+      - in: path
+        name: tenant_slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT /<slug>/access-policy` (omitted fields
+                stay unchanged).
+              properties:
+                allowVerifiedCommunityCreation:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Allowverifiedcommunitycreation
+                allowedDomains:
+                  anyOf:
+                  - items:
+                      type: string
+                    type: array
+                  - type: 'null'
+                  default: null
+                  title: Alloweddomains
+                discordClanIds:
+                  anyOf:
+                  - items:
+                      type: string
+                    type: array
+                  - type: 'null'
+                  default: null
+                  title: Discordclanids
+                discordGuildIds:
+                  anyOf:
+                  - items:
+                      type: string
+                    type: array
+                  - type: 'null'
+                  default: null
+                  title: Discordguildids
+                registrationMode:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Registrationmode
+              title: UpdateTenantAccessPolicyRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Effective tenant access & registration policy (camelCase
+                  wire contract).
+                properties:
+                  allowVerifiedCommunityCreation:
+                    title: Allowverifiedcommunitycreation
+                    type: boolean
+                  allowedDomains:
+                    items:
+                      type: string
+                    title: Alloweddomains
+                    type: array
+                  discordClanIds:
+                    items:
+                      type: string
+                    title: Discordclanids
+                    type: array
+                  discordGuildIds:
+                    items:
+                      type: string
+                    title: Discordguildids
+                    type: array
+                  effectiveDomains:
+                    items:
+                      type: string
+                    title: Effectivedomains
+                    type: array
+                  platformDomains:
+                    items:
+                      type: string
+                    title: Platformdomains
+                    type: array
+                  registrationMode:
+                    title: Registrationmode
+                    type: string
+                  registrationModeCode:
+                    title: Registrationmodecode
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - allowVerifiedCommunityCreation
+                - registrationMode
+                - registrationModeCode
+                - allowedDomains
+                - platformDomains
+                - effectiveDomains
+                - discordGuildIds
+                - discordClanIds
+                title: TenantAccessPolicyResponse
+                type: object
+          description: Effective tenant access & registration policy (camelCase wire
+            contract).
+      summary: Update the tenant's community creation toggle and/or registration restriction
+        mode.
   /api/v1/tenant/{tenant_slug}/admins:
     get:
       description: ''

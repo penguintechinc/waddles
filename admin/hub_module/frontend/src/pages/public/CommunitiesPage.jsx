@@ -6,7 +6,7 @@ import CommunityTypeBadge, { communityTypeConfig } from '../../components/Commun
 import { getPlatformIcon, getPlatformLabel, getAllPlatformOptions } from '../../utils/platformConfig';
 
 function CommunitiesPage() {
-  const { isAuthenticated, loading: authLoading } = useAuth();
+  const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [communities, setCommunities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -70,13 +70,15 @@ function CommunitiesPage() {
         <p className="text-navy-400">Browse public communities using Waddles</p>
         {!authLoading && (
           isAuthenticated ? (
-            <Link
-              to="/communities/create"
-              className="btn btn-primary mt-4 inline-block"
-              data-testid="create-community-btn"
-            >
-              + Create a Community
-            </Link>
+            user?.canCreateCommunity !== false && (
+              <Link
+                to="/communities/create"
+                className="btn btn-primary mt-4 inline-block"
+                data-testid="create-community-btn"
+              >
+                + Create a Community
+              </Link>
+            )
           ) : (
             <Link
               to="/login"

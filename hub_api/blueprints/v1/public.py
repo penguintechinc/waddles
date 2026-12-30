@@ -289,6 +289,8 @@ class SignupSettingsResponse:
     signupEnabled: bool
     hasAllowedDomains: bool
     allowedDomains: list[str] | None
+    registrationMode: str = "allow_all"
+    requiresDiscordRegistration: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -504,12 +506,14 @@ async def _build_signup_settings_response() -> SignupSettingsResponse:
     correctly flags.
     """
     async_dal, dal = _primary_dals()
-    signup_enabled, allowed_domains = await svc.get_signup_settings(async_dal, dal)
+    settings = await svc.get_signup_settings(async_dal, dal)
     return SignupSettingsResponse(
         success=True,
-        signupEnabled=signup_enabled,
-        hasAllowedDomains=len(allowed_domains) > 0,
-        allowedDomains=allowed_domains or None,
+        signupEnabled=settings.signup_enabled,
+        hasAllowedDomains=len(settings.allowed_domains) > 0,
+        allowedDomains=settings.allowed_domains or None,
+        registrationMode=settings.registration_mode,
+        requiresDiscordRegistration=settings.requires_discord_registration,
     )
 
 

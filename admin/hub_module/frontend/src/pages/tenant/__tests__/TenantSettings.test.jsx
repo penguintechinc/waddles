@@ -7,6 +7,18 @@ vi.mock('../../../services/api', () => ({
   tenantApi: {
     getSettings: vi.fn(),
     updateSettings: vi.fn(),
+    getAccessPolicy: vi.fn().mockResolvedValue({
+      data: {
+        allowVerifiedCommunityCreation: true,
+        registrationMode: 'allow_all',
+        allowedDomains: [],
+        platformDomains: [],
+        effectiveDomains: [],
+        discordGuildIds: [],
+        discordClanIds: [],
+      },
+    }),
+    updateAccessPolicy: vi.fn(),
     getSignupDomains: vi.fn().mockResolvedValue({ data: { domains: [], platformDomains: [], effectiveDomains: [] } }),
     updateSignupDomains: vi.fn(),
   },

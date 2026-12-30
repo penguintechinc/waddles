@@ -28,7 +28,8 @@ from typing import Annotated, Any, cast
 
 from flask_core.api_utils import error_response
 from flask_core.auth import DEFAULT_TENANT_SLUG, verify_jwt_token
-from flask_core.authz import parse_scope_claim
+from flask_core.authz import has_required_scopes, parse_scope_claim
+from flask_core.feature_flags import feature_enabled
 from pydantic import Field as PydanticField
 from quart import Blueprint, Response, after_this_request, current_app, redirect, request
 from quart_schema import validate_request, validate_response
@@ -37,11 +38,13 @@ from config import HubAPIConfig
 from services import (
     auth_service,
     branding_service,
+    community_self_service,
     login_providers,
     oauth_service,
     passkey_service,
 )
 from services import install_state_binding as binding
+from services import tenant_access_policy as access_policy_svc
 from services.current_user import (
     get_current_session_id,
     get_current_user_id,
@@ -108,6 +111,10 @@ _LOGIN_REDIRECT_ERRORS = (
     ERR_DOMAIN,
     ERR_SEND_FAILED,
     ERR_NOT_CONFIGURED,
+    access_policy_svc.ERR_REGISTRATION_DISABLED,
+    access_policy_svc.ERR_REGISTRATION_DISCORD_REQUIRED,
+    access_policy_svc.ERR_DISCORD_NOT_MEMBER,
+    access_policy_svc.ERR_DISCORD_CHECK_FAILED,
 )
 
 
@@ -374,6 +381,8 @@ class MeUserDTO:
     communities: list[CommunityMembershipDTO]
     scopes: list[str]
     tenantSlug: str | None
+    isVerified: bool = False
+    canCreateCommunity: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -860,6 +869,34 @@ async def me() -> MeResponse:
     if result is None:
         return MeResponse(success=True, user=None)
     scopes, tenant_slug = await _me_token_context(async_dal, dal, token)
+    resolved_slug = tenant_slug or DEFAULT_TENANT_SLUG
+    flag_disabled = await feature_enabled(
+        community_self_service.FLAG_DISABLE_COMMUNITY_SELF_CREATE,
+        tenant=resolved_slug,
+        default=False,
+    )
+    if flag_disabled:
+        can_create = False
+    else:
+        granted = frozenset(scopes)
+        is_admin = (
+            has_required_scopes(granted, ("tenant:admin",))
+            or has_required_scopes(granted, ("tenant:write",))
+            or has_required_scopes(granted, ("communities:admin",))
+        )
+        if is_admin:
+            can_create = True
+        elif result.is_verified:
+            tenant_rows = await async_dal.select_async(dal(dal.tenants.slug == resolved_slug))
+            tenant_id = int(tenant_rows.first().id) if tenant_rows else None
+            if tenant_id is not None:
+                can_create = await access_policy_svc.is_community_self_create_enabled(
+                    async_dal, dal, tenant_id=tenant_id
+                )
+            else:
+                can_create = True
+        else:
+            can_create = False
     return MeResponse(
         success=True,
         user=MeUserDTO(
@@ -891,6 +928,8 @@ async def me() -> MeResponse:
             ],
             scopes=scopes,
             tenantSlug=tenant_slug,
+            isVerified=result.is_verified,
+            canCreateCommunity=can_create,
         ),
     )
 

@@ -193,6 +193,14 @@ const LOGIN_NOTICES = {
     "We couldn't send your verification email. Request a new link below and try again.",
   email_not_configured:
     'Email delivery is not configured on this server, so sign-ups that need email verification are unavailable.',
+  registration_disabled:
+    'New account registration is disabled. Contact an administrator to have an account created for you.',
+  registration_discord_required:
+    'New account registration requires signing in with Discord.',
+  discord_membership_required:
+    'Registration is restricted to members of an allowed Discord server or clan.',
+  discord_guild_check_failed:
+    'We could not verify your Discord server membership. Please try again.',
 };
 
 /** Banner for a typed OAuth-login error plus the verify/resend link (no raw codes shown). */
