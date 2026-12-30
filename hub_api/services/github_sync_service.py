@@ -810,7 +810,7 @@ async def retry_failed_syncs(async_dal: Any, dal: Any) -> RetryResult:
     No `routes/githubSync.js` route calls this (cron-triggered in Node,
     "e.g. cron every 5 minutes" per its own docstring) -- ported as a
     callable service function for parity with `githubSyncService.js`'s
-    exports, not wired to any blueprint route (none exists to match).
+    exports, with no matching blueprint route.
     """
     bind_github_sync_tables(dal)
     pending_rows = await async_dal.select_async(

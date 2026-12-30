@@ -1,12 +1,8 @@
 //! HTTP layer: axum router wiring for the control-plane surface
 //! (`/health`, `/healthz`) and the secondary Prometheus `/metrics` router.
-//!
-//! This is deliberately the entire HTTP surface of the M4 skeleton --
-//! `docs/superpowers/specs/2026-09-14-rust-data-plane-design.md` SS4.2's
-//! `GET /api/v1/distribution/bundles?stage=process` poll and the
-//! capability-scoped host API on `:8301` (mTLS, executor-facing) are
-//! `// TODO(M4)`, blocked on M2's compiler/executor and `penguin-spine`
-//! landing in parallel. See `crate::lib` for the seam markers.
+//! The capability-scoped host API runs separately on `:8301`
+//! (`crate::host_api`), and DB/changelog-driven bundle loading lives in
+//! `crate::bundle_loader` and `crate::changelog_consumer`.
 
 pub mod health;
 

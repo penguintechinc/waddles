@@ -27,12 +27,6 @@
 - path: core/svc_action/src/capabilities.rs
   pattern: "TODO\\(M[0-9]|not wired|not_implemented"
   issue: gh-598
-- path: core/svc_action/src/db/entities/mod.rs
-  pattern: "TODO\\(M[0-9]"
-  issue: gh-598
-- path: core/svc_action/src/db/mod.rs
-  pattern: "TODO\\(M[0-9]"
-  issue: gh-598
 - path: core/svc_action/src/dispatch.rs
   pattern: "TODO\\(M[0-9]|not wired"
   issue: gh-598
@@ -71,13 +65,7 @@
 - path: core/svc_process/src/hop.rs
   pattern: "TODO\\(M[0-9]"
   issue: gh-599
-- path: core/svc_process/src/host_api.rs
-  pattern: "TODO\\(M[0-9]|not wired"
-  issue: gh-599
 - path: core/svc_process/src/http/health.rs
-  pattern: "TODO\\(M[0-9]"
-  issue: gh-599
-- path: core/svc_process/src/http/mod.rs
   pattern: "TODO\\(M[0-9]"
   issue: gh-599
 - path: core/svc_process/src/lib.rs
@@ -101,9 +89,6 @@
   pattern: "TODO\\(M[0-9]"
   issue: gh-600
 - path: core/svc_ingest/src/ingest/mod.rs
-  pattern: "TODO\\(M[0-9]"
-  issue: gh-600
-- path: core/svc_ingest/src/ingest/twitch.rs
   pattern: "TODO\\(M[0-9]"
   issue: gh-600
 - path: core/svc_ingest/src/lib.rs
@@ -134,19 +119,10 @@
 - path: core/bundle_compiler/src/lib.rs
   pattern: "TODO"
   issue: gh-602
-- path: core/bundle_executor/src/bucket.rs
-  pattern: "TODO"
-  issue: gh-602
-- path: core/bundle_executor/src/host/imports.rs
-  pattern: "TODO\\(M[0-9]"
-  issue: gh-602
 - path: core/bundle_executor/src/invoke.rs
   pattern: "TODO|not implemented"
   issue: gh-602
 - path: core/bundle_executor/src/lib.rs
-  pattern: "TODO"
-  issue: gh-602
-- path: core/bundle_executor/src/tls.rs
   pattern: "TODO"
   issue: gh-602
 
@@ -160,9 +136,6 @@
 - path: hub_api/blueprints/v1/marketplace_billing.py
   pattern: "not implemented"
   issue: gh-603
-- path: hub_api/blueprints/v1/marketplace_webhooks.py
-  pattern: "TODO"
-  issue: gh-603
 - path: hub_api/services/access_token_service.py
   pattern: "TODO"
   issue: gh-603
@@ -171,12 +144,6 @@
   issue: gh-603
 - path: hub_api/services/community_announcements.py
   pattern: "TODO\\(M[0-9]"
-  issue: gh-603
-- path: hub_api/services/github_sync_service.py
-  pattern: "not wired"
-  issue: gh-603
-- path: hub_api/services/marketplace_webhook_service.py
-  pattern: "TODO"
   issue: gh-603
 - path: hub_api/services/oauth_service.py
   pattern: "not implemented"
@@ -201,20 +168,14 @@
 - path: sdk/waddle-sdk/src/waddle_sdk/pagination.py
   pattern: "NotImplementedError|not implemented"
   issue: gh-604
-- path: core/bundle_host_db/src/backend.rs
-  pattern: "not implemented"
-  issue: gh-604
 - path: core/bundle_host_db/src/lib.rs
   pattern: "not implemented"
   issue: gh-604
 - path: core/bundle_host_http/src/egress.rs
   pattern: "not implemented"
   issue: gh-604
-- path: core/bundle_capability_gate/src/gate.rs
-  pattern: "not wired"
-  issue: gh-604
 
-# --- gh-606: AdminWorkflows frontend TODOs (load/save/publish/validate/undo/redo) ---
+# --- gh-606: AdminWorkflows frontend TODOs (load/save/publish/validate/undo/redo; hub_api/blueprints/v1/workflow.py + workflowApi exist proxying workflow-core:8070, UI still uses mock state & no workflow-core in alpha) ---
 - path: admin/hub_module/frontend/src/pages/admin/AdminWorkflows.jsx
   pattern: "TODO"
   issue: gh-606
@@ -226,29 +187,20 @@
   pattern: "not wired yet"
   issue: gh-613
 
-# --- webui placeholders (<NotAvailableYet>/<ServedFeature>): UI whose hub-api route is not served.
-# Issue `TBD-file` = placeholder; the overseer files the real issue and replaces it here.
+# --- webui placeholders (<NotAvailableYet>/<ServedFeature>): UI whose hub-api route is not served (tracked in gh-1226).
 # App.jsx: ServedFeature-gated routes (member-profile, vendor-*, marketplace, domains, servers, oauth, mirror-groups, ai-*, bot-detection, media-byok, analytics, security, translation, music, software/service discovery)
 - path: admin/hub_module/frontend/src/App.jsx
   pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
+  issue: gh-1226
 # custom-domains card
 - path: admin/hub_module/frontend/src/pages/admin/AdminHome.jsx
   pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
-# reputation-config
-- path: admin/hub_module/frontend/src/pages/admin/ReputationSettings.jsx
-  pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
+  issue: gh-1226
 # user-oauth-credentials
 - path: admin/hub_module/frontend/src/pages/dashboard/AccountSettings.jsx
   pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
+  issue: gh-1226
 # member-server-link-requests
 - path: admin/hub_module/frontend/src/pages/dashboard/MyChannels.jsx
   pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
-# community-open-join -- implemented by the in-flight community-join PR (TBD-file until its issue/PR is linked); remove this entry when it lands
-- path: admin/hub_module/frontend/src/pages/public/CommunityPublicPage.jsx
-  pattern: "<(NotAvailableYet|ServedFeature)"
-  issue: TBD-file
+  issue: gh-1226

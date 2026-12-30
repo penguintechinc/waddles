@@ -2,8 +2,8 @@
 
 **The gap this closes**: `stripeService.js::handleCheckoutCompleted` and
 every other `handle*` method in `stripeService.js`/`paypalService.js`
-`console.log`s the event and returns a plain object -- literally
-`// TODO: Store in database, send confirmation email, fulfill order`.
+`console.log`s the event and returns a plain object without storing it
+in the database, sending a confirmation email, or fulfilling the order.
 Nothing is ever written to `marketplace_subscriptions`/`marketplace_payments`/
 `community_premium_subscriptions`. A Stripe/PayPal payment could succeed
 and the app would never know -- no subscription activation, no payment

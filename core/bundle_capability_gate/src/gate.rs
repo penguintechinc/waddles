@@ -7,10 +7,9 @@
 //! membership snapshot, and the quota ledger (spec SS5.5's "GrantSnapshot...
 //! reputation/profile membership check... one additional hashmap read").
 //! [`CapabilityGate`] is that state; [`CapabilityGate::authorize`] is the
-//! spec's pseudocode as a method. `CapabilityHandler::handle` in
-//! `svc_process`/`svc_action` calling this as the first statement in every
-//! match arm is a later, data-plane integration task (spec SS12 Phase 4) --
-//! this crate is deliberately not wired into either service yet.
+//! spec's pseudocode as a method, invoked by `StageCapabilities::handle` in
+//! `svc_process` and `svc_action` as the first statement in every capability
+//! match arm (spec SS5).
 
 use std::sync::Arc;
 use std::time::Duration;

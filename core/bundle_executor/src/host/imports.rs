@@ -82,9 +82,9 @@ impl context::Host for ExecState {
 /// This executor's half of the `context`/`get-context` host-call JSON
 /// contract (not specified at the byte level by the spec beyond "capability-
 /// specific JSON", spec SS6.6) -- field names mirror the WIT record's own
-/// kebab-case-to-snake_case mapping so the eventual stage-side
-/// implementation (`core/svc_process`'s SS7.4 `context` row, currently
-/// `TODO(M4)`) has an unambiguous shape to match.
+/// kebab-case-to-snake_case mapping so the stage-side `context.get-context`
+/// handler in `core/svc_process` and `core/svc_action` (`capabilities.rs`)
+/// has an unambiguous shape to match.
 #[derive(Debug, Default, serde::Deserialize)]
 struct BundleContextWire {
     #[serde(default)]

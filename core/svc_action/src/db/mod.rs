@@ -4,11 +4,9 @@
 //! `DatabaseConnection`. Mirrors `core/svc_streaming/src/db/mod.rs` (the
 //! reference template) exactly.
 //!
-//! No queries are issued here; that is a later chunk's job (TODO(M3):
-//! executor integration -- blocked on M2 -- writes `action_dispatch_log`
-//! rows through [`entities::action_dispatch_log`] once the dispatch loop
-//! lands). This module only owns connecting and declares the entity for
-//! this service's own table.
+//! Queries for `action_dispatch_log` are issued via
+//! [`entities::action_dispatch_log`] from `crate::wiring`; this module owns
+//! the connection pool and declares the entities for the service.
 
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr};
 use tokio::sync::OnceCell;

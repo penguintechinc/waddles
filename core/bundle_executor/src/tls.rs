@@ -14,7 +14,7 @@
 //! pins WHICH exact service identity the certificate must present (a
 //! SPIFFE URI SAN, or a DNS SAN/CN fallback) when `HOST_API_STAGE_IDENTITY`
 //! is configured -- closing spec SS6.6's "otherwise pinned by
-//! configuration" gap this module's own doc used to flag as a TODO.
+//! configuration" gap this module's own doc previously deferred.
 //! `CliConfig::validate_host_api_tls` requires this (and a client cert) in
 //! production; a connection presenting no server certificate at all
 //! (plaintext), no client certificate when one is required, or a

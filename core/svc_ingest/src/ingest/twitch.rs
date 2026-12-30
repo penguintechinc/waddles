@@ -8,9 +8,9 @@
 //! process. This is the primary e2e path (a real Twitch chat message
 //! reaching an `XADD`), see `crate::lib`'s module doc.
 //!
-//! EventSub (the webhook alternative to IRC) is a separate `// TODO(M5)`
-//! seam -- this module is IRC-only, matching the M5 milestone's stated
-//! priority order.
+//! EventSub (the webhook alternative to IRC) lives in
+//! `crate::ingest::twitch_eventsub` and `crate::http::eventsub`; this
+//! module handles the IRC connection path.
 
 use std::time::Duration;
 
