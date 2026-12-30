@@ -4901,6 +4901,78 @@ mod tests {
         }
     }
 
+    /// Regression (#968): a Twitch EventSub event whose `source.account_id` is
+    /// the numeric broadcaster id (`"111"`) and whose `source.channel_id` carries
+    /// the host-resolved canonical login (`"somechannel"`) succeeds when replying
+    /// to the broadcaster's own channel (`#somechannel` or omitted channel), still
+    /// refuses non-owned channels (`#victim`) with `channel_not_owned`, and fails
+    /// closed when EventSub could not resolve a login (`channel_id: None`).
+    #[tokio::test]
+    async fn twitch_eventsub_reply_succeeds_for_own_channel_and_refuses_non_owned_or_unpinned() {
+        let own_eventsub_scope = InvokeScope {
+            origin_platform: Some("twitch".to_string()),
+            origin_guild_id: None,
+            origin_user_id: Some(ActorId("222".to_string())),
+            origin_channel_id: Some("somechannel".to_string()),
+            ..scope()
+        };
+
+        let c_own = caps(FakeRelayQueue::default());
+        c_own
+            .handle(
+                &own_eventsub_scope,
+                call(
+                    CapabilityKind::Relay,
+                    "send",
+                    twitch_send(serde_json::json!({"channel": "#somechannel", "text": "ty for the follow!"})),
+                ),
+            )
+            .await
+            .expect("own channel EventSub reply must succeed");
+        {
+            let pushed = c_own.relay_queue.pushed.lock().unwrap();
+            assert_eq!(pushed.len(), 1);
+            let parsed: serde_json::Value = serde_json::from_str(&pushed[0].1).unwrap();
+            assert_eq!(parsed["channel"], "#somechannel");
+        }
+
+        let err_victim = c_own
+            .handle(
+                &own_eventsub_scope,
+                call(
+                    CapabilityKind::Relay,
+                    "send",
+                    twitch_send(serde_json::json!({"channel": "#victim", "text": "hijack"})),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err_victim.code, "channel_not_owned");
+        assert_eq!(c_own.relay_queue.pushed.lock().unwrap().len(), 1);
+
+        let unpinned_eventsub_scope = InvokeScope {
+            origin_platform: Some("twitch".to_string()),
+            origin_guild_id: None,
+            origin_user_id: Some(ActorId("222".to_string())),
+            origin_channel_id: None,
+            ..scope()
+        };
+        let c_unpinned = caps(FakeRelayQueue::default());
+        let err_unpinned = c_unpinned
+            .handle(
+                &unpinned_eventsub_scope,
+                call(
+                    CapabilityKind::Relay,
+                    "send",
+                    twitch_send(serde_json::json!({"channel": "#somechannel", "text": "hi"})),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err_unpinned.code, "channel_not_owned");
+        assert!(c_unpinned.relay_queue.pushed.lock().unwrap().is_empty());
+    }
+
     /// Discord symmetric guard: a snowflake-shaped origin from a non-discord
     /// platform is refused for a Discord send.
     #[tokio::test]

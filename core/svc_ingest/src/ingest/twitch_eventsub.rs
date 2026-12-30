@@ -580,6 +580,95 @@ fn is_unban_notification(message_type: Option<&str>, body: &[u8]) -> bool {
             .unwrap_or(false)
 }
 
+/// Resolves a numeric Twitch `broadcaster_user_id` to a host-verified canonical
+/// Twitch channel login (#968). Returns `None` when no matching Twitch OAuth
+/// binding exists or when the lookup is unavailable.
+pub trait BroadcasterLoginResolver: Send + Sync {
+    fn resolve_broadcaster_login<'a>(
+        &'a self,
+        broadcaster_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// No-op resolver used by legacy pure-function callers without a hub resolver.
+pub struct NoopBroadcasterLoginResolver;
+
+impl BroadcasterLoginResolver for NoopBroadcasterLoginResolver {
+    fn resolve_broadcaster_login<'a>(
+        &'a self,
+        _broadcaster_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Production [`BroadcasterLoginResolver`] backed by `connection_resolver`.
+pub struct ResolverBroadcasterLogin<R> {
+    resolver: R,
+}
+
+impl<R> ResolverBroadcasterLogin<R> {
+    #[must_use]
+    pub fn new(resolver: R) -> Self {
+        Self { resolver }
+    }
+}
+
+impl<R: connection_resolver::ConnectionResolve> BroadcasterLoginResolver
+    for ResolverBroadcasterLogin<R>
+{
+    fn resolve_broadcaster_login<'a>(
+        &'a self,
+        broadcaster_id: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+            const PAGE_LIMIT: u32 = 200;
+            const MAX_PAGES: usize = 16;
+
+            if broadcaster_id.is_empty() {
+                return None;
+            }
+
+            let mut after = 0i64;
+            for _ in 0..MAX_PAGES {
+                let page = tokio::time::timeout(
+                    CALL_TIMEOUT,
+                    self.resolver
+                        .list_bindings("twitch", None, after, PAGE_LIMIT),
+                )
+                .await
+                .ok()?
+                .ok()?;
+                for b in &page.items {
+                    if b.kind != connection_resolver::ConnectionKind::PlatformOauth {
+                        continue;
+                    }
+                    let id_matches = b
+                        .metadata
+                        .get(crate::twitch_unban::META_CHANNEL_ID)
+                        .is_some_and(|id| id == broadcaster_id);
+                    if !id_matches {
+                        continue;
+                    }
+                    if let Ok(spec) = crate::twitch_sessions::SessionSpec::from_summary(b) {
+                        if let Some(login) =
+                            crate::normalize::validate_twitch_channel_login(&spec.channel)
+                        {
+                            return Some(login);
+                        }
+                    }
+                }
+                match page.next_after {
+                    Some(next) if next > after => after = next,
+                    _ => return None,
+                }
+            }
+            None
+        })
+    }
+}
+
 /// [`handle_webhook`] with the Twitch-native unban forwarder (`channel.unban`).
 ///
 /// With `unban = Some(_)` the delivery's callback key is first looked up in the subscription
@@ -610,6 +699,54 @@ where
     V: RevocationSink,
     A: EventAppender,
     Dk: crate::identity_crypto::DekProvider,
+{
+    handle_webhook_with_login_resolver(
+        resolver,
+        dedup,
+        revocation,
+        appender,
+        metrics,
+        keyring,
+        active_kid,
+        scope,
+        dek_provider,
+        callback_key,
+        content_type,
+        headers,
+        body,
+        unban,
+        None::<&NoopBroadcasterLoginResolver>,
+    )
+    .await
+}
+
+/// Full EventSub webhook handler with optional unban forwarder and host-side
+/// `broadcaster_id -> login` resolver (#968).
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_webhook_with_login_resolver<R, D, V, A, Dk, B>(
+    resolver: &R,
+    dedup: &D,
+    revocation: &V,
+    appender: &A,
+    metrics: &IngestMetrics,
+    keyring: &KeyRing,
+    active_kid: &str,
+    scope: &Scope,
+    dek_provider: &Dk,
+    callback_key: &str,
+    content_type: Option<&str>,
+    headers: &RawHeaders<'_>,
+    body: &[u8],
+    unban: Option<&crate::twitch_unban::TwitchUnban>,
+    broadcaster_resolver: Option<&B>,
+) -> Result<EventSubResponse, EventSubError>
+where
+    R: SubscriptionSecretResolver,
+    D: ReplayGuard,
+    V: RevocationSink,
+    A: EventAppender,
+    Dk: crate::identity_crypto::DekProvider,
+    B: BroadcasterLoginResolver,
 {
     if !is_allowed_content_type(content_type) {
         metrics.record_eventsub_verification("bad_content_type");
@@ -858,10 +995,26 @@ where
                 return Ok(EventSubResponse::Ignored);
             }
             let event_body = body_json.get("event").cloned().unwrap_or_default();
-            let platform_event = crate::normalize::normalize_twitch_eventsub(
+            let mut platform_event = crate::normalize::normalize_twitch_eventsub(
                 &subscription_type,
                 &event_body,
                 broadcaster_user_id.as_deref(),
+            );
+            let host_login = match (
+                broadcaster_resolver,
+                platform_event
+                    .source
+                    .as_ref()
+                    .map(|s| s.account_id.as_str())
+                    .filter(|id| !id.is_empty()),
+            ) {
+                (Some(br), Some(bid)) => br.resolve_broadcaster_login(bid).await,
+                _ => None,
+            };
+            crate::normalize::apply_eventsub_channel_pin(
+                &mut platform_event,
+                host_login.as_deref(),
+                &event_body,
             );
             let source_id = eventsub_source_id(broadcaster_user_id.as_deref().unwrap_or("unknown"));
             let workstream_id = deterministic_workstream_id(&source_id);
@@ -2460,5 +2613,131 @@ mod tests {
         let r = call_unban(&u, &global(), &FakeDedup::default(), UNBAN_KEY, &h, &body).await;
         assert!(matches!(r, Ok(EventSubResponse::Ack)), "{r:?}");
         assert!(sink.0.lock().unwrap().is_empty());
+    }
+
+    struct MapBroadcasterLogin(HashMap<String, String>);
+
+    impl BroadcasterLoginResolver for MapBroadcasterLogin {
+        fn resolve_broadcaster_login<'a>(
+            &'a self,
+            broadcaster_id: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            let found = self.0.get(broadcaster_id).cloned();
+            Box::pin(async move { found })
+        }
+    }
+
+    #[tokio::test]
+    async fn notification_pins_source_channel_to_resolved_login_never_numeric_id() {
+        struct FakeDekProvider;
+        impl crate::identity_crypto::DekProvider for FakeDekProvider {
+            async fn get_dek(
+                &self,
+                _tenant_id: i64,
+            ) -> Result<
+                (crate::identity_crypto::Dek, u32),
+                crate::identity_crypto::DekUnavailableError,
+            > {
+                Ok((zeroize::Zeroizing::new([9u8; 32]), 1))
+            }
+        }
+
+        let resolver = FakeResolver {
+            secret: Some("sec".to_string()),
+        };
+        let dedup = FakeDedup::default();
+        let rev = FakeRevocationSink::default();
+        let appender = RecordingAppender::default();
+        let mut map = HashMap::new();
+        map.insert("111".to_string(), "verified_broadcaster".to_string());
+        let br = MapBroadcasterLogin(map);
+
+        let body = serde_json::to_vec(&serde_json::json!({
+            "subscription": {
+                "id": "sub-968",
+                "type": "channel.follow",
+                "condition": {"broadcaster_user_id": "111"}
+            },
+            "event": {
+                "broadcaster_user_id": "111",
+                "broadcaster_user_login": "payload_login",
+                "user_id": "222",
+                "user_login": "follower"
+            }
+        }))
+        .unwrap();
+        let ts = now_ts();
+        let sig = sign("sec", "m-968-1", &ts, &body);
+        let h = headers("m-968-1", &ts, &sig, "notification");
+
+        let resp = handle_webhook_with_login_resolver(
+            &resolver,
+            &dedup,
+            &rev,
+            &appender,
+            &test_metrics(),
+            &test_keyring(),
+            "k1",
+            &test_scope(),
+            &FakeDekProvider,
+            CALLBACK_KEY,
+            Some("application/json"),
+            &h,
+            &body,
+            None,
+            Some(&br),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(resp, EventSubResponse::Ack));
+
+        // Unpinned without host login and missing event login fails closed (channel_id = None)
+        let body_no_login = serde_json::to_vec(&serde_json::json!({
+            "subscription": {
+                "id": "sub-968-2",
+                "type": "stream.online",
+                "condition": {"broadcaster_user_id": "999"}
+            },
+            "event": {
+                "broadcaster_user_id": "999"
+            }
+        }))
+        .unwrap();
+        let sig2 = sign("sec", "m-968-2", &ts, &body_no_login);
+        let h2 = headers("m-968-2", &ts, &sig2, "notification");
+        let resp2 = handle_webhook_with_login_resolver(
+            &resolver,
+            &dedup,
+            &rev,
+            &appender,
+            &test_metrics(),
+            &test_keyring(),
+            "k1",
+            &test_scope(),
+            &FakeDekProvider,
+            CALLBACK_KEY,
+            Some("application/json"),
+            &h2,
+            &body_no_login,
+            None,
+            Some(&br),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(resp2, EventSubResponse::Ack));
+
+        let calls = appender.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let src1 = calls[0].1.event.source.as_ref().unwrap();
+        assert_eq!(src1.account_id, "111");
+        assert_eq!(src1.channel_id.as_deref(), Some("verified_broadcaster"));
+
+        let src2 = calls[1].1.event.source.as_ref().unwrap();
+        assert_eq!(src2.account_id, "999");
+        assert_eq!(
+            src2.channel_id, None,
+            "unresolvable login must fail closed rather than leaving numeric broadcaster_id"
+        );
     }
 }

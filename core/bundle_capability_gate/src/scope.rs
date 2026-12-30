@@ -18,13 +18,12 @@
 
 use std::fmt;
 
-/// The tenant's licensed tier, resolved host-side at connection setup --
-/// gates `storage.objects`' bucket topology (spec SS6). NOTE: it does NOT yet
-/// gate `ai.generate` -- Enterprise enforcement for that permission is not
-/// implemented in code (issue #858).
+/// The tenant's licensed tier, resolved host-side -- gates
+/// `storage.objects`' bucket topology (spec SS6) and `ai.generate`
+/// (`Enterprise`, issue #858).
 /// Never guest-suppliable; carried on [`InvokeScope`] as one more piece of
 /// the server-side envelope.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TenantTier {
     Free,
     Professional,

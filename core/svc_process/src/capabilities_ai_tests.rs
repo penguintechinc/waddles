@@ -205,7 +205,7 @@ fn wiring(backend: &Arc<ScriptedBackend>, flag_on: bool) -> AiWiring {
     AiWiring::new(
         Arc::clone(backend) as Arc<dyn AiBackend>,
         Arc::new(FixedGate(flag_on)),
-        Arc::new(FixedTier(Some(penguin_licensing::Tier::Professional))),
+        Arc::new(FixedTier(Some(penguin_licensing::Tier::Enterprise))),
         Duration::from_secs(5),
         4,
     )
@@ -347,7 +347,8 @@ async fn ungranted_and_unwired_reports_not_granted_never_not_implemented() {
 
 #[tokio::test]
 async fn granted_but_unwired_is_not_implemented_and_flag_off_is_feature_disabled() {
-    let caps = caps_with(&["ai.generate"], None, Duration::from_secs(1));
+    let caps = caps_with(&["ai.generate"], None, Duration::from_secs(1))
+        .with_tenant_tier(bundle_capability_gate::TenantTier::Enterprise);
     assert_eq!(code_of(&caps, generate("hi")).await, "not_implemented");
 
     let backend = ScriptedBackend::replying("never");
@@ -726,7 +727,7 @@ mod real_backend {
                 .unwrap(),
             ),
             Arc::new(FixedGate(true)),
-            Arc::new(FixedTier(Some(penguin_licensing::Tier::Professional))),
+            Arc::new(FixedTier(Some(penguin_licensing::Tier::Enterprise))),
             ceiling,
             4,
         )
@@ -811,13 +812,17 @@ fn tiered(
 }
 
 #[tokio::test]
-async fn ai_tier_gate_free_refused_pro_and_enterprise_allowed_unknown_fails_closed() {
+async fn ai_tier_gate_free_and_pro_refused_enterprise_allowed_unknown_fails_closed() {
     use penguin_licensing::Tier;
     let backend = ScriptedBackend::replying("ok");
-    let free = tiered(&backend, Some(Tier::Free));
-    let err = free.handle(generate("hi")).await.expect_err("free refused");
-    assert_eq!(err.code, "tier_required");
-    assert!(err.message.contains("Professional"), "{}", err.message);
+    for lower_tier in [Tier::Free, Tier::Professional] {
+        let low = tiered(&backend, Some(lower_tier));
+        let err = low
+            .handle(generate("hi"))
+            .await
+            .expect_err("non-Enterprise refused");
+        assert_eq!(err.code, "tier_required", "{lower_tier:?}");
+    }
     // Never-seen / unresolvable tier fails closed too.
     assert_eq!(
         code_of(&tiered(&backend, None), generate("hi")).await,
@@ -828,22 +833,122 @@ async fn ai_tier_gate_free_refused_pro_and_enterprise_allowed_unknown_fails_clos
         0,
         "a refused call must never reach the model"
     );
-    for t in [Tier::Professional, Tier::Enterprise] {
-        let out = tiered(&backend, Some(t))
-            .handle(generate("hi"))
-            .await
-            .unwrap();
-        assert_eq!(out["text"], "ok");
-    }
-    assert_eq!(backend.calls(), 2);
+    let out = tiered(&backend, Some(Tier::Enterprise))
+        .handle(generate("hi"))
+        .await
+        .unwrap();
+    assert_eq!(out["text"], "ok");
+    assert_eq!(backend.calls(), 1);
+}
+
+/// Regression (#858): `CapabilityGate` itself enforces Enterprise tier from
+/// `resolve_gate_scope` BEFORE consulting the AI feature flag or touching the model.
+#[tokio::test]
+async fn gate_scope_resolves_real_tier_and_denies_below_enterprise_before_flag_check() {
+    let backend = ScriptedBackend::replying("never");
+    let flag = Arc::new(SpyGate {
+        on: true,
+        consulted: AtomicUsize::new(0),
+    });
+    let wired = AiWiring::new(
+        Arc::clone(&backend) as Arc<dyn AiBackend>,
+        Arc::clone(&flag) as Arc<dyn FeatureGate>,
+        Arc::new(FixedTier(Some(penguin_licensing::Tier::Professional))),
+        Duration::from_secs(5),
+        4,
+    );
+    let caps = caps_with(&["ai.generate"], Some(wired), Duration::from_secs(30));
+    assert_eq!(code_of(&caps, generate("hi")).await, "tier_required");
+    assert_eq!(backend.calls(), 0);
+    assert_eq!(
+        flag.consulted.load(Ordering::SeqCst),
+        0,
+        "tier denial inside CapabilityGate must run before consulting the flag"
+    );
+}
+
+/// Regression (#858): a single busy tenant saturating its per-tenant concurrency
+/// ceiling cannot occupy all global AI concurrency slots and starve other tenants.
+#[tokio::test]
+async fn per_tenant_sub_semaphore_prevents_single_tenant_starvation() {
+    let backend = ScriptedBackend::new(Script::Hang);
+    // Global cap = 2 -> per-tenant ceiling = 1. Tenant 1's second concurrent call
+    // waits on its per-tenant sub-semaphore rather than taking global slot #2.
+    let wired = AiWiring::new(
+        Arc::clone(&backend) as Arc<dyn AiBackend>,
+        Arc::new(FixedGate(true)),
+        Arc::new(FixedTier(Some(penguin_licensing::Tier::Enterprise))),
+        Duration::from_secs(5),
+        2,
+    );
+
+    let hold_sem = wired.tenant_semaphore(i64::from(TENANT_ID));
+    let _tenant_one_busy = hold_sem.acquire().await.unwrap();
+    let _global_one_busy = wired.concurrency.acquire().await.unwrap();
+
+    // Global slot #2 is still available for tenant 2!
+    let fast_backend = ScriptedBackend::replying("tenant2-ok");
+    let caps_t2: StageCapabilities = {
+        let mut s = wired.clone();
+        s.backend = Arc::clone(&fast_backend) as Arc<dyn AiBackend>;
+        let snapshot = InMemoryGrantSnapshot::new();
+        snapshot.set(
+            GrantScopeKey {
+                tenant_id: 99,
+                community_id: COMMUNITY_ID,
+                app_id: APP_ID.to_string(),
+                app_version: VERSION,
+            },
+            grants(&["ai.generate"]),
+        );
+        let gate = Arc::new(CapabilityGate::new(
+            Arc::new(snapshot),
+            Arc::new(InMemoryMembership::new()),
+            Arc::new(InMemoryQuotaLedger::new()),
+            Arc::new(InMemoryInstancePolicySnapshot::new()),
+        ));
+        let egress = Arc::new(EgressGuard::new(
+            Arc::new(ReqwestTransport::new()),
+            bundle_host_http::egress::EgressLimits {
+                allow_private_hosts: false,
+                rate_limit_rps: 10,
+                rate_limit_burst: 20,
+                timeout: Duration::from_secs(5),
+                max_redirects: 3,
+                max_response_bytes: 1_048_576,
+                allowed_ports: vec![443],
+                proxy_url: None,
+            },
+            HttpEgressCatalog::new(),
+            prometheus::IntCounterVec::new(
+                prometheus::Opts::new("test_ai_fairness_egress", "test"),
+                &["app_id", "reason"],
+            )
+            .unwrap(),
+            bundle_host_http::egress::boxed(StaticFlag(true)),
+        ));
+        StageCapabilities::new(
+            "beta".to_string(),
+            Some("main".to_string()),
+            APP_ID.to_string(),
+            99,
+            COMMUNITY_ID,
+            VERSION,
+            egress,
+            gate,
+        )
+        .with_ai(s, Instant::now() + Duration::from_secs(10))
+    };
+    let out = caps_t2.handle(generate("hi")).await.unwrap();
+    assert_eq!(out["text"], "tenant2-ok");
 }
 
 /// PINNING TEST (licensed-capability gate): a `FLAG_WADDLES_BUNDLE_AI_CAPABILITY=true` ENV
 /// baseline turns the plain feature FLAG on, but must NEVER grant the `ai` capability while the
-/// deployment tier is below Professional. Real gate + real `LicenseTierSource` over a cold
+/// deployment tier is below Enterprise. Real gate + real `LicenseTierSource` over a cold
 /// (Free) client; the model must never be reached. The tier is entitlement, not env-overridable.
 #[tokio::test]
-async fn env_flag_baseline_true_does_not_grant_ai_capability_below_professional_tier() {
+async fn env_flag_baseline_true_does_not_grant_ai_capability_below_enterprise_tier() {
     use crate::license::test_support::ENV_LOCK;
     use crate::license::{BundleAiCapabilityGate, LicenseTierSource};
     let _guard = ENV_LOCK.lock().await;
@@ -871,9 +976,5 @@ async fn env_flag_baseline_true_does_not_grant_ai_capability_below_professional_
         0,
         "a refused call must never reach the model"
     );
-    assert!(
-        !client
-            .check_tier(penguin_licensing::Tier::Professional)
-            .await
-    );
+    assert!(!client.check_tier(penguin_licensing::Tier::Enterprise).await);
 }

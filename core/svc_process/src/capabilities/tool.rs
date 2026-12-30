@@ -184,6 +184,8 @@ impl<K: KvBackend + 'static> StageCapabilities<K> {
             gs_sessions: Arc::new(super::gameserver_net::SessionTable::default()),
             identity: self.identity.clone(),
             ai: self.ai.clone(),
+            tier_source: self.tier_source.clone(),
+            tenant_tier_override: self.tenant_tier_override,
             media: self.media.clone(),
             surface: self.surface.clone(),
             translate: self.translate.clone(),
