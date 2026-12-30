@@ -5,8 +5,9 @@ import { expectRecord, isRecord, readOptString, readString } from '../lib/wire';
 // Community creation:
 //   POST /api/v1/superadmin/communities   (platform admins; may set isPublic; the creator becomes the
 //                                          owner -- there is no owner field, 400 if one is sent)
-//   POST /api/v1/communities              (everyone else; 403 `feature_disabled` while the
-//                                          `waddles.community-self-create` flag is off)
+//   POST /api/v1/communities              (verified users by default; tenant admin may disable;
+//                                          403 `feature_disabled` when the kill-switch
+//                                          `waddles.disable-community-self-create` is on)
 // Both answer 201 `{ success, community: { id, name, displayName } }`.
 
 export interface CreateCommunityPayload {

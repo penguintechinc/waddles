@@ -27,6 +27,8 @@ function RegisterPage() {
           loading: false,
           enabled: data.signupEnabled === true,
           allowedDomains: data.allowedDomains,
+          registrationMode: data.registrationMode ?? 'allow_all',
+          requiresDiscordRegistration: data.requiresDiscordRegistration === true,
         });
       })
       .catch(() => setSettings({ loading: false, enabled: false }));
@@ -75,6 +77,38 @@ function RegisterPage() {
   }
 
   if (!settings.enabled) {
+    if (settings.registrationMode === 'discord_members') {
+      return (
+        <div className="min-h-[60vh] flex items-center justify-center px-4">
+          <div className="card max-w-md w-full p-6 text-center">
+            <h1 className="text-2xl font-bold text-gold-400">Discord sign-in required</h1>
+            <p className="mt-3 text-navy-300">
+              Registration is restricted to members of an allowed Discord server or clan. Sign in
+              with Discord to create an account.
+            </p>
+            <Link to="/login" className="inline-block mt-6 text-sky-400 hover:text-sky-300">
+              Sign in with Discord
+            </Link>
+          </div>
+        </div>
+      );
+    }
+    if (settings.registrationMode === 'disabled') {
+      return (
+        <div className="min-h-[60vh] flex items-center justify-center px-4">
+          <div className="card max-w-md w-full p-6 text-center">
+            <h1 className="text-2xl font-bold text-gold-400">Registration disabled</h1>
+            <p className="mt-3 text-navy-300">
+              Self-service registration is disabled. New accounts must be added manually by an
+              administrator.
+            </p>
+            <Link to="/login" className="inline-block mt-6 text-sky-400 hover:text-sky-300">
+              Return to sign in
+            </Link>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-[60vh] flex items-center justify-center px-4">
         <div className="card max-w-md w-full p-6 text-center">

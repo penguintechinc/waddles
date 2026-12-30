@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
@@ -35,6 +36,7 @@ from flask_core.auth import DEFAULT_TENANT_SLUG
 from config import HubAPIConfig
 from services import ban_suppression, identity_audit, login_providers, session_service
 from services import email_verification as ev
+from services import tenant_access_policy as tap
 from services.auth_service import (
     SessionUser,
     _require_mfa_if_enrolled,
@@ -122,12 +124,19 @@ def _require_valid_platform(platform: str) -> None:
         raise bad_request("Invalid platform")
 
 
-def _generate_authorize_url(platform: str, client_id: str, redirect_uri: str, state: str) -> str:
+def _generate_authorize_url(
+    platform: str,
+    client_id: str,
+    redirect_uri: str,
+    state: str,
+    *,
+    scope_override: str | None = None,
+) -> str:
     params = {
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": _SCOPES[platform],
+        "scope": scope_override or _SCOPES[platform],
         "state": state,
         **_EXTRA_AUTHORIZE_PARAMS.get(platform, {}),
     }
@@ -259,11 +268,85 @@ async def start_oauth(
     creds = await _get_platform_credentials(async_dal, dal, platform)
     if not creds["client_id"]:
         raise bad_request(f"No OAuth credentials configured for {platform}")
-    return _generate_authorize_url(platform, creds["client_id"], redirect_uri, state), state
+    scope_override: str | None = None
+    if platform == "discord":
+        policy = await tap.resolve_tenant_access_policy(
+            async_dal, dal, tenant_slug=DEFAULT_TENANT_SLUG
+        )
+        if policy.requires_discord_guilds_scope:
+            scope_override = "identify email guilds"
+    return (
+        _generate_authorize_url(
+            platform,
+            creds["client_id"],
+            redirect_uri,
+            state,
+            scope_override=scope_override,
+        ),
+        state,
+    )
+
+
+_DISCORD_GUILDS_PAGE_SIZE = 200
+_DISCORD_GUILDS_MAX_PAGES = 5
+
+
+def _extract_discord_primary_guild_id(user_payload: Mapping[str, Any]) -> str | None:
+    """Return the user's enabled Discord clan / primary guild snowflake, or None."""
+    pg = user_payload.get("primary_guild") or user_payload.get("clan")
+    if isinstance(pg, Mapping) and pg.get("identity_enabled") is True:
+        gid = pg.get("identity_guild_id")
+        if gid:
+            return str(gid)
+    return None
+
+
+async def _fetch_discord_user_guilds(
+    client: httpx.AsyncClient, access_token: str
+) -> frozenset[str] | None:
+    """Fetch the user's Discord guild IDs (paginated, max 5 pages); None on any failure."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    guild_ids: set[str] = set()
+    after: str | None = None
+    try:
+        for _ in range(_DISCORD_GUILDS_MAX_PAGES):
+            params: dict[str, str | int] = {"limit": _DISCORD_GUILDS_PAGE_SIZE}
+            if after is not None:
+                params["after"] = after
+            resp = await client.get(
+                "https://discord.com/api/users/@me/guilds",
+                headers=headers,
+                params=params,
+            )
+            if resp.status_code != 200:
+                logger.warning("oauth.discord_guilds_fetch_failed status=%d", resp.status_code)
+                return None
+            page = resp.json()
+            if not isinstance(page, list):
+                logger.warning("oauth.discord_guilds_fetch_failed reason=malformed_payload")
+                return None
+            for item in page:
+                if isinstance(item, Mapping) and item.get("id"):
+                    guild_ids.add(str(item["id"]))
+            if len(page) < _DISCORD_GUILDS_PAGE_SIZE:
+                break
+            last_id = page[-1].get("id") if isinstance(page[-1], Mapping) else None
+            if not last_id:
+                break
+            after = str(last_id)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("oauth.discord_guilds_fetch_failed error_type=%s", type(exc).__name__)
+        return None
+    return frozenset(guild_ids)
 
 
 async def _exchange_code(
-    platform: str, creds: dict[str, str], code: str, redirect_uri: str
+    platform: str,
+    creds: dict[str, str],
+    code: str,
+    redirect_uri: str,
+    *,
+    fetch_discord_guilds: bool = False,
 ) -> dict[str, Any]:
     """Exchange an authorization code for platform user info. Discord/Twitch/Slack/Google only."""
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -282,7 +365,9 @@ async def _exchange_code(
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
             token_resp.raise_for_status()
-            access_token = token_resp.json()["access_token"]
+            token_json = token_resp.json()
+            access_token = token_json["access_token"]
+            granted_scope = str(token_json.get("scope") or "")
             user_resp = await client.get(
                 "https://discord.com/api/users/@me",
                 headers={"Authorization": f"Bearer {access_token}"},
@@ -294,14 +379,22 @@ async def _exchange_code(
                 if u.get("avatar")
                 else None
             )
-            return {
+            result: dict[str, Any] = {
                 "id": u["id"],
                 "username": u["username"],
                 "email": u.get("email"),
                 # Discord asserts address verification with `verified: true`.
                 "email_verified": u.get("verified") is True,
                 "avatar_url": avatar,
+                "primary_guild_id": _extract_discord_primary_guild_id(u),
             }
+            if fetch_discord_guilds:
+                if granted_scope and "guilds" not in granted_scope.split():
+                    logger.warning("oauth.discord_guilds_scope_missing")
+                    result["guild_ids"] = None
+                else:
+                    result["guild_ids"] = await _fetch_discord_user_guilds(client, access_token)
+            return result
 
         if platform == "twitch":
             token_resp = await client.post(
@@ -473,6 +566,16 @@ async def _find_or_create_user_from_oauth(
             is_analytics_consumer=bool(u.is_analytics_consumer),
         )
 
+    if cfg is not None:
+        await tap.enforce_registration_allowed(
+            async_dal,
+            dal,
+            flow="oauth",
+            tenant_slug=DEFAULT_TENANT_SLUG,
+            platform=platform,
+            discord_guild_ids=user_data.get("guild_ids"),
+            discord_primary_guild_id=user_data.get("primary_guild_id"),
+        )
     provider_email = user_data.get("email") or None
     provider_verified = bool(provider_email) and user_data.get("email_verified") is True
     needs_verification = cfg is not None and await ev.external_signup_needs_verification(
@@ -499,7 +602,7 @@ async def _find_or_create_user_from_oauth(
         username=user_data["username"],
         avatar_url=user_data.get("avatar_url"),
         is_active=True,
-        email_verified=False,
+        email_verified=bool(provider_verified and not needs_verification),
         created_at=datetime.now(UTC),
     )
     user = SessionUser(
@@ -573,8 +676,21 @@ async def oauth_callback(
 
     redirect_uri = f"{callback_base_url}/api/v1/auth/oauth/{platform}/callback"
     creds = await _get_platform_credentials(async_dal, dal, platform)
+    fetch_discord_guilds = False
+    if platform == "discord":
+        policy = await tap.resolve_tenant_access_policy(
+            async_dal, dal, tenant_slug=DEFAULT_TENANT_SLUG
+        )
+        fetch_discord_guilds = policy.requires_discord_guilds_scope
     try:
-        user_data = await _exchange_code(platform, creds, code, redirect_uri)
+        # Keep the 4-positional-arg call when guilds are not needed so monkeypatched test stubs
+        # with the legacy signature keep working.
+        if fetch_discord_guilds:
+            user_data = await _exchange_code(
+                platform, creds, code, redirect_uri, fetch_discord_guilds=True
+            )
+        else:
+            user_data = await _exchange_code(platform, creds, code, redirect_uri)
     except httpx.HTTPStatusError as exc:
         logger.error(
             "oauth.exchange_failed platform=%s status=%d body=%s",

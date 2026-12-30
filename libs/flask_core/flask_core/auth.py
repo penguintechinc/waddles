@@ -138,6 +138,10 @@ SCOPE_TENANT_COMMUNITY_TIER_READ = "tenant.community_tier:read"
 SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE = "tenant.community_tier:allocate"
 
 SCOPE_TENANT_SIGNUP_DOMAINS_WRITE = "tenant.signup_domains:write"
+#: Tenant-level per-action scope gating updates to the tenant access policy
+#: (`PUT /api/v1/tenant/<slug>/access-policy`: verified-user community creation toggle and
+#: registration restriction mode). Granted to the tenant `admin` bundle only.
+SCOPE_TENANT_ACCESS_POLICY_WRITE = "tenant.access_policy:write"
 #: Tenant-level per-action scope gating member self-create (`POST /api/v1/communities`): creating
 #: a community spends the tenant's free community slot, so it is never implied by the `*:read`
 #: every session carries. Granted to the tenant `admin` and `maintainer` bundles (tenant owners /
@@ -764,6 +768,7 @@ SCOPE_BUNDLES: Dict[str, Dict[str, List[str]]] = {
             'settings:write', 'compliance.audit:admin', SCOPE_SSO_ADMIN,
             SCOPE_CONNECTIONS_ADMIN, SCOPE_TENANT_COMMUNITY_TIER_READ,
             SCOPE_TENANT_COMMUNITY_TIER_ALLOCATE, SCOPE_TENANT_SIGNUP_DOMAINS_WRITE,
+            SCOPE_TENANT_ACCESS_POLICY_WRITE,
             SCOPE_TOKENS_POOL_READ, SCOPE_TOKENS_CAPS_MANAGE,
         ],
         'maintainer': [

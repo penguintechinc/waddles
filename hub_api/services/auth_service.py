@@ -42,16 +42,18 @@ from flask_core.auth import (
     DEFAULT_TENANT_SLUG,
     JWT_CLOCK_SKEW_SECONDS,
     SCOPE_BUNDLES,
+    SCOPE_COMMUNITIES_CREATE,
     create_jwt_token,
     verify_jwt_token,
 )
 from flask_core.token_revocation import get_token_revocation
 from opentelemetry import metrics
-from quart import has_request_context
+from quart import current_app, has_app_context, has_request_context
 
 from config import HubAPIConfig
 from services import email_service, mfa_service, session_service
 from services import email_verification as ev
+from services import tenant_access_policy as tap
 from services.audit_http import record_session_issued, record_session_revoked
 from services.community_authz import member_role_scopes
 from services.errors import ApiError, bad_request, forbidden, not_found, unauthorized
@@ -285,8 +287,20 @@ async def validate_captcha(
         return False
 
 
+def _current_install_dal() -> Any:
+    """Return the app's ``install_dal`` when inside a Quart app context, else None."""
+    if not has_app_context():
+        return None
+    return current_app.config.get("install_dal")
+
+
 async def _scopes_for(
-    async_dal: Any, dal: Any, *, user: SessionUser | None, tenant_id: int | None
+    async_dal: Any,
+    dal: Any,
+    *,
+    user: SessionUser | None,
+    tenant_id: int | None,
+    install_dal: Any = None,
 ) -> tuple[list[str], set[str]]:
     """Derive a session's `roles` (audit-only) and OIDC scopes from DB flags + tenant role.
 
@@ -324,6 +338,10 @@ async def _scopes_for(
                 scopes.update(SCOPE_BUNDLES["tenant"]["admin"])
             elif role == "tenant-admin":
                 scopes.update(SCOPE_BUNDLES["tenant"]["maintainer"])
+    if SCOPE_COMMUNITIES_CREATE not in scopes and await tap.is_user_verified(
+        async_dal, dal, user_id=user.id, install_dal=install_dal
+    ):
+        scopes.add(SCOPE_COMMUNITIES_CREATE)
     return roles, scopes
 
 
@@ -417,7 +435,13 @@ async def create_session_token(
     BEFORE the session row is persisted and raises `AuditWriteError` on failure, so a
     session the audit log cannot account for is never issued (entitled tenants only).
     """
-    roles, scopes = await _scopes_for(async_dal, dal, user=user, tenant_id=tenant_id)
+    roles, scopes = await _scopes_for(
+        async_dal,
+        dal,
+        user=user,
+        tenant_id=tenant_id,
+        install_dal=_current_install_dal(),
+    )
     resolved_tenant = tenant_slug or DEFAULT_TENANT_SLUG
 
     await record_session_issued(
@@ -545,6 +569,7 @@ async def register(
     captcha_token: str | None,
     remote_ip: str | None,
     altcha_store: Any = None,
+    tenant_slug: str = DEFAULT_TENANT_SLUG,
 ) -> tuple[bool, LoginResult | None]:
     """Register a local user. Returns `(requires_verification, result)`.
 
@@ -575,10 +600,12 @@ async def register(
         ):
             raise bad_request("CAPTCHA verification failed")
 
+    await tap.enforce_registration_allowed(async_dal, dal, flow="local", tenant_slug=tenant_slug)
+
     email_lower = ev.normalize_email(email)
     if not email_lower or "@" not in email_lower:
         raise bad_request("A valid email address is required")
-    policy = await ev.resolve_signup_policy(async_dal, dal)  # platform ∩ default tenant
+    policy = await ev.resolve_signup_policy(async_dal, dal, tenant_slug=tenant_slug)
     if not policy.allows(email_lower):
         raise ApiError("Registration is restricted to specific email domains", 403, ev.ERR_DOMAIN)
 
@@ -1235,7 +1262,13 @@ async def refresh_session(
         is_vendor=bool(row.is_vendor),
         is_analytics_consumer=bool(row.is_analytics_consumer),
     )
-    roles, scopes = await _scopes_for(async_dal, dal, user=user, tenant_id=tenant_id)
+    roles, scopes = await _scopes_for(
+        async_dal,
+        dal,
+        user=user,
+        tenant_id=tenant_id,
+        install_dal=_current_install_dal(),
+    )
     access_token = _mint_access_token(
         cfg,
         user=user,
@@ -1367,6 +1400,7 @@ class CurrentUserResult:
     has_password: bool
     linked_platforms: list[LinkedIdentitySummary]
     communities: list[CommunityMembership]
+    is_verified: bool = False
 
 
 _TIER_LOOKUP_CHUNK = 500
@@ -1517,6 +1551,9 @@ async def get_current_user(
         for r in community_rows
     ]
 
+    is_verified = await tap.is_user_verified(
+        async_dal, dal, user_id=int(row.id), install_dal=_current_install_dal()
+    )
     return CurrentUserResult(
         id=row.id,
         email=row.email,
@@ -1528,6 +1565,7 @@ async def get_current_user(
         has_password=row.password_hash is not None,
         linked_platforms=linked,
         communities=communities,
+        is_verified=is_verified,
     )
 
 

@@ -407,6 +407,8 @@ class TestMe:
             "communities",
             "scopes",
             "tenantSlug",
+            "isVerified",
+            "canCreateCommunity",
         }
 
 

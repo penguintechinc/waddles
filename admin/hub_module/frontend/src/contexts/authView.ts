@@ -12,6 +12,10 @@ export interface AuthView {
   username: string | null;
   isAuthenticated: boolean;
   isSuperAdmin: boolean;
+  /** True when the user has a verified email or linked OAuth/SSO account (undefined if absent). */
+  isVerified?: boolean | undefined;
+  /** True when the user can create a community in their current tenant (undefined if absent). */
+  canCreateCommunity?: boolean | undefined;
   /** Whether the caller administers the given community (false when the context cannot say). */
   isCommunityAdmin: (communityId: string) => boolean;
   /** License tier code (1 Free, 2 Premium) of one of the caller's communities; missing = 1. UX hint only. */
@@ -25,6 +29,13 @@ function readUsername(raw: WireRecord): string | null {
   if (!isRecord(user)) return null;
   const username = user['username'];
   return typeof username === 'string' && username !== '' ? username : null;
+}
+
+function readOptionalUserFlag(raw: WireRecord, key: string): boolean | undefined {
+  const user = raw['user'];
+  if (!isRecord(user)) return undefined;
+  const value = user[key];
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 /** Calls the context's `refreshUser` if it is a function; a no-op otherwise. */
@@ -54,6 +65,8 @@ export function toAuthView(raw: unknown): AuthView {
     username: readUsername(record),
     isAuthenticated: record['isAuthenticated'] === true,
     isSuperAdmin: record['isSuperAdmin'] === true,
+    isVerified: readOptionalUserFlag(record, 'isVerified'),
+    canCreateCommunity: readOptionalUserFlag(record, 'canCreateCommunity'),
     isCommunityAdmin: narrowCommunityAdmin(record['isCommunityAdmin']),
     communityTier: narrowCommunityTier(record['communityTier']),
     refreshUser: () => callRefresh(record['refreshUser']),

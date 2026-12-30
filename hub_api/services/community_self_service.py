@@ -14,11 +14,13 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from services import superadmin_service
+from services import tenant_access_policy as tap
 from services.community_common import ensure_community_tables
+from services.errors import ApiError
 from services.membership_state import MembershipState
 
-#: PostHog flag gating self-create; default OFF until validated.
-FEATURE_COMMUNITY_SELF_CREATE: Final = "waddles.community-self-create"
+#: Opt-out kill-switch for community self-create (unseen/OFF = enabled; ON = emergency disable).
+FLAG_DISABLE_COMMUNITY_SELF_CREATE: Final = "waddles.disable-community-self-create"
 
 KIND_MEMBER_JOINED: Final = 1
 KIND_ANNOUNCEMENT: Final = 2
@@ -47,8 +49,25 @@ async def create_own_community(
     description: str | None,
     platform: str,
     community_type: str | None,
+    caller_is_admin: bool = False,
+    install_dal: Any = None,
 ) -> Any:
     """Create a community in the caller's tenant and make the caller its admin-role holder."""
+    if not caller_is_admin:
+        if not await tap.is_community_self_create_enabled(async_dal, dal, tenant_id=tenant_id):
+            raise ApiError(
+                "Community creation by members is disabled for this tenant",
+                403,
+                tap.ERR_SELF_CREATE_DISABLED,
+            )
+        if not await tap.is_user_verified(
+            async_dal, dal, user_id=caller_id, install_dal=install_dal
+        ):
+            raise ApiError(
+                "Verify your email address or link an OAuth account before creating a community",
+                403,
+                tap.ERR_USER_VERIFICATION_REQUIRED,
+            )
     community = await superadmin_service.create_community(
         async_dal,
         dal,

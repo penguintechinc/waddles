@@ -1,9 +1,11 @@
 """v1 member-facing community routes: self-create and recent activity.
 
-`POST /api/v1/communities` (flag `waddles.community-self-create`, default OFF -> 403
-`feature_disabled`) creates a community in the CALLER's tenant (token, never the body). The
-caller must hold the tenant scope `communities:create` (403 before any cap logic). The body
-carries no `platformServerId`: a guild is bound only via the verified pairing/bot-install flow.
+`POST /api/v1/communities` creates a community in the CALLER's tenant (token, never the body).
+The caller must hold the tenant scope `communities:create` (granted to verified users and tenant
+admins/owners). Non-admin members are additionally gated by the tenant's
+`community_self_create_enabled` setting (default ON) and verified-user check. Opt-out kill-switch:
+`waddles.disable-community-self-create` (ON -> 403 `feature_disabled`). The body carries no
+`platformServerId`: a guild is bound only via the verified pairing/bot-install flow.
 `GET /api/v1/communities/<cuuid>/activity` is the member read (active, non-banned members and
 tenant/global admins; foreign-tenant community -> 404). Logic lives in
 `services.community_self_service`.
@@ -12,12 +14,13 @@ tenant/global admins; foreign-tenant community -> 404). Logic lives in
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
 from flask_core.api_utils import error_response
 from flask_core.auth import SCOPE_COMMUNITIES_CREATE
-from flask_core.authz import require_scope
+from flask_core.authz import get_authz_decision, has_required_scopes, require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from opentelemetry import metrics
@@ -36,6 +39,11 @@ from services.superadmin_service import VALID_COMMUNITY_TYPES
 logger = logging.getLogger(__name__)
 _created = metrics.get_meter(__name__).create_counter(
     "community_self_create_total", description="Self-created communities"
+)
+_create_duration = metrics.get_meter(__name__).create_histogram(
+    "community_self_create_duration_seconds",
+    unit="s",
+    description="Duration of community self-create requests",
 )
 
 community_self_bp = Blueprint("v1_community_self", __name__, url_prefix="/api/v1/communities")
@@ -90,16 +98,27 @@ def _err(exc: ApiError) -> tuple[dict[str, object], int]:
 @require_scope(SCOPE_COMMUNITIES_CREATE)  # type: ignore[misc]
 @validate_request(SelfCreateRequest)
 async def create_community(data: SelfCreateRequest) -> tuple[Any, int]:
-    """Self-create a community in the caller's tenant (scope + flag gated, free-tier capped)."""
+    """Self-create a community in the caller's tenant (scope + policy gated, free-tier capped)."""
+    started = time.monotonic()
     ctx = get_tenant_context(request)
     if ctx is None:
         return _err(ApiError("Tenant context required", 403, "FORBIDDEN"))
-    if not await feature_enabled(
-        svc.FEATURE_COMMUNITY_SELF_CREATE, tenant=ctx.tenant_slug, default=False
+    if await feature_enabled(
+        svc.FLAG_DISABLE_COMMUNITY_SELF_CREATE, tenant=ctx.tenant_slug, default=False
     ):
+        _created.add(1, {"outcome": "disabled_by_flag"})
+        _create_duration.record(time.monotonic() - started, {"outcome": "disabled_by_flag"})
+        logger.info("community_self_create_disabled_by_flag", extra={"tenant": ctx.tenant_slug})
         return cast(tuple[Any, int], error_response("Feature disabled", 403, "feature_disabled"))
     if data.communityType is not None and data.communityType not in VALID_COMMUNITY_TYPES:
         return _err(ApiError("Invalid community type", 400, "VALIDATION_ERROR"))
+    decision = get_authz_decision(request)
+    granted = decision.granted if decision is not None else frozenset()
+    caller_is_admin = (
+        has_required_scopes(granted, ("tenant:admin",))
+        or has_required_scopes(granted, ("tenant:write",))
+        or has_required_scopes(granted, ("communities:admin",))
+    )
     try:
         row = await svc.create_own_community(
             current_app.config["async_dal"],
@@ -112,11 +131,19 @@ async def create_community(data: SelfCreateRequest) -> tuple[Any, int]:
             description=data.description,
             platform=data.platform,
             community_type=data.communityType,
+            caller_is_admin=caller_is_admin,
+            install_dal=current_app.config.get("install_dal"),
         )
     except ApiError as exc:
-        logger.info("community_self_create_rejected", extra={"status": exc.status_code})
+        code = exc.code or "error"
+        _created.add(1, {"outcome": "rejected", "code": code})
+        _create_duration.record(time.monotonic() - started, {"outcome": "rejected"})
+        logger.info(
+            "community_self_create_rejected", extra={"status": exc.status_code, "code": code}
+        )
         return _err(exc)
-    _created.add(1)
+    _created.add(1, {"outcome": "created"})
+    _create_duration.record(time.monotonic() - started, {"outcome": "created"})
     logger.info("community_self_created", extra={"tenant": ctx.tenant_slug})
     return jsonify_dto(
         SelfCreateResponse(

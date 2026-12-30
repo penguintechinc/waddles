@@ -13,7 +13,7 @@ import ResendVerification from '../ResendVerification';
 import RegisterPage from '../RegisterPage';
 import LoginPage from '../LoginPage';
 import * as AuthContext from '../../../contexts/AuthContext';
-import { emailVerificationApi } from '../../../services/api';
+import { emailVerificationApi, publicApi } from '../../../services/api';
 
 vi.mock('@penguintechinc/react-libs', () => ({
   LoginPageBuilder: () => <div data-testid="login-builder" />,
@@ -169,6 +169,10 @@ describe('LoginPage OAuth verification notices', () => {
   it.each([
     ['email_verification_required', /verify your email/],
     ['email_domain_not_allowed', /restricted to specific email domains/],
+    ['registration_disabled', /registration is disabled/i],
+    ['registration_discord_required', /signing in with discord/i],
+    ['discord_membership_required', /allowed discord server or clan/i],
+    ['discord_guild_check_failed', /could not verify your discord server membership/i],
   ])('renders a readable notice for %s', async (code, text) => {
     at(`/login?error=${code}`, <LoginPage />);
     expect((await screen.findByTestId('login-notice')).textContent).toMatch(text);
@@ -178,5 +182,23 @@ describe('LoginPage OAuth verification notices', () => {
   it('shows nothing for an unknown code', () => {
     at('/login?error=<script>', <LoginPage />);
     expect(screen.queryByTestId('login-notice')).toBeNull();
+  });
+});
+
+describe('RegisterPage restricted registration modes', () => {
+  it('tells the user to sign in with Discord when mode is discord_members', async () => {
+    publicApi.getSignupSettings.mockResolvedValueOnce({
+      data: { signupEnabled: false, registrationMode: 'discord_members', requiresDiscordRegistration: true },
+    });
+    at('/register', <RegisterPage />);
+    expect(await screen.findByText(/discord sign-in required/i)).toBeTruthy();
+  });
+
+  it('tells the user registration is disabled when mode is disabled', async () => {
+    publicApi.getSignupSettings.mockResolvedValueOnce({
+      data: { signupEnabled: false, registrationMode: 'disabled', requiresDiscordRegistration: false },
+    });
+    at('/register', <RegisterPage />);
+    expect(await screen.findByText(/self-service registration is disabled/i)).toBeTruthy();
   });
 });
