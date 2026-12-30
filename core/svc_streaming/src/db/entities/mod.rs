@@ -21,5 +21,6 @@
 pub mod community;
 pub mod community_server;
 pub mod streaming_config;
+pub mod streaming_destination;
 pub mod streaming_target;
 pub mod tenant;

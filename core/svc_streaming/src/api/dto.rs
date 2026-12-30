@@ -122,21 +122,16 @@ impl From<SecretRefDto> for SecretRef {
     }
 }
 
-impl From<SecretRef> for SecretRefDto {
-    fn from(sr: SecretRef) -> Self {
-        match sr {
-            SecretRef::Env { var } => SecretRefDto::Env { var },
-            SecretRef::File { path } => SecretRefDto::File { path },
-        }
-    }
-}
-
 /// `POST .../configs/{id}/targets` request body. Deliberately has no
 /// `forward_url`/`url` field: only a [`SecretRefDto`] is accepted, so a
 /// caller can never submit an inline `rtmp://...key` destination --
 /// `#[serde(deny_unknown_fields)]` rejects any extra field (e.g. a raw
 /// `forward_url`), and `SecretRefDto`'s tagged-enum shape rejects a bare
 /// URL string even under the right field name.
+#[allow(
+    dead_code,
+    reason = "retained for OpenAPI schema compatibility while /targets returns 410 Gone"
+)]
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddTargetRequest {
@@ -259,9 +254,7 @@ mod tests {
         let dto = SecretRefDto::File {
             path: "/var/secrets/x".into(),
         };
-        let sr: SecretRef = dto.clone().into();
-        let back: SecretRefDto = sr.into();
-        assert!(matches!(back, SecretRefDto::File { path } if path == "/var/secrets/x"));
-        let _ = dto;
+        let sr: SecretRef = dto.into();
+        assert!(matches!(sr, SecretRef::File { path } if path == "/var/secrets/x"));
     }
 }

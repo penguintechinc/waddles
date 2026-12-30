@@ -67,6 +67,7 @@ FIXTURES = {
         "svc-process",
         "svc-action",
         "svc-presentation",
+        "svc-streaming",
     },
     "core/bundle_host_http/Cargo.lock": {
         "svc-ingest",

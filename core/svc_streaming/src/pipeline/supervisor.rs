@@ -53,7 +53,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -245,6 +245,9 @@ struct Slot {
     /// `false` for a pure-copy WHIP->WHEP pipeline (spec §1/§7 case 6) --
     /// no ffmpeg process, no monitor task, stop() just deregisters it.
     has_process: bool,
+    /// OS pid of the current ffmpeg attempt (0 = none yet / pure-copy). Read by the resource
+    /// meter (`crate::billing::relay_meter`) to sample `/proc/<pid>/stat` CPU time.
+    pid: AtomicU32,
 }
 
 #[derive(Clone)]
@@ -424,6 +427,15 @@ impl FfmpegSupervisor {
         Ok(progress)
     }
 
+    /// OS pid of `id`'s current ffmpeg process, if one is running.
+    pub async fn process_id(&self, id: PipelineId) -> Option<u32> {
+        let slot = self.get_slot(id).await.ok()?;
+        match slot.pid.load(Ordering::SeqCst) {
+            0 => None,
+            pid => Some(pid),
+        }
+    }
+
     async fn get_slot(&self, id: PipelineId) -> Result<Arc<Slot>, PipelineError> {
         self.registry
             .read()
@@ -551,6 +563,7 @@ impl FfmpegSupervisor {
                     stop_notify: Notify::new(),
                     monitor: TokioMutex::new(None),
                     has_process: false,
+                    pid: AtomicU32::new(0),
                 });
                 self.registry.write().await.insert(id, slot);
                 self.bump_active(1);
@@ -574,6 +587,7 @@ impl FfmpegSupervisor {
             stop_notify: Notify::new(),
             monitor: TokioMutex::new(None),
             has_process: true,
+            pid: AtomicU32::new(0),
         });
         self.registry.write().await.insert(id, slot.clone());
         self.bump_active(1);
@@ -753,7 +767,10 @@ async fn run_pipeline(
             .stream
             .record_stage(Stage::FfmpegSpawn, spawn_syscall_start.elapsed());
         let mut child = match spawn_result {
-            Ok(child) => child,
+            Ok(mut child) => {
+                slot.pid.store(child.as_inner_mut().id(), Ordering::SeqCst);
+                child
+            }
             Err(err) => {
                 tracing::warn!(pipeline_id = %id, error = %err, "ffmpeg spawn failed");
                 metrics.restarts_total.add(
@@ -1673,6 +1690,7 @@ mod tests {
             stop_notify: Notify::new(),
             monitor: TokioMutex::new(None),
             has_process: true,
+            pid: AtomicU32::new(0),
         }
     }
 

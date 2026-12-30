@@ -18,6 +18,7 @@ pub mod jwt_keys;
 pub mod orchestrator;
 pub mod pipeline;
 pub mod redact;
+pub mod relay_keys;
 pub mod rooms;
 pub mod rtc;
 pub mod spec_builder;

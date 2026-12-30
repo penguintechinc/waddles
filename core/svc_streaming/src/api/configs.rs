@@ -14,7 +14,7 @@ use crate::error::ApiError;
 use crate::http::auth::AuthenticatedClaims;
 use crate::spec_builder::validate_config;
 
-use super::common::{canonical_audio_codec, canonical_video_codec, enabled_targets, fetch_config};
+use super::common::{canonical_audio_codec, canonical_video_codec, fetch_config};
 use super::dto::{CreateConfigRequest, StreamingConfigDto, UpdateConfigRequest};
 use super::extract::{DbConn, ValidatedJson};
 use super::response::ApiSuccess;
@@ -220,7 +220,10 @@ pub async fn update_config(
     if let Some(v) = body.transcode_enabled {
         merged.transcode_enabled = v;
     }
-    validate_config(&merged, &enabled_targets(&db, model.id).await?)?;
+    // Relay destinations are hub-api owned (`streaming_destinations`, always H.264/RTMP);
+    // the retired `streaming_targets` rows are no longer read, so only the config itself is
+    // validated here.
+    validate_config(&merged, &[])?;
 
     let mut active: streaming_config::ActiveModel = model.into();
     if let Some(v) = body.source_url {

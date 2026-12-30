@@ -467,211 +467,56 @@ async fn create_config_and_id(app: &axum::Router) -> i64 {
 }
 
 #[tokio::test]
-async fn add_target_with_env_secret_ref_succeeds_and_never_returns_a_raw_url() {
+async fn retired_targets_routes_return_410_gone_with_pointer() {
     let (app, ..) = build_app().await;
     let config_id = create_config_and_id(&app).await;
 
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "twitch",
-                        "url_secret_ref": {"source": "env", "var": "TWITCH_RELAY_URL"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let body = body_json(response).await;
-    assert_eq!(body["data"]["url_secret_ref"]["source"], "env");
-    assert_eq!(body["data"]["url_secret_ref"]["var"], "TWITCH_RELAY_URL");
+    let requests = [
+        Request::builder()
+            .method("GET")
+            .uri(format!(
+                "{}/{config_id}/targets",
+                configs_path(OWNED_COMMUNITY)
+            ))
+            .header(AUTHORIZATION, bearer_for_owned_tenant())
+            .body(Body::empty())
+            .unwrap(),
+        Request::builder()
+            .method("POST")
+            .uri(format!(
+                "{}/{config_id}/targets",
+                configs_path(OWNED_COMMUNITY)
+            ))
+            .header(AUTHORIZATION, bearer_for_owned_tenant())
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "platform": "twitch",
+                    "url_secret_ref": {"source": "env", "var": "TWITCH_RELAY_URL"}
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+        Request::builder()
+            .method("DELETE")
+            .uri(format!(
+                "/communities/{OWNED_COMMUNITY}/streaming/targets/1"
+            ))
+            .header(AUTHORIZATION, bearer_for_owned_tenant())
+            .body(Body::empty())
+            .unwrap(),
+    ];
 
-    let listed = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = body_json(listed).await;
-    let targets = body["data"].as_array().unwrap();
-    assert_eq!(targets.len(), 1);
-    // The response never carries a `forward_url`/raw-URL field.
-    assert!(targets[0].get("forward_url").is_none());
-}
-
-#[tokio::test]
-async fn add_target_rejects_inline_forward_url_field() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "custom",
-                        "url_secret_ref": {"source": "env", "var": "X"},
-                        "forward_url": "rtmp://evil.example/stream?key=secret"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn add_target_rejects_bare_url_string_as_secret_ref() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "custom",
-                        "url_secret_ref": "rtmp://evil.example/stream?key=secret"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn add_target_invalid_platform_is_bad_request() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "myspace",
-                        "url_secret_ref": {"source": "env", "var": "X"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn remove_target_then_list_is_empty() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-
-    let added = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "custom",
-                        "url_secret_ref": {"source": "file", "path": "/var/secrets/x"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = body_json(added).await;
-    let target_id = body["data"]["id"].as_i64().unwrap();
-
-    let removed = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("DELETE")
-                .uri(format!(
-                    "/communities/{OWNED_COMMUNITY}/streaming/targets/{target_id}"
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(removed.status(), StatusCode::OK);
-
-    let listed = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = body_json(listed).await;
-    assert_eq!(body["data"].as_array().unwrap().len(), 0);
+    for req in requests {
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::GONE);
+        let body = body_json(response).await;
+        assert_eq!(body["error"]["code"], "streaming_targets_retired");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("destinations"));
+    }
 }
 
 #[tokio::test]
@@ -803,7 +648,7 @@ async fn live_channels_lists_seeded_community_server() {
 }
 
 #[tokio::test]
-async fn start_with_transcode_and_record_enabled_and_a_target_succeeds() {
+async fn start_with_transcode_and_record_enabled_succeeds() {
     let (app, ..) = build_app().await;
     let created = create_config(
         &app,
@@ -818,30 +663,6 @@ async fn start_with_transcode_and_record_enabled_and_a_target_succeeds() {
     .await;
     let body = body_json(created).await;
     let config_id = body["data"]["id"].as_i64().unwrap();
-
-    let added = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "platform": "twitch",
-                        "url_secret_ref": {"source": "env", "var": "RELAY_URL"}
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(added.status(), StatusCode::CREATED);
 
     let started = app
         .oneshot(
@@ -865,9 +686,6 @@ async fn start_with_transcode_and_record_enabled_and_a_target_succeeds() {
 // ---------------------------------------------------------------------
 // Codec selection (H.265 / AV1), protocol, and loud container rejection
 // ---------------------------------------------------------------------
-
-const FLV_MESSAGE: &str =
-    "FLV/RTMP cannot carry HEVC/AV1 (needs enhanced-RTMP); use HLS/SRT or H.264";
 
 async fn send_json(
     app: &axum::Router,
@@ -898,27 +716,6 @@ async fn config_with(app: &axum::Router, extra: serde_json::Value) -> i64 {
     let created = create_config(app, OWNED_COMMUNITY, body).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     body_json(created).await["data"]["id"].as_i64().unwrap()
-}
-
-async fn add_target(
-    app: &axum::Router,
-    config_id: i64,
-    extra: serde_json::Value,
-) -> axum::response::Response {
-    let mut body = serde_json::json!({
-        "platform": "custom",
-        "url_secret_ref": {"source": "env", "var": "RELAY_URL"}
-    });
-    body.as_object_mut()
-        .unwrap()
-        .extend(extra.as_object().unwrap().clone());
-    send_json(
-        app,
-        "POST",
-        format!("{}/{config_id}/targets", configs_path(OWNED_COMMUNITY)),
-        body,
-    )
-    .await
 }
 
 async fn error_message(response: axum::response::Response) -> String {
@@ -1026,149 +823,6 @@ async fn update_config_cannot_turn_transcoding_off_while_a_codec_is_selected() {
     assert_eq!(ok.status(), StatusCode::OK);
 }
 
-#[tokio::test]
-async fn update_config_to_av1_is_refused_while_an_srt_target_would_inherit_it() {
-    let (app, ..) = build_app().await;
-    let config_id = config_with(
-        &app,
-        serde_json::json!({"transcode_enabled": true, "video_codec": "h265"}),
-    )
-    .await;
-    let added = add_target(&app, config_id, serde_json::json!({"protocol": "srt"})).await;
-    assert_eq!(added.status(), StatusCode::CREATED);
-
-    let response = send_json(
-        &app,
-        "PUT",
-        format!("{}/{config_id}", configs_path(OWNED_COMMUNITY)),
-        serde_json::json!({"video_codec": "av1"}),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let message = error_message(response).await;
-    assert!(
-        message.contains("MPEG-TS/SRT cannot carry AV1"),
-        "{message}"
-    );
-    assert!(
-        message.contains("streaming_target"),
-        "names the row: {message}"
-    );
-}
-
-#[tokio::test]
-async fn add_target_defaults_to_rtmp_with_no_codec_override() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-    let response = add_target(&app, config_id, serde_json::json!({})).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let body = body_json(response).await;
-    assert_eq!(body["data"]["protocol"], "rtmp");
-    assert!(body["data"]["video_codec"].is_null());
-    assert!(body["data"]["audio_codec"].is_null());
-}
-
-#[tokio::test]
-async fn add_rtmp_target_requesting_hevc_or_av1_is_rejected_loudly() {
-    let (app, ..) = build_app().await;
-    let config_id = config_with(&app, serde_json::json!({"transcode_enabled": true})).await;
-    for codec in ["h265", "HEVC", "av1"] {
-        let response = add_target(&app, config_id, serde_json::json!({"video_codec": codec})).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{codec}");
-        let message = error_message(response).await;
-        assert!(message.contains(FLV_MESSAGE), "{codec}: {message}");
-        assert!(
-            !message.contains("streaming_target"),
-            "a not-yet-created row has no id to report: {message}"
-        );
-    }
-    // Nothing was stored by the rejected attempts.
-    let listed = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "{}/{config_id}/targets",
-                    configs_path(OWNED_COMMUNITY)
-                ))
-                .header(AUTHORIZATION, bearer_for_owned_tenant())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert!(body_json(listed).await["data"]
-        .as_array()
-        .unwrap()
-        .is_empty());
-}
-
-#[tokio::test]
-async fn add_srt_target_may_carry_hevc_but_not_av1() {
-    let (app, ..) = build_app().await;
-    let config_id = config_with(&app, serde_json::json!({"transcode_enabled": true})).await;
-
-    let ok = add_target(
-        &app,
-        config_id,
-        serde_json::json!({"protocol": "srt", "video_codec": "h265", "audio_codec": "opus"}),
-    )
-    .await;
-    assert_eq!(ok.status(), StatusCode::CREATED);
-    let body = body_json(ok).await;
-    assert_eq!(body["data"]["protocol"], "srt");
-    assert_eq!(body["data"]["video_codec"], "h265");
-    assert_eq!(body["data"]["audio_codec"], "opus");
-
-    let bad = add_target(
-        &app,
-        config_id,
-        serde_json::json!({"protocol": "srt", "video_codec": "av1"}),
-    )
-    .await;
-    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-    assert!(error_message(bad)
-        .await
-        .contains("MPEG-TS/SRT cannot carry AV1"));
-}
-
-#[tokio::test]
-async fn add_rtmp_target_with_opus_audio_is_rejected() {
-    let (app, ..) = build_app().await;
-    let config_id = config_with(&app, serde_json::json!({"transcode_enabled": true})).await;
-    let response = add_target(&app, config_id, serde_json::json!({"audio_codec": "opus"})).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(error_message(response).await.contains("cannot carry Opus"));
-}
-
-#[tokio::test]
-async fn add_target_codec_override_without_transcoding_is_rejected() {
-    let (app, ..) = build_app().await;
-    let config_id = create_config_and_id(&app).await;
-    let response = add_target(
-        &app,
-        config_id,
-        serde_json::json!({"protocol": "srt", "video_codec": "h265"}),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(error_message(response).await.contains("transcode_enabled"));
-}
-
-#[tokio::test]
-async fn add_target_with_an_unknown_protocol_or_codec_is_rejected() {
-    let (app, ..) = build_app().await;
-    let config_id = config_with(&app, serde_json::json!({"transcode_enabled": true})).await;
-    for extra in [
-        serde_json::json!({"protocol": "whip"}),
-        serde_json::json!({"video_codec": "vp9"}),
-        serde_json::json!({"audio_codec": "flac"}),
-    ] {
-        let response = add_target(&app, config_id, extra).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
-}
-
 /// Service-credential stand-in for the machine-JWT mint (the real client needs hub-api gRPC).
 struct FixedServiceBearer;
 
@@ -1260,7 +914,7 @@ async fn start_config(app: &axum::Router, config_id: i64) -> axum::response::Res
 }
 
 #[tokio::test]
-async fn start_with_an_admitted_h265_config_builds_a_codec_ladder_spec() {
+async fn start_with_an_admitted_h265_config_builds_the_h265_profile_and_record_output() {
     let ledger = spawn_admitting_ledger().await;
     let (app, _db, engine) = build_app_capturing(&ledger).await;
     let config_id = config_with(
@@ -1273,26 +927,13 @@ async fn start_with_an_admitted_h265_config_builds_a_codec_ladder_spec() {
         }),
     )
     .await;
-    // RTMP inherits nothing video-wise (-> H.264); SRT inherits H.265.
-    assert_eq!(
-        add_target(&app, config_id, serde_json::json!({}))
-            .await
-            .status(),
-        StatusCode::CREATED
-    );
-    assert_eq!(
-        add_target(&app, config_id, serde_json::json!({"protocol": "srt"}))
-            .await
-            .status(),
-        StatusCode::CREATED
-    );
 
     let started = start_config(&app, config_id).await;
     assert_eq!(started.status(), StatusCode::OK);
 
     let specs = engine.specs.lock().unwrap();
     let spec = specs.last().expect("engine started");
-    assert_eq!(spec.profiles.len(), 2, "default H.265 + an H.264 rung");
+    assert_eq!(spec.profiles.len(), 1, "default H.265 profile");
     assert_eq!(spec.profiles[0].name, "default");
     assert!(matches!(
         spec.profiles[0].video,
@@ -1302,39 +943,22 @@ async fn start_with_an_admitted_h265_config_builds_a_codec_ladder_spec() {
         spec.profiles[0].audio,
         svc_streaming::pipeline::AudioCodec::Aac { .. }
     ));
-    assert_eq!(spec.profiles[1].name, "h264-aac");
-    assert!(matches!(
-        spec.profiles[1].video,
-        svc_streaming::pipeline::VideoCodec::H264 { .. }
-    ));
 
     let kinds: Vec<(&str, Option<&str>)> = spec
         .outputs
         .iter()
         .map(|o| match o {
-            svc_streaming::pipeline::OutputSpec::RtmpPush { profile, .. } => {
-                ("rtmp", profile.as_deref())
-            }
-            svc_streaming::pipeline::OutputSpec::SrtPush { profile, .. } => {
-                ("srt", profile.as_deref())
-            }
             svc_streaming::pipeline::OutputSpec::Record { .. } => ("record", None),
             other => panic!("unexpected output {other:?}"),
         })
         .collect();
-    assert_eq!(
-        kinds,
-        vec![
-            ("rtmp", Some("h264-aac")),
-            ("srt", Some("default")),
-            ("record", None)
-        ]
-    );
+    assert_eq!(kinds, vec![("record", None)]);
 }
 
 #[tokio::test]
-async fn start_with_an_unreachable_ledger_falls_back_to_passthrough_for_any_codec() {
-    // Port 9 (discard) refuses connections: admission is "unavailable".
+async fn start_with_an_unreachable_ledger_still_starts_under_interval_metering() {
+    // Under resource-metered transcode (WP3), there is no upfront flat debit at start:
+    // an unreachable ledger does not block live-stream start (metering carries over per interval).
     let (app, _db, engine) = build_app_capturing("http://127.0.0.1:9").await;
     let config_id = config_with(
         &app,
@@ -1346,16 +970,17 @@ async fn start_with_an_unreachable_ledger_falls_back_to_passthrough_for_any_code
     let spec = specs.last().expect("engine started");
     assert!(matches!(
         spec.profiles[0].video,
-        svc_streaming::pipeline::VideoCodec::Copy
+        svc_streaming::pipeline::VideoCodec::Av1Svt { .. }
     ));
 }
 
 #[tokio::test]
-async fn start_refuses_a_stored_rtmp_target_that_requests_hevc_with_a_400() {
+async fn start_ignores_legacy_streaming_targets_rows() {
     let ledger = spawn_admitting_ledger().await;
     let (app, db, engine) = build_app_capturing(&ledger).await;
     let config_id = config_with(&app, serde_json::json!({"transcode_enabled": true})).await;
-    // A row that bypassed the API (manual edit / older writer).
+    // Legacy streaming_targets rows are no longer read (retired in WP3 Q5; relay destinations
+    // live in streaming_destinations).
     db.execute_unprepared(&format!(
         "INSERT INTO streaming_targets (config_id, platform, forward_url, enabled, protocol, video_codec) \
          VALUES ({config_id}, 'custom', '{{\"source\":\"env\",\"var\":\"X\"}}', 1, 'rtmp', 'h265')"
@@ -1364,10 +989,11 @@ async fn start_refuses_a_stored_rtmp_target_that_requests_hevc_with_a_400() {
     .expect("insert");
 
     let response = start_config(&app, config_id).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(error_message(response).await.contains(FLV_MESSAGE));
+    assert_eq!(response.status(), StatusCode::OK);
+    let specs = engine.specs.lock().unwrap();
+    let spec = specs.last().expect("engine started");
     assert!(
-        engine.specs.lock().unwrap().is_empty(),
-        "the engine must never see an unmuxable spec"
+        spec.outputs.is_empty(),
+        "legacy streaming_targets rows must not produce outputs"
     );
 }

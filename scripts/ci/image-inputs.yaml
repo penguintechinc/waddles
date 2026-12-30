@@ -259,6 +259,8 @@ images:
       - core/svc_streaming/Cargo.toml
       - core/svc_streaming/Cargo.lock
       - core/svc_streaming/build.rs
+      - core/bundle_host_crypto/**
+      - core/hub_client/**
       - core/platform_keys/**
       - core/service_auth/**
       - core/svc_streaming/src/**

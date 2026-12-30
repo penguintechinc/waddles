@@ -12,6 +12,7 @@
 //! build failure downgrades to tracing-only (stdout) and is logged, not
 //! propagated.
 
+pub mod relay;
 pub mod stream;
 pub mod trace_context;
 
