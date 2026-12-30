@@ -4,7 +4,7 @@ WORKDIR /app
 
 # OS-package CVE fix: exact pin of Debian bookworm security release for
 # linux-pam (CVE-2025-6020), libzstd1 (CVE-2026-124851), zlib1g (CVE-2026-85091),
-# glibc (CVE-2026-136270), and util-linux (CVE-2026-53613)
+# glibc (CVE-2026-136270), util-linux (CVE-2026-53613), and shadow (CVE-2026-150246)
 # (trivy HIGH gate). Drop once base digest is rebuilt upstream.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpam-modules=1.5.2-6+deb12u3 \
@@ -23,6 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     mount=2.38.1-5+deb12u4 \
     util-linux=2.38.1-5+deb12u4 \
     util-linux-extra=2.38.1-5+deb12u4 \
+    login=1:4.13.1+dfsg1-0+deb12u1 \
+    passwd=1:4.13.1+dfsg1-0+deb12u1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Hash-locked: alembic revisions 0062/0075 import cryptography (AESGCM).
