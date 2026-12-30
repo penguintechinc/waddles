@@ -31,12 +31,24 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
+from flask_core.cat_auth import allow_cat, from_view_arg
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
 from quart_schema import validate_request, validate_response
 
 from services import music_service as svc
+from services.cat_scopes import (
+    CAT_MUSIC_PROVIDERS_DISCONNECT,
+    CAT_MUSIC_PROVIDERS_READ,
+    CAT_MUSIC_RADIO_ADD,
+    CAT_MUSIC_RADIO_READ,
+    CAT_MUSIC_RADIO_REMOVE,
+    CAT_MUSIC_SETTINGS_READ,
+    CAT_MUSIC_SETTINGS_WRITE,
+    authorize_cat_community,
+    request_cat,
+)
 from services.community_authz import authorize_community
 from services.current_user import get_optional_current_user_id
 from services.dto_response import jsonify_dto
@@ -78,6 +90,27 @@ def _dal() -> tuple[Any, Any]:
     async_dal, dal = current_app.config["async_dal"], current_app.config["dal"]
     bind_streaming_tables(dal)
     return async_dal, dal
+
+
+async def _authorize(async_dal: Any, dal: Any, community_id: int) -> None:
+    """Music-station admin gate: a user needs `music:station.manage` in the community.
+
+    A CAT (only on `allow_cat` routes) was already held to the route's per-action scope by
+    `tenant_middleware`; here it is re-checked for its community binding + tenant, never mapped
+    to a user.
+    """
+    cat = request_cat(request)
+    if cat is not None:
+        await authorize_cat_community(request, cat, async_dal, dal, community_id=community_id)
+        return
+    await authorize_community(
+        request,
+        async_dal,
+        dal,
+        community_id=community_id,
+        admin=True,
+        scope=SCOPE_MUSIC_STATION,
+    )
 
 
 async def _require_music_feature() -> None:
@@ -228,6 +261,7 @@ class RadioProbeResponse:
 
 @music_bp.route("/<cuuid:community_id>/music/settings", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_SETTINGS_READ], community_from=from_view_arg("community_id"))
 @validate_response(MusicSettingsResponse)
 async def get_music_settings(
     community_id: int,
@@ -235,14 +269,7 @@ async def get_music_settings(
     """Get music settings for a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await _require_music_feature()
         settings = await svc.get_music_settings(async_dal, dal, community_id=community_id)
     except ApiError as exc:
@@ -253,6 +280,7 @@ async def get_music_settings(
 
 @music_bp.route("/<cuuid:community_id>/music/settings", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_SETTINGS_WRITE], community_from=from_view_arg("community_id"))
 @validate_request(UpdateMusicSettingsRequest)
 # NOT @validate_response -- update_music_settings() calls update_async then
 # returns a nested-dataclass response, the exact crash class
@@ -261,14 +289,7 @@ async def update_music_settings(data: UpdateMusicSettingsRequest, community_id: 
     """Update music settings for a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         fields = {
             "defaultProvider": data.defaultProvider,
             "autoplayEnabled": data.autoplayEnabled,
@@ -289,6 +310,7 @@ async def update_music_settings(data: UpdateMusicSettingsRequest, community_id: 
 
 @music_bp.route("/<cuuid:community_id>/music/providers", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_PROVIDERS_READ], community_from=from_view_arg("community_id"))
 @validate_response(MusicProvidersResponse)
 async def get_providers(
     community_id: int,
@@ -296,14 +318,7 @@ async def get_providers(
     """List configured music providers for a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         providers = await svc.get_providers(async_dal, dal, community_id=community_id)
     except ApiError as exc:
         logger.debug("handled %s in music: %s", type(exc).__name__, exc)
@@ -321,14 +336,7 @@ async def start_oauth(
     """Start OAuth flow for a music provider."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         auth_url, state_token = await svc.start_oauth(
             async_dal,
             dal,
@@ -344,6 +352,7 @@ async def start_oauth(
 
 @music_bp.route("/<cuuid:community_id>/music/providers/<provider>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_PROVIDERS_DISCONNECT], community_from=from_view_arg("community_id"))
 @validate_response(MessageResponse)
 async def disconnect_provider(
     community_id: int, provider: str
@@ -351,14 +360,7 @@ async def disconnect_provider(
     """Disconnect a music provider."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await svc.disconnect_provider(async_dal, dal, community_id=community_id, provider=provider)
     except ApiError as exc:
         logger.debug("handled %s in music: %s", type(exc).__name__, exc)
@@ -368,6 +370,7 @@ async def disconnect_provider(
 
 @music_bp.route("/<cuuid:community_id>/music/radio-stations", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_RADIO_READ], community_from=from_view_arg("community_id"))
 @validate_response(RadioStationsResponse)
 async def get_radio_stations(
     community_id: int,
@@ -375,14 +378,7 @@ async def get_radio_stations(
     """Get radio stations for a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         page = int(request.args.get("page", "1"))
         limit = parse_limit(request.args.get("limit"), default=25)
         stations, page, limit, total = await svc.get_radio_stations(
@@ -404,6 +400,7 @@ async def get_radio_stations(
 
 @music_bp.route("/<cuuid:community_id>/music/radio-stations", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_RADIO_ADD], community_from=from_view_arg("community_id"))
 @validate_request(AddRadioStationRequest)
 # NOT @validate_response -- add_radio_station() calls insert_async then
 # returns a nested-dataclass response (services/dto_response.py's crash).
@@ -411,14 +408,7 @@ async def add_radio_station(data: AddRadioStationRequest, community_id: int) -> 
     """Add a radio station to a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         created_by = get_optional_current_user_id(request)
         station = await svc.add_radio_station(
             async_dal,
@@ -439,6 +429,7 @@ async def add_radio_station(data: AddRadioStationRequest, community_id: int) -> 
 
 @music_bp.route("/<cuuid:community_id>/music/radio-stations/<puuid:station_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_MUSIC_RADIO_REMOVE], community_from=from_view_arg("community_id"))
 @validate_response(MessageResponse)
 async def remove_radio_station(
     community_id: int, station_id: int
@@ -446,14 +437,7 @@ async def remove_radio_station(
     """Remove a radio station from a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await svc.remove_radio_station(
             async_dal, dal, community_id=community_id, station_id=station_id
         )
@@ -473,14 +457,7 @@ async def update_provider_config(
     """Enable or disable a connected music provider for a community."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await _require_music_feature()
         dto = await svc.update_provider_config(
             async_dal, dal, community_id=community_id, provider=provider, enabled=data.enabled
@@ -502,14 +479,7 @@ async def probe_radio_station(
     """Probe a radio station's stream URL for reachability (headers only, SSRF-guarded)."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await _require_music_feature()
         result = await svc.probe_radio_station(
             async_dal, dal, community_id=community_id, station_id=station_id
@@ -531,14 +501,7 @@ async def set_default_radio_station(
     """Make an active radio station the community's default (previous default cleared)."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(
-            request,
-            async_dal,
-            dal,
-            community_id=community_id,
-            admin=True,
-            scope=SCOPE_MUSIC_STATION,
-        )
+        await _authorize(async_dal, dal, community_id)
         await _require_music_feature()
         station = await svc.set_default_radio_station(
             async_dal, dal, community_id=community_id, station_id=station_id

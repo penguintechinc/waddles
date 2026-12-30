@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
 from flask_core.authz import require_scope
+from flask_core.cat_auth import allow_cat, from_view_arg
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from pydantic import Field
@@ -45,6 +46,12 @@ from quart_schema import validate_request
 
 from config import HubAPIConfig
 from services import community_access, overlay_scene_service, overlay_service
+from services.cat_scopes import (
+    CAT_BROWSER_SOURCES_READ,
+    CAT_BROWSER_SOURCES_ROTATE,
+    authorize_cat_community,
+    request_cat,
+)
 from services.community_public_id import UNKNOWN_COMMUNITY_ID, lookup_public_id
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_dals, reads_from_replica
@@ -113,12 +120,26 @@ async def _require_admin(community_id: int) -> int:
     return user_id
 
 
-async def _require_admin_or_404(community_id: int) -> int:
-    """`_require_admin`, but a refusal reads as 404 so a foreign community's id is not an oracle."""
+async def _require_admin_or_404(community_id: int) -> int | None:
+    """`_require_admin`, but a refusal reads as 404 so a foreign community's id is not an oracle.
+
+    A CAT (only on `allow_cat` routes) is authorized by its per-action scope + community binding,
+    re-checked here; it returns ``None`` -- a machine actor has no user id.
+    """
     if community_id == UNKNOWN_COMMUNITY_ID:
         # Well-formed UUID, no such community: a global admin would pass `_require_admin` and
         # then hit the overlay-token FK (500). Unknown is a plain 404.
         raise not_found("Community not found")
+    cat = request_cat(request)
+    if cat is not None:
+        async_dal, dal = _dal()
+        try:
+            await authorize_cat_community(request, cat, async_dal, dal, community_id=community_id)
+        except ApiError as exc:
+            if exc.status_code == 403:
+                raise not_found("Community not found") from exc
+            raise
+        return None
     try:
         return await _require_admin(community_id)
     except ApiError as exc:
@@ -226,6 +247,7 @@ async def _handle_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
 
 @overlay_bp.route("/<cuuid:community_id>/browser-sources", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_BROWSER_SOURCES_READ], community_from=from_view_arg("community_id"))
 @require_scope(SCOPE_ADMIN)  # type: ignore[misc]
 async def get_browser_sources(community_id: int) -> Any:
     """List browser-source URLs (ticker/media/general) for a community admin."""
@@ -243,6 +265,7 @@ async def get_browser_sources(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/browser-sources/regenerate", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_BROWSER_SOURCES_ROTATE], community_from=from_view_arg("community_id"))
 @require_scope(SCOPE_ADMIN)  # type: ignore[misc]
 @validate_request(RegenerateBrowserSourcesRequest)
 async def regenerate_browser_sources(

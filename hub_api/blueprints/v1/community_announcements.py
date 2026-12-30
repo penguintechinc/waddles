@@ -18,11 +18,18 @@ from typing import Any
 
 from flask_core.api_utils import auth_required
 from flask_core.authz import require_scope
+from flask_core.cat_auth import allow_cat, from_view_arg
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
 from quart_schema import validate_response
 
+from services.cat_scopes import (
+    CAT_ANNOUNCEMENTS_CREATE,
+    CAT_ANNOUNCEMENTS_PUBLISH,
+    CAT_ANNOUNCEMENTS_READ,
+    request_cat,
+)
 from services.community_announcements import (
     Announcement,
     AnnouncementListResponse,
@@ -61,6 +68,13 @@ announcements_bp.before_request(
 FEATURE_COMMUNITY_ANNOUNCEMENTS = "waddles.community.announcements"
 
 
+def _actor_user_id() -> int | None:
+    """The acting user's id from `auth_required`, or ``None`` for a CAT (never its creator)."""
+    if request_cat(request) is not None:
+        return None
+    return int(get_current_user(request)["user_id"])
+
+
 def _tenant_ok(community_id: int) -> bool:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
@@ -69,6 +83,7 @@ def _tenant_ok(community_id: int) -> bool:
 
 @announcements_bp.route("/<cuuid:community_id>/announcements", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_ANNOUNCEMENTS_READ], community_from=from_view_arg("community_id"))
 @require_scope("community.announcements:read")  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]
 @validate_response(AnnouncementListResponse)
@@ -97,6 +112,7 @@ async def list_route(community_id: int) -> AnnouncementListResponse | tuple[dict
     "/<cuuid:community_id>/announcements/<puuid:announcement_id>", methods=["GET"]
 )
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_ANNOUNCEMENTS_READ], community_from=from_view_arg("community_id"))
 @require_scope("community.announcements:read")  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]
 @validate_response(AnnouncementResponse)
@@ -114,6 +130,7 @@ async def get_route(
 
 @announcements_bp.route("/<cuuid:community_id>/announcements", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_ANNOUNCEMENTS_CREATE], community_from=from_view_arg("community_id"))
 @require_scope("community.announcements:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]
@@ -128,8 +145,8 @@ async def create_route(community_id: int) -> tuple[AnnouncementResponse | dict[s
         current_app.config["dal"],
         community_id,
         payload,
-        int(user["user_id"]),
-        user.get("username", ""),
+        _actor_user_id(),
+        user.get("username", "") or "",
     )
     if err:
         return api_error(err, status_code=400)
@@ -164,7 +181,7 @@ async def update_route(
     return AnnouncementResponse(success=True, data=dto)
 
 
-_StateTransition = Callable[[Any, int, int, int], Announcement | None]
+_StateTransition = Callable[[Any, int, int, int | None], Announcement | None]
 _MutateResult = AnnouncementResponse | tuple[dict[str, object], int]
 
 
@@ -182,8 +199,7 @@ def _mutate(
     async def handler(community_id: int, announcement_id: int) -> _MutateResult:
         if not _tenant_ok(community_id):
             return api_error("Community not found", status_code=404)
-        user_id = int(get_current_user(request)["user_id"])
-        dto = fn(current_app.config["dal"], community_id, announcement_id, user_id)
+        dto = fn(current_app.config["dal"], community_id, announcement_id, _actor_user_id())
         if dto is None:
             return api_error("Announcement not found", status_code=404)
         return AnnouncementResponse(success=True, data=dto)
@@ -210,6 +226,7 @@ async def delete_route(
     "/<cuuid:community_id>/announcements/<puuid:announcement_id>/publish", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_ANNOUNCEMENTS_PUBLISH], community_from=from_view_arg("community_id"))
 @require_scope("community.announcements:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]

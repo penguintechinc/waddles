@@ -399,8 +399,28 @@ def auth_required(f: Callable) -> Callable:
 
         user_info = None
 
+        cat_principal = getattr(request, 'cat_principal', None)
+
+        # A Community Access Token reaches here only on a route opted in via
+        # `cat_auth.allow_cat`, after `tenant_middleware` verified it and published
+        # `request.cat_principal`. It is a machine principal: `user_id` is None and the
+        # creator is never substituted. Without a published principal it is refused below.
+        if auth_header and auth_header.startswith('Bearer wdl_c_'):
+            from .tenancy import CatPrincipal
+
+            if isinstance(cat_principal, CatPrincipal):
+                user_info = {
+                    'user_id': None,
+                    'username': '',
+                    'email': None,
+                    'roles': [],
+                    'auth_type': 'cat',
+                    'cat_id': cat_principal.token_id,
+                    'community_id': cat_principal.community_id,
+                }
+
         # Try JWT token first
-        if auth_header and auth_header.startswith('Bearer '):
+        elif auth_header and auth_header.startswith('Bearer '):
             token = auth_header[7:]  # Remove 'Bearer ' prefix
             payload = verify_jwt_token(token)
 

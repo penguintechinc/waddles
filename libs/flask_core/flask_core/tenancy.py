@@ -330,6 +330,9 @@ def tenant_middleware(f):
                 cat_community_id=cat.community_id,
             )
             request.cat_principal = cat
+            # The route's declared per-action CAT scopes: `require_scope` re-checks THESE for a CAT
+            # (never the user-session scopes), so one route has exactly one CAT contract.
+            request.cat_policy_scopes = policy.scopes if isinstance(policy.scopes, tuple) else ()
             return await f(*args, **kwargs)
 
         payload = verify_jwt_token(token)

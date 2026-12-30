@@ -20,6 +20,7 @@ from typing import Any, Final
 from flask_core.tenancy import get_tenant_context
 from quart import current_app, request
 
+from services.cat_scopes import request_cat, require_cat_bound
 from services.community_authz import caller_token_scopes, resolve_caller_standing_sync
 from services.community_common import api_error, community_in_tenant
 from services.current_user import get_current_user_id
@@ -53,6 +54,17 @@ def _guard(kind: str) -> Callable[[Any], Any]:
             dal = current_app.config["dal"]
             if not community_in_tenant(dal, community_id, ctx):
                 return api_error("Community not found", status_code=404)
+            cat = request_cat(request)
+            if cat is not None:
+                # A CAT only reaches an `allow_cat` route after `tenant_middleware` enforced its
+                # declared per-action scope and community binding; it has no membership row.
+                # Re-check the binding (defence in depth) -- never resolve it to a user.
+                try:
+                    require_cat_bound(cat, community_id)
+                except ApiError as exc:
+                    logger.debug("handled %s in CAT route guard: %s", type(exc).__name__, exc)
+                    return api_error(exc.message, exc.status_code, exc.code)
+                return await fn(*args, **kwargs)
             try:
                 standing = resolve_caller_standing_sync(request, dal, community_id=community_id)
             except ApiError as exc:

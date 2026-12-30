@@ -34,11 +34,13 @@ from uuid import UUID
 from flask_core.api_utils import error_response
 from flask_core.auth import DEFAULT_TENANT_SLUG
 from flask_core.authz import require_scope
+from flask_core.cat_auth import allow_cat, from_view_arg
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
 
 from services import community_loyalty as loyalty_svc
+from services.cat_scopes import CAT_LOYALTY_READ, CAT_LOYALTY_WRITE
 from services.community_common import community_in_tenant, is_valid_service_key
 from services.community_public_id import lookup_public_id
 from services.current_user import get_current_user_id
@@ -127,6 +129,7 @@ def _envelope(data: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/config", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_LOYALTY_READ], community_from=from_view_arg("community_id"))
 @require_scope("community.loyalty:read")  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]
 async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
@@ -154,6 +157,7 @@ async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/config", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
+@allow_cat(scopes=[CAT_LOYALTY_WRITE], community_from=from_view_arg("community_id"))
 @require_scope("community.loyalty:write")  # type: ignore[misc]
 @community_admin_guard  # type: ignore[misc]
 async def update_config(community_id: int) -> tuple[dict[str, Any], int]:

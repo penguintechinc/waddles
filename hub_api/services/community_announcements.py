@@ -158,7 +158,7 @@ def get_announcement(dal: Any, community_id: int, announcement_id: int) -> Annou
 
 
 def create_announcement(
-    dal: Any, community_id: int, payload: dict[str, Any], user_id: int, username: str
+    dal: Any, community_id: int, payload: dict[str, Any], user_id: int | None, username: str
 ) -> tuple[Announcement | None, str | None]:
     """Validate + insert. Returns `(dto, None)` or `(None, error_message)`."""
     ensure_community_tables(dal)
@@ -259,7 +259,7 @@ def update_announcement(
 
 
 def _transition(
-    dal: Any, community_id: int, announcement_id: int, user_id: int, **fields: Any
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None, **fields: Any
 ) -> Announcement | None:
     ensure_community_tables(dal)
     existing = (
@@ -281,7 +281,7 @@ def _transition(
 
 
 def delete_announcement(
-    dal: Any, community_id: int, announcement_id: int, user_id: int
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None
 ) -> Announcement | None:
     """Soft-delete -- archives rather than removing the row."""
     return _transition(
@@ -295,7 +295,7 @@ def delete_announcement(
 
 
 def publish_announcement(
-    dal: Any, community_id: int, announcement_id: int, user_id: int
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None
 ) -> Announcement | None:
     """Move a draft announcement to `published`."""
     return _transition(
@@ -309,7 +309,7 @@ def publish_announcement(
 
 
 def pin_announcement(
-    dal: Any, community_id: int, announcement_id: int, user_id: int
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None
 ) -> Announcement | None:
     """Toggle `is_pinned`."""
     ensure_community_tables(dal)
@@ -329,14 +329,14 @@ def pin_announcement(
 
 
 def unpin_announcement(
-    dal: Any, community_id: int, announcement_id: int, user_id: int
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None
 ) -> Announcement | None:
     """Force `is_pinned = false`."""
     return _transition(dal, community_id, announcement_id, user_id, is_pinned=False)
 
 
 def archive_announcement(
-    dal: Any, community_id: int, announcement_id: int, user_id: int
+    dal: Any, community_id: int, announcement_id: int, user_id: int | None
 ) -> Announcement | None:
     """Archive without the soft-delete framing (same effect as `delete_announcement`)."""
     return _transition(
