@@ -90,7 +90,7 @@ export const publicApi = {
   getCommunity: (id) => api.get(`/api/v1/public/communities/${id}`),
   getCommunityProfile: (id) => api.get(`/api/v1/public/communities/${id}/profile`),
   getLiveStreams: (params) => api.get('/api/v1/public/live', { params }),
-  getStreamDetails: (entityId) => api.get(`/api/v1/public/streams/${entityId}`),
+  getStreamDetails: (entityId) => api.get(`/api/v1/public/live/${entityId}`),
   getSignupSettings: () => api.get('/api/v1/signup-settings'),
   getBanner: () => api.get('/api/v1/public/banner'),
   // Public song-queue page (no auth required) -- chat users land here via !sq
@@ -236,17 +236,10 @@ export const adminApi = {
     api.get(`/api/v1/admin/${communityId}/bot-detection`, { params }),
   getBotScore: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/bot-score`),
-  getSuspectedBots: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/suspected-bots`, { params }),
-  reviewSuspectedBot: (communityId, botId, data) =>
-    api.put(`/api/v1/admin/${communityId}/suspected-bots/${botId}/review`, data),
   reviewBotDetection: (communityId, resultId, data) =>
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/review`, data),
   markBotDetectionReviewed: (communityId, resultId) =>
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/mark-reviewed`),
-  // Context Visualization
-  getAIContext: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/ai-context`),
   // Overlay management
   getOverlay: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay`),
   updateOverlay: (communityId, data) => api.put(`/api/v1/admin/${communityId}/overlay`, data),
@@ -311,8 +304,6 @@ export const adminApi = {
   // Analytics
   getAnalyticsBasic: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/basic`),
-  getAnalyticsPoll: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/analytics/poll`),
   getAnalyticsHealthScore: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/health-score`),
   getAnalyticsBadActors: (communityId, params) =>
@@ -493,19 +484,11 @@ export const superAdminApi = {
   testStorageConnection: () => api.post('/api/v1/superadmin/platform-config/storage/test'),
   // Software & Repository Discovery
   getSoftwareRepositories: () => api.get('/api/v1/superadmin/software/repositories'),
-  getSoftwareRepository: (id) => api.get(`/api/v1/superadmin/software/repositories/${id}`),
   addSoftwareRepository: (data) => api.post('/api/v1/superadmin/software/repositories', data),
-  updateSoftwareRepository: (id, data) => api.put(`/api/v1/superadmin/software/repositories/${id}`, data),
   deleteSoftwareRepository: (id) => api.delete(`/api/v1/superadmin/software/repositories/${id}`),
   scanSoftwareRepository: (id) => api.post(`/api/v1/superadmin/software/repositories/${id}/scan`),
-  testRepositoryConnection: (data) => api.post('/api/v1/superadmin/software/repositories/test', data),
-  getRepositoryDependencies: (id) => api.get(`/api/v1/superadmin/software/repositories/${id}/dependencies`),
   // Service Discovery
   getServices: () => api.get('/api/v1/superadmin/services'),
-  getService: (id) => api.get(`/api/v1/superadmin/services/${id}`),
-  addService: (data) => api.post('/api/v1/superadmin/services', data),
-  updateService: (id, data) => api.put(`/api/v1/superadmin/services/${id}`, data),
-  deleteService: (id) => api.delete(`/api/v1/superadmin/services/${id}`),
   refreshService: (id) => api.post(`/api/v1/superadmin/services/${id}/refresh`),
   refreshAllServices: () => api.post('/api/v1/superadmin/services/refresh-all'),
   // User management
@@ -616,8 +599,6 @@ export const userApi = {
   getLinkedPlatforms: () => api.get('/api/v1/user/linked-platforms'),
   // View other profiles
   getPublicProfile: (userId) => api.get(`/api/v1/public/users/${userId}/profile`),
-  getMemberProfile: (communityId, userId) =>
-    api.get(`/api/v1/communities/${communityId}/members/${userId}/profile`),
 };
 
 // Analytics API
@@ -659,12 +640,10 @@ export const workflowApi = {
   // Workflow publishing
   publishWorkflow: (communityId, workflowId) =>
     api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/publish`),
-  unpublishWorkflow: (communityId, workflowId) =>
-    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/unpublish`),
 
   // Workflow validation
-  validateWorkflow: (communityId, workflowId) =>
-    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/validate`),
+  validateWorkflow: (communityId, definition) =>
+    api.post(`/api/v1/admin/${communityId}/workflows/validate`, { definition }),
 
   // Workflow execution
   executeWorkflow: (communityId, workflowId, data) =>
@@ -687,8 +666,6 @@ export const workflowApi = {
     api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/webhooks`, data),
   deleteWebhook: (communityId, workflowId, webhookId) =>
     api.delete(`/api/v1/admin/${communityId}/workflows/${workflowId}/webhooks/${webhookId}`),
-  regenerateWebhookSecret: (communityId, workflowId, webhookId) =>
-    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/webhooks/${webhookId}/regenerate`),
 };
 
 // Inventory (Quartermaster) API

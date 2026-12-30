@@ -477,6 +477,163 @@ async def test_resolve_connection_community_prefers_verified_link_and_fails_clos
     )
 
 
+async def test_resolve_connection_community_aligns_with_resolve_scope_security_checks(
+    install_dal: Any,
+) -> None:
+    """Align with dataplane_scope.resolve_scope (#872).
+
+    - inactive verified claimant refuses (never falls through to same-tenant legacy)
+    - cross-tenant contention on verified or legacy pool fails closed (None)
+    - twitch source_id matching is case-insensitive
+    """
+    from services.bundle_install_dal import raw_sql_write
+
+    for ddl in (
+        "ALTER TABLE communities ADD COLUMN platform VARCHAR(50)",
+        "ALTER TABLE communities ADD COLUMN platform_server_id VARCHAR(255)",
+        "ALTER TABLE communities ADD COLUMN is_active BOOLEAN DEFAULT 1",
+        "CREATE TABLE IF NOT EXISTS community_servers (id INTEGER PRIMARY KEY, "
+        "community_id INTEGER, platform VARCHAR(50), platform_server_id VARCHAR(255), "
+        "status VARCHAR(50))",
+    ):
+        try:
+            await raw_sql_write(install_dal, ddl)
+        except Exception:  # noqa: BLE001, S110 -- column may already exist in the fixture schema
+            pass
+
+    other_tenant_id = int(
+        await install_dal.tenants.async_insert(
+            slug="other-corp", display_name="Other Corp", is_active=True
+        )
+    )
+
+    # 1. Inactive verified owner MUST NOT fall through to an active legacy community in same tenant.
+    inactive_verified = await _seed_community(install_dal, tenant_id=1, name="inactive-verified")
+    legacy_same_tenant = await _seed_community(install_dal, tenant_id=1, name="legacy-fallback")
+    await raw_sql_write(
+        install_dal,
+        "UPDATE communities SET is_active = 0 WHERE id = :c",
+        {"c": inactive_verified},
+    )
+    await raw_sql_write(
+        install_dal,
+        "UPDATE communities SET platform = 'discord', platform_server_id = 'g-inactive' "
+        "WHERE id = :c",
+        {"c": legacy_same_tenant},
+    )
+    await raw_sql_write(
+        install_dal,
+        "INSERT INTO community_servers (community_id, platform, platform_server_id, status) "
+        "VALUES (:c, 'discord', 'g-inactive', 'approved')",
+        {"c": inactive_verified},
+    )
+    assert (
+        await seeder.resolve_connection_community(
+            install_dal,
+            tenant_id=1,
+            connection=seeder.PlatformConnection(
+                tenant_slug=TENANT_SLUG, platform="discord", source_id="g-inactive", label="g"
+            ),
+        )
+        is None
+    )
+
+    # 2. Cross-tenant contention on verified claimants fails closed even for tenant 1.
+    c_t1 = await _seed_community(install_dal, tenant_id=1, name="t1-contested")
+    c_t2 = await _seed_community(install_dal, tenant_id=other_tenant_id, name="t2-contested")
+    for cid in (c_t1, c_t2):
+        await raw_sql_write(
+            install_dal,
+            "INSERT INTO community_servers (community_id, platform, platform_server_id, status) "
+            "VALUES (:c, 'discord', 'g-contested', 'approved')",
+            {"c": cid},
+        )
+    assert (
+        await seeder.resolve_connection_community(
+            install_dal,
+            tenant_id=1,
+            connection=seeder.PlatformConnection(
+                tenant_slug=TENANT_SLUG, platform="discord", source_id="g-contested", label="g"
+            ),
+        )
+        is None
+    )
+
+    # 3. Cross-tenant contention on legacy-only claimants fails closed.
+    l_t1 = await _seed_community(install_dal, tenant_id=1, name="t1-legacy-contested")
+    l_t2 = await _seed_community(
+        install_dal, tenant_id=other_tenant_id, name="t2-legacy-contested"
+    )
+    for cid in (l_t1, l_t2):
+        await raw_sql_write(
+            install_dal,
+            "UPDATE communities SET platform = 'discord', platform_server_id = 'g-leg-contest' "
+            "WHERE id = :c",
+            {"c": cid},
+        )
+    assert (
+        await seeder.resolve_connection_community(
+            install_dal,
+            tenant_id=1,
+            connection=seeder.PlatformConnection(
+                tenant_slug=TENANT_SLUG,
+                platform="discord",
+                source_id="g-leg-contest",
+                label="g",
+            ),
+        )
+        is None
+    )
+
+    # 4. Twitch source_id is case-folded to match dataplane_scope.normalize.
+    tw_cid = await _seed_community(install_dal, tenant_id=1, name="tw-case")
+    await raw_sql_write(
+        install_dal,
+        "INSERT INTO community_servers (community_id, platform, platform_server_id, status) "
+        "VALUES (:c, 'twitch', 'mychannel', 'approved')",
+        {"c": tw_cid},
+    )
+    assert (
+        await seeder.resolve_connection_community(
+            install_dal,
+            tenant_id=1,
+            connection=seeder.PlatformConnection(
+                tenant_slug=TENANT_SLUG, platform="TWITCH", source_id="MyChannel", label="tw"
+            ),
+        )
+        == tw_cid
+    )
+
+    # 5. Inactive target tenant fails closed.
+    inactive_tenant_id = int(
+        await install_dal.tenants.async_insert(
+            slug="suspended-corp", display_name="Suspended", is_active=False
+        )
+    )
+    susp_cid = await _seed_community(
+        install_dal, tenant_id=inactive_tenant_id, name="susp-comm"
+    )
+    await raw_sql_write(
+        install_dal,
+        "INSERT INTO community_servers (community_id, platform, platform_server_id, status) "
+        "VALUES (:c, 'discord', 'g-suspended', 'approved')",
+        {"c": susp_cid},
+    )
+    assert (
+        await seeder.resolve_connection_community(
+            install_dal,
+            tenant_id=inactive_tenant_id,
+            connection=seeder.PlatformConnection(
+                tenant_slug="suspended-corp",
+                platform="discord",
+                source_id="g-suspended",
+                label="g",
+            ),
+        )
+        is None
+    )
+
+
 async def test_seed_one_with_no_community_id_rerun_is_a_no_op(
     install_dal: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3,7 +3,8 @@
 
 Categories:
   A        hub-api route (openapi/v1.yaml) the webui never calls
-  B        webui call whose method+path matches no hub-api route (spec or code)
+  B        webui call whose method+path matches no hub-api route and is not gated
+  B-gated  webui call with no hub-api route that IS gated in unservedFeatures.json
   C        spec <-> code drift: route in openapi but not registered in Quart, or vice versa
   B-proxy  path hub-api's calls proxy forwards that svc-streaming does not serve
 
@@ -32,6 +33,8 @@ Exit status: 0 unless --strict and any A/B/C/B-proxy item exists. stdlib only.
 from __future__ import annotations
 
 import argparse
+import ast
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -48,6 +51,8 @@ EXCLUDE_RES = [
         r"/oauth/.*callback",
         r"/grpc(/|$)",
         r"/(openapi|docs)(/|\.|$)",
+        r"^/mcp(/|$)",
+        r"^/static(/|$)",
     )
 ]
 DEMO_KEYWORDS = ("communit", "connection", "role-sync", "role-mirror", "guild", "pairing", "bundle", "apps")
@@ -136,8 +141,118 @@ def parse_openapi(path: Path, rel: Path) -> list[Endpoint]:
     return out
 
 
-_BP_RE = re.compile(r"(\w+)\s*=\s*Blueprint\((.*?)\)", re.DOTALL)
-_DECO_RE = re.compile(r"@(\w+)\.(route|get|post|put|patch|delete)\(\s*([rf]?)([\"'])(.*?)\4(.*?)\)\s*\n", re.DOTALL)
+def _eval_str(node: ast.AST | None, env: dict[str, str]) -> str | None:
+    """Evaluate a simple string literal, name lookup, or `+` concatenation."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_str(node.left, env)
+        right = _eval_str(node.right, env)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _eval_str_list(node: ast.AST | None) -> list[str]:
+    """Extract string elements from a list/tuple AST node."""
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    out: list[str] = []
+    for elt in node.elts:
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+            out.append(elt.value)
+    return out
+
+
+def _parse_quart_file(f: Path, base: Path) -> list[Endpoint]:
+    """Extract Blueprint routes from one Quart blueprint module."""
+    out: list[Endpoint] = []
+    tree = ast.parse(f.read_text(), filename=str(f))
+
+    consts: dict[str, str] = {}
+    prefixes: dict[str, str] = {}
+    fn_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    helper_prefixes: dict[tuple[str, str], list[str]] = {}
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_defs[stmt.name] = stmt
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            val = _eval_str(stmt.value, consts)
+            if val is not None:
+                consts[stmt.target.id] = val
+        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name = stmt.targets[0].id
+            if isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name) and stmt.value.func.id == "Blueprint":
+                prefix = ""
+                for kw in stmt.value.keywords:
+                    if kw.arg == "url_prefix":
+                        evaluated = _eval_str(kw.value, consts)
+                        if evaluated is not None:
+                            prefix = evaluated
+                prefixes[name] = prefix
+            else:
+                val = _eval_str(stmt.value, consts)
+                if val is not None:
+                    consts[name] = val
+
+    # Resolve factory helpers such as `def _register(bp: Blueprint): ...` called with `_register(bp_var)`.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in fn_defs:
+            fn_def = fn_defs[node.func.id]
+            params = [a.arg for a in fn_def.args.args]
+            for param_name, arg_node in zip(params, node.args):
+                if isinstance(arg_node, ast.Name) and arg_node.id in prefixes:
+                    helper_prefixes.setdefault((fn_def.name, param_name), []).append(prefixes[arg_node.id])
+
+    def _visit_fn(fn: ast.FunctionDef | ast.AsyncFunctionDef, enclosing_fn: str | None = None) -> None:
+        for dec in fn.decorator_list:
+            if not (
+                isinstance(dec, ast.Call)
+                and isinstance(dec.func, ast.Attribute)
+                and isinstance(dec.func.value, ast.Name)
+                and dec.func.attr in ("route", "get", "post", "put", "patch", "delete")
+                and dec.args
+            ):
+                continue
+            var = dec.func.value.id
+            kind = dec.func.attr
+            if var in prefixes:
+                target_prefixes = [prefixes[var]]
+            elif enclosing_fn is not None and (enclosing_fn, var) in helper_prefixes:
+                target_prefixes = helper_prefixes[(enclosing_fn, var)]
+            else:
+                continue
+            route_path = _eval_str(dec.args[0], consts)
+            if route_path is None:
+                continue
+            if kind == "route":
+                methods = ["GET"]
+                for kw in dec.keywords:
+                    if kw.arg == "methods":
+                        parsed = _eval_str_list(kw.value)
+                        if parsed:
+                            methods = parsed
+            else:
+                methods = [kind]
+            for pref in target_prefixes:
+                full = pref + route_path
+                for meth in methods:
+                    if meth.upper() in ("HEAD", "OPTIONS"):
+                        continue
+                    out.append(Endpoint(meth.upper(), full, f"{f.relative_to(base)}:{dec.lineno}"))
+        for sub in fn.body:
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _visit_fn(sub, enclosing_fn=fn.name)
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _visit_fn(stmt)
+    return out
 
 
 def parse_quart(root: Path, base: Path) -> list[Endpoint]:
@@ -146,25 +261,7 @@ def parse_quart(root: Path, base: Path) -> list[Endpoint]:
     for f in sorted(root.rglob("*.py")):
         if "test" in f.parts or f.name.startswith("test_"):
             continue
-        text = f.read_text()
-        prefixes = {}
-        for m in _BP_RE.finditer(text):
-            pm = re.search(r"url_prefix\s*=\s*[\"']([^\"']*)", m.group(2))
-            prefixes[m.group(1)] = pm.group(1) if pm else ""
-        for m in _DECO_RE.finditer(text):
-            var, kind, rest = m.group(1), m.group(2), m.group(6)
-            if var not in prefixes:
-                continue
-            if kind == "route":
-                mm = re.search(r"methods\s*=\s*[\[(]([^\])]*)", rest)
-                methods = re.findall(r"[\"'](\w+)[\"']", mm.group(1)) if mm else ["GET"]
-            else:
-                methods = [kind]
-            full = prefixes[var] + m.group(5)
-            for meth in methods:
-                if meth.upper() in ("HEAD", "OPTIONS"):
-                    continue
-                out.append(Endpoint(meth.upper(), full, f"{f.relative_to(base)}:{_line(text, m.start())}"))
+        out.extend(_parse_quart_file(f, base))
     return out
 
 
@@ -224,11 +321,26 @@ def parse_axum(root: Path, base: Path) -> list[Endpoint]:
     return out
 
 
+def parse_unserved(path: Path) -> list[Endpoint]:
+    """Load intentionally-gated unserved endpoints from `unservedFeatures.json`."""
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    out: list[Endpoint] = []
+    for feature, info in data.items():
+        for raw in info.get("endpoints", []):
+            parts = raw.split(" ", 1)
+            if len(parts) == 2:
+                out.append(Endpoint(parts[0].upper(), parts[1], f"{path.name}:{feature}"))
+    return out
+
+
 def build_report(repo: Path) -> tuple[list[tuple[str, Endpoint, str]], dict[str, int]]:
     """Run every comparison; returns rows (category, endpoint, note) and examined counts."""
     spec = parse_openapi(repo / "openapi/v1.yaml", Path("openapi/v1.yaml"))
     code = parse_quart(repo / "hub_api/blueprints", repo)
     calls, files = parse_webui(repo / "admin/hub_module/frontend/src", repo)
+    gated = parse_unserved(repo / "admin/hub_module/frontend/src/lib/unservedFeatures.json")
     proxy = parse_proxy([repo / "hub_api/blueprints/v1/calls.py", repo / "hub_api/services/calls_proxy.py"], repo)
     rust = parse_axum(repo / "core/svc_streaming/src", repo)
     counts = {
@@ -256,7 +368,11 @@ def build_report(repo: Path) -> tuple[list[tuple[str, Endpoint, str]], dict[str,
         seen_b.add(c.key)
         path_ok, meth_ok = find_match(c, all_routes)
         if not meth_ok:
-            rows.append(("B", c, "method-mismatch" if path_ok else "no-such-path"))
+            is_gated = any(g.key[0] == c.key[0] and segments_match(c.key[1], g.key[1]) for g in gated)
+            if is_gated:
+                rows.append(("B-gated", c, "gated-in-unservedFeatures"))
+            else:
+                rows.append(("B", c, "method-mismatch" if path_ok else "no-such-path"))
     for e in spec:
         if not excluded(e.path) and e.key not in code_keys:
             rows.append(("C", e, "in-spec-not-in-code"))
@@ -277,7 +393,7 @@ def render(rows: list[tuple[str, Endpoint, str]], counts: dict[str, int]) -> str
     out = ["# webui <-> hub-api coverage", "", "## Examined", ""]
     out += [f"- {k}: {v}" for k, v in counts.items()]
     out += ["", "## Counts", ""]
-    for cat in ("A", "B", "C", "B-proxy"):
+    for cat in ("A", "B", "B-gated", "C", "B-proxy"):
         out.append(f"- {cat}: {sum(1 for r in rows if r[0] == cat)}")
     areas: dict[str, int] = {}
     for cat, e, _ in rows:
@@ -306,7 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(report)
     else:
         sys.stdout.write(report)
-    tally = {c: sum(1 for r in rows if r[0] == c) for c in ("A", "B", "C", "B-proxy")}
+    tally = {c: sum(1 for r in rows if r[0] == c) for c in ("A", "B", "B-gated", "C", "B-proxy")}
     print("examined: " + " ".join(f"{k}={v}" for k, v in counts.items()), file=sys.stderr)
     print("gaps: " + " ".join(f"{k}={v}" for k, v in tally.items()), file=sys.stderr)
     return 1 if args.strict and rows else 0

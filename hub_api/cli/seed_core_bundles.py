@@ -908,25 +908,34 @@ class TenantConnectionScope:
 
 
 _RESOLVE_VERIFIED_COMMUNITY_SQL = """
-    SELECT DISTINCT c.id AS community_id
+    SELECT DISTINCT cs.community_id AS community_id,
+                    c.tenant_id AS tenant_id,
+                    c.is_active AS is_active
     FROM community_servers cs
     JOIN communities c ON c.id = cs.community_id
     WHERE cs.platform = :platform
       AND cs.platform_server_id = :source_id
       AND cs.status = 'approved'
-      AND c.tenant_id = :tenant_id
-      AND c.is_active IS NOT FALSE
 """
 
 _RESOLVE_LEGACY_COMMUNITY_SQL = """
-    SELECT DISTINCT c.id AS community_id
+    SELECT DISTINCT c.id AS community_id,
+                    c.tenant_id AS tenant_id,
+                    c.is_active AS is_active
     FROM communities c
     WHERE c.platform = :platform
       AND c.platform_server_id = :source_id
-      AND c.tenant_id = :tenant_id
       AND c.id <> :sentinel
-      AND c.is_active IS NOT FALSE
 """
+
+
+def _row_is_active(value: Any) -> bool:
+    """``is_active`` defaults true when NULL/absent; handles bool, int 0/1, and pydal 'T'/'F'."""
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().upper() not in ("F", "FALSE", "0", "N", "NO", "")
+    return bool(value)
 
 
 _INGEST_SOURCE_ID_PREFIX: dict[str, str] = {"discord": "dg-", "twitch": "tw-"}
@@ -957,34 +966,67 @@ async def resolve_connection_community(
 ) -> int | None:
     """Resolve a connection's `(platform, source_id)` to its REAL `communities.id`, or `None`.
 
-    Same precedence as `services/dataplane_scope.resolve_scope()` (the resolver svc-ingest
-    itself uses at runtime -- they MUST agree or the seeded binding never matches the routed
-    stream): an APPROVED `community_servers` link first, then the legacy
-    `communities.platform_server_id` self-assertion only when no verified link exists. Scoped
-    to the connection's own tenant (a guild claimed by another tenant never resolves here).
-    Fail-closed on ambiguity: zero OR several candidate communities -> `None`, so the caller
-    falls back to the tenant-wide sentinel rather than guessing a side.
+    Same precedence and fail-closed invariants as `services/dataplane_scope.resolve_scope()`
+    (the resolver svc-ingest itself uses at runtime -- they MUST agree or the seeded binding
+    never matches the routed stream):
+    - Approved `community_servers` claimants are selected on the PRE-filter set; if any exist
+      (even inactive or in another tenant), legacy `communities.platform_server_id` rows are
+      never consulted as a fallback.
+    - Cross-tenant contention on the PRE-filter claimant pool fails closed (`None`).
+    - Inactive communities or an inactive target tenant fail closed (`None`).
+    - Zero or >1 active candidate communities in `tenant_id` -> `None` (tenant-wide fallback).
     """
-    params = {
-        "platform": connection.platform.strip().lower(),
-        "source_id": connection.source_id,
-        "tenant_id": tenant_id,
-    }
-    verified = {
-        int(row.community_id)
-        for row in await raw_sql_rows(install_dal, _RESOLVE_VERIFIED_COMMUNITY_SQL, params)
-    }
-    candidates = verified or {
-        int(row.community_id)
-        for row in await raw_sql_rows(
+    plat = connection.platform.strip().lower()
+    src = connection.source_id.lower() if plat == "twitch" else connection.source_id
+    params = {"platform": plat, "source_id": src}
+
+    verified_rows = await raw_sql_rows(install_dal, _RESOLVE_VERIFIED_COMMUNITY_SQL, params)
+    if verified_rows:
+        pool = verified_rows
+    else:
+        pool = await raw_sql_rows(
             install_dal,
             _RESOLVE_LEGACY_COMMUNITY_SQL,
             {**params, "sentinel": TENANT_WIDE_COMMUNITY_SENTINEL},
         )
+    if not pool:
+        return None
+
+    claimant_tenants = {int(row.tenant_id) for row in pool if row.tenant_id is not None}
+    if len(claimant_tenants) > 1:
+        logger.warning(
+            "core-bundle-seeder: connection has cross-tenant contention; "
+            "falling back to tenant-wide",
+            extra={
+                "platform": connection.platform,
+                "source_id": connection.source_id,
+                "tenant": connection.tenant_slug,
+                "tenant_count": len(claimant_tenants),
+            },
+        )
+        return None
+
+    usable = {
+        int(row.community_id)
+        for row in pool
+        if row.tenant_id is not None
+        and int(row.tenant_id) == tenant_id
+        and _row_is_active(getattr(row, "is_active", None))
     }
-    if len(candidates) == 1:
-        return next(iter(candidates))
-    if candidates:
+    if not usable:
+        if verified_rows:
+            logger.warning(
+                "core-bundle-seeder: verified claimant is inactive or in another tenant; "
+                "refusing legacy fallback",
+                extra={
+                    "platform": connection.platform,
+                    "source_id": connection.source_id,
+                    "tenant": connection.tenant_slug,
+                },
+            )
+        return None
+
+    if len(usable) > 1:
         logger.warning(
             "core-bundle-seeder: connection resolves to several communities; "
             "falling back to tenant-wide",
@@ -992,10 +1034,21 @@ async def resolve_connection_community(
                 "platform": connection.platform,
                 "source_id": connection.source_id,
                 "tenant": connection.tenant_slug,
-                "candidate_count": len(candidates),
+                "candidate_count": len(usable),
             },
         )
-    return None
+        return None
+
+    tenant_rows = await install_dal(install_dal.tenants.id == tenant_id).select()
+    tenant_row = tenant_rows.first()
+    if tenant_row is None or not _row_is_active(getattr(tenant_row, "is_active", None)):
+        logger.warning(
+            "core-bundle-seeder: target tenant is inactive; falling back to tenant-wide",
+            extra={"tenant": connection.tenant_slug, "tenant_id": tenant_id},
+        )
+        return None
+
+    return next(iter(usable))
 
 
 async def seed_platform_connection(
