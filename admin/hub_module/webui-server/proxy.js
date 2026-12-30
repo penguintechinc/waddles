@@ -62,6 +62,14 @@ function buildUpstreamHeaders(req, upstreamHost, allowedHosts) {
   const headers = filterHeaders(req.headers);
   delete headers['x-forwarded-host'];
   headers.host = upstreamHost;
+  // Append this proxy's observed peer to X-Forwarded-For (never replace it): hub-api counts
+  // trusted hops from the right, so every hop must add its own entry. Client-supplied
+  // entries stay on the left, where hub-api never reads them.
+  const peer = req.socket?.remoteAddress;
+  if (peer) {
+    const prior = req.headers['x-forwarded-for'];
+    headers['x-forwarded-for'] = prior ? `${prior}, ${peer}` : peer;
+  }
   const edgeHost = String(req.headers.host ?? '');
   const bare = edgeHost.replace(/:\d+$/, '').toLowerCase();
   if (bare && allowedHosts.has(bare)) {

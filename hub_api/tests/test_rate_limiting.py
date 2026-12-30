@@ -251,3 +251,74 @@ class TestDiscountCodeValidationIsRateLimited:
             statuses = [(await client.post(path, json={})).status_code for _ in range(3)]
             assert 429 not in statuses[:2]
             assert statuses[2] == 429
+
+
+class TestAuthMeIsStandardTier:
+    """`GET /api/v1/auth/me` is the read-only session probe the web UI calls on every load.
+
+    It must sit in the standard tier (not the 10/min auth tier) so normal page
+    loads do not 429, but it must still be rate limited (not unlimited). Every
+    other path under `/api/v1/auth/` and any non-GET method on `/me` stays strict.
+    """
+
+    @pytest.fixture
+    def app_both_tight(self) -> Quart:
+        """Auth tier 2/60s and standard tier 3/60s, so the tier each path lands in is observable."""
+        return create_app(
+            _test_config(
+                rate_limit_max_requests=3,
+                rate_limit_window_seconds=60,
+                rate_limit_auth_max_requests=2,
+                rate_limit_auth_window_seconds=60,
+            )
+        )
+
+    async def test_get_auth_me_uses_standard_tier_not_auth_tier(
+        self, app_both_tight: Quart
+    ) -> None:
+        """Three GETs pass the 2-request auth tier; the 4th trips the standard tier, not never."""
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [(await client.get("/api/v1/auth/me")).status_code for _ in range(4)]
+
+            assert 429 not in statuses[:3]
+            assert statuses[3] == 429
+
+    async def test_get_auth_me_is_rate_limited_not_unlimited(self, app_both_tight: Quart) -> None:
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [(await client.get("/api/v1/auth/me")).status_code for _ in range(4)]
+            assert statuses[-1] == 429
+
+    async def test_post_auth_me_stays_strict(self, app_both_tight: Quart) -> None:
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [
+                (await client.post("/api/v1/auth/me", json={})).status_code for _ in range(3)
+            ]
+            assert 429 not in statuses[:2]
+            assert statuses[2] == 429
+
+    async def test_get_auth_me_with_suffix_stays_strict(self, app_both_tight: Quart) -> None:
+        """`/api/v1/auth/meX` must not inherit the `/me` exemption (no prefix matching)."""
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [(await client.get("/api/v1/auth/meX")).status_code for _ in range(3)]
+            assert 429 not in statuses[:2]
+            assert statuses[2] == 429
+
+    async def test_get_auth_me_with_trailing_slash_stays_strict(
+        self, app_both_tight: Quart
+    ) -> None:
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [(await client.get("/api/v1/auth/me/")).status_code for _ in range(3)]
+            assert 429 not in statuses[:2]
+            assert statuses[2] == 429
+
+    async def test_get_other_auth_path_stays_strict(self, app_both_tight: Quart) -> None:
+        async with app_both_tight.test_app():
+            client = app_both_tight.test_client()
+            statuses = [(await client.get("/api/v1/auth/refresh")).status_code for _ in range(3)]
+            assert 429 not in statuses[:2]
+            assert statuses[2] == 429

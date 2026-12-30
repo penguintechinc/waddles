@@ -196,3 +196,15 @@ test('empty allowlist (default) never forwards X-Forwarded-Host', async () => {
   const seen = await forwardedHeaders([], 'waddles-alpha.penguintech.cloud');
   assert.equal(seen['x-forwarded-host'], undefined);
 });
+
+test('appends the observed peer to a client X-Forwarded-For instead of replacing it', async () => {
+  const seen = await forwardedHeaders([], 'waddles-alpha.penguintech.cloud', {
+    'X-Forwarded-For': '203.0.113.9',
+  });
+  assert.equal(seen['x-forwarded-for'], '203.0.113.9, 127.0.0.1');
+});
+
+test('sets X-Forwarded-For to the observed peer when the client sent none', async () => {
+  const seen = await forwardedHeaders([], 'waddles-alpha.penguintech.cloud');
+  assert.equal(seen['x-forwarded-for'], '127.0.0.1');
+});

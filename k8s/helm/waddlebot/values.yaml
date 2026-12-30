@@ -447,6 +447,14 @@ hubApi:
   trustForwardedHost: false
   # Peer CIDRs allowed to assert X-Forwarded-Host (required when trustForwardedHost is true).
   trustedProxyCidrs: []
+  # Number of trusted reverse-proxy hops in front of hub-api (TRUSTED_PROXY_HOPS). The client IP
+  # is read from X-Forwarded-For counting from the right. 0 ignores the header entirely (safe
+  # default). Do NOT raise this per environment without confirming the real hop count: a wrong
+  # value lets clients spoof their rate-limit address.
+  trustedProxyHops: 0
+  # Rate limits (requests per window) for hub-api. Defaults match the application defaults.
+  rateLimitMaxRequests: 100
+  rateLimitAuthMaxRequests: 10
 
 # Namespace configuration
 namespace: waddlebot
