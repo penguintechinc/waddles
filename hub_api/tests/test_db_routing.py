@@ -42,6 +42,7 @@ from services.db_routing import (
     record_primary_read,
     reset_fallback_warning,
 )
+from services.public_service import SignupSettings
 from services.schema import bind_auth_tables, bind_streaming_tables
 from tests.community_ids import install_community_ids, public_id
 from tests.conftest import TENANT_SLUG
@@ -263,7 +264,9 @@ class TestAuthAndFreshnessPathsNeverUseReplica:
         from blueprints.v1 import public as public_module
 
         with patch.object(
-            public_module.svc, "get_signup_settings", new=AsyncMock(return_value=(True, []))
+            public_module.svc,
+            "get_signup_settings",
+            new=AsyncMock(return_value=SignupSettings(signup_enabled=True, allowed_domains=[])),
         ) as spy:
             resp = await app.test_client().get("/api/v1/public/signup-settings")
         assert resp.status_code == 200
