@@ -19,6 +19,7 @@ went red (201 instead of 403); reverted, green again.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -496,3 +497,160 @@ class TestPolicyAdminEndpoints:
             "/api/v1/cookie/policy/9.9.9/activate", headers=_admin_headers()
         )
         assert response.status_code == 404
+
+
+class TestConsentVersionAndLifecycle:
+    """Regression tests for DB policy-version sync, expiry, re-consent, and user isolation."""
+
+    async def test_save_and_get_use_active_db_policy_version(
+        self, client: Any, privacy_db: Any
+    ) -> None:
+        """Migration 006 seeds version '1.0' while config defaults to '1.0.0'."""
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        save_resp = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"analytics": True}, "consentMethod": "banner"},
+        )
+        assert save_resp.status_code == 200
+        save_body = await save_resp.get_json()
+        assert save_body["data"]["version"] == "1.0"
+        assert save_body["data"]["requiresUpdate"] is False
+
+        get_resp = await client.get("/api/v1/cookie")
+        assert get_resp.status_code == 200
+        get_body = await get_resp.get_json()
+        assert get_body["data"]["version"] == "1.0"
+        assert get_body["data"]["requiresUpdate"] is False
+
+    async def test_reconsent_after_policy_bump_updates_version_and_expiry(
+        self, client: Any, privacy_db: Any
+    ) -> None:
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        first = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"functional": True}, "consentMethod": "banner"},
+        )
+        first_body = await first.get_json()
+        consent_id = first_body["data"]["consentId"]
+
+        # Bump active policy to 2.0 and push expires_at back so re-consent refreshes both.
+        bump = await client.post(
+            "/api/v1/cookie/policy",
+            headers=_admin_headers(),
+            json={"version": "2.0", "content": "v2 text"},
+        )
+        assert bump.status_code == 201
+        past = datetime.now(UTC) - timedelta(days=5)
+        dal(dal.cookie_consent.consent_id == consent_id).update(expires_at=past)
+        dal.commit()
+
+        stale = await (await client.get("/api/v1/cookie")).get_json()
+        assert stale["data"]["version"] == "1.0"
+        assert stale["data"]["requiresUpdate"] is True
+
+        resave = await client.post(
+            "/api/v1/cookie",
+            json={
+                "preferences": {"functional": True, "analytics": True},
+                "consentMethod": "banner",
+            },
+        )
+        assert resave.status_code == 200
+        resave_body = await resave.get_json()
+        assert resave_body["data"]["consentId"] == consent_id
+        assert resave_body["data"]["version"] == "2.0"
+        parsed_expires = datetime.fromisoformat(resave_body["data"]["expiresAt"])
+        if parsed_expires.tzinfo is None:
+            parsed_expires = parsed_expires.replace(tzinfo=UTC)
+        assert parsed_expires > datetime.now(UTC)
+
+        fresh = await (await client.get("/api/v1/cookie")).get_json()
+        assert fresh["data"]["version"] == "2.0"
+        assert fresh["data"]["requiresUpdate"] is False
+
+    async def test_expired_consent_requires_update(self, client: Any, privacy_db: Any) -> None:
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        saved = await (
+            await client.post("/api/v1/cookie", json={"preferences": {"functional": True}})
+        ).get_json()
+        consent_id = saved["data"]["consentId"]
+        dal(dal.cookie_consent.consent_id == consent_id).update(
+            expires_at=datetime.now(UTC) - timedelta(days=1)
+        )
+        dal.commit()
+
+        get_body = await (await client.get("/api/v1/cookie")).get_json()
+        assert get_body["data"]["consentId"] == consent_id
+        assert get_body["data"]["requiresUpdate"] is True
+
+    async def test_anonymous_consent_carries_over_on_login_and_isolates_other_users(
+        self, app: Quart, privacy_db: Any
+    ) -> None:
+        anon_client = app.test_client()
+        saved = await (
+            await anon_client.post("/api/v1/cookie", json={"preferences": {"functional": True}})
+        ).get_json()
+        anon_id = saved["data"]["consentId"]
+
+        # User 20 logs in with the pre-login anonymous cookie: reads it, then claims it.
+        user20 = app.test_client()
+        user20_cookie = {"Cookie": f"waddlebot_consent_id={anon_id}"}
+        pre_claim = await (
+            await user20.get("/api/v1/cookie", headers={**_headers(20), **user20_cookie})
+        ).get_json()
+        assert pre_claim["data"]["consentId"] == anon_id
+        assert pre_claim["data"]["userId"] is None
+        assert pre_claim["data"]["preferences"]["functional"] is True
+
+        claimed = await (
+            await user20.post(
+                "/api/v1/cookie",
+                headers={**_headers(20), **user20_cookie},
+                json={"preferences": {"functional": True, "analytics": True}},
+            )
+        ).get_json()
+        assert claimed["data"]["consentId"] == anon_id
+        assert claimed["data"]["userId"] == 20
+
+        # A different authenticated user presenting user 20's cookie cannot read or overwrite it.
+        user21 = app.test_client()
+        user21_get = await (
+            await user21.get("/api/v1/cookie", headers={**_headers(21), **user20_cookie})
+        ).get_json()
+        assert user21_get["data"]["consentId"] is None
+
+        user21_post = await (
+            await user21.post(
+                "/api/v1/cookie",
+                headers={**_headers(21), **user20_cookie},
+                json={"preferences": {"marketing": True}},
+            )
+        ).get_json()
+        assert user21_post["data"]["consentId"] != anon_id
+        assert user21_post["data"]["userId"] == 21
+
+        # An anonymous caller presenting user 20's cookie also gets a fresh row instead of mutating.
+        other_anon = app.test_client()
+        other_anon_post = await (
+            await other_anon.post(
+                "/api/v1/cookie",
+                headers=user20_cookie,
+                json={"preferences": {"functional": False}},
+            )
+        ).get_json()
+        assert other_anon_post["data"]["consentId"] != anon_id
+        assert other_anon_post["data"]["userId"] is None
+
+        row20 = privacy_db.dal(privacy_db.dal.cookie_consent.consent_id == anon_id).select().first()
+        assert row20.user_id == 20
+        assert row20.preferences["functional"] is True
+        assert row20.preferences["analytics"] is True

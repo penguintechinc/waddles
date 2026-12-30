@@ -19,7 +19,14 @@ import CookiePreferencesModal from '../../components/CookiePreferencesModal';
 import * as consentContext from '../../contexts/CookieConsentContext';
 
 vi.mock('../../services/api', () => ({
-  default: { get: vi.fn().mockResolvedValue({ data: { success: true, policy: { version: '1.0' } } }) },
+  default: {
+    get: vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        data: { version: '1.0.0', effective_date: '2026-08-26T12:00:00Z' },
+      },
+    }),
+  },
 }));
 
 const REAL_COOKIES = ['wb_session', 'waddlebot_consent_id', 'wb_sso_bind'];
@@ -86,6 +93,12 @@ describe('CookiePolicy specific-cookies table', () => {
     await renderPolicy();
     expect(screen.getByText(/does not set analytics cookies/i)).toHaveTextContent(/PostHog/);
     expect(screen.getByText(/does not set analytics cookies/i)).toHaveTextContent(/no cookie is set/i);
+  });
+
+  it('renders policy version and effective date from the nested API envelope', async () => {
+    await renderPolicy();
+    expect(screen.getByText('1.0.0')).toBeInTheDocument();
+    expect(screen.getByText(/August 26, 2026/)).toBeInTheDocument();
   });
 });
 

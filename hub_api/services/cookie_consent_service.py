@@ -144,6 +144,16 @@ async def get_or_create_consent(
             orderby=~dal.cookie_consent.updated_at,
             limitby=(0, 1),
         )
+        if not rows and consent_id:
+            # Carry over anonymous pre-login consent without exposing another user's record.
+            rows = await async_dal.select_async(
+                dal(
+                    (dal.cookie_consent.consent_id == consent_id)
+                    & (dal.cookie_consent.user_id == None)  # noqa: E711
+                ),
+                orderby=~dal.cookie_consent.updated_at,
+                limitby=(0, 1),
+            )
     elif consent_id:
         rows = await async_dal.select_async(
             dal(dal.cookie_consent.consent_id == consent_id),
@@ -156,6 +166,12 @@ async def get_or_create_consent(
     if not rows:
         return None
     row = rows[0]
+    is_expired = False
+    if row.expires_at is not None:
+        expires_at = row.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        is_expired = expires_at <= datetime.now(UTC)
     return ConsentRecord(
         consent_id=row.consent_id,
         user_id=row.user_id,
@@ -164,7 +180,7 @@ async def get_or_create_consent(
         consented_at=_iso(row.consented_at),
         expires_at=_iso(row.expires_at),
         updated_at=_iso(row.updated_at),
-        requires_update=row.consent_version != current_version,
+        requires_update=(row.consent_version != current_version) or is_expired,
     )
 
 
@@ -194,13 +210,23 @@ async def save_consent(
     expires_at = now + timedelta(days=365)
 
     existing = await async_dal.select_async(dal(dal.cookie_consent.consent_id == final_consent_id))
+    # Never overwrite another user's consent row (or an authenticated row from an anonymous call).
+    if existing and existing[0].user_id is not None and existing[0].user_id != user_id:
+        final_consent_id = str(uuid4())
+        existing = []
     if existing:
         previous = dict(existing[0].preferences or {})
         merged = merge_preferences(previous, preferences)
 
         def _write(d: Any) -> None:
             d(d.cookie_consent.consent_id == final_consent_id).update(
-                user_id=user_id, preferences=merged, updated_at=now
+                user_id=user_id,
+                preferences=merged,
+                consent_version=version,
+                consent_method=consent_method,
+                consented_at=now,
+                updated_at=now,
+                expires_at=expires_at,
             )
     else:
         previous = None
@@ -474,6 +500,12 @@ async def get_current_policy(async_dal: Any, dal: Any) -> PolicyRecord | None:
         effective_date=_iso(row.effective_date),
         created_at=_iso(row.created_at),
     )
+
+
+async def get_active_policy_version(async_dal: Any, dal: Any, *, default: str) -> str:
+    """Return the active DB policy version, falling back to `default` if none is seeded."""
+    policy = await get_current_policy(async_dal, dal)
+    return policy.version if policy is not None and policy.version else default
 
 
 async def get_policy_history(

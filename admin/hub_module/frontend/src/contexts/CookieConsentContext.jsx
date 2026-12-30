@@ -61,6 +61,7 @@ export function CookieConsentProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [consentId, setConsentId] = useState(null);
+  const [policyVersion, setPolicyVersion] = useState(DEFAULT_CONSENT.consent_version);
 
   // Load consent from localStorage or API on mount
   useEffect(() => {
@@ -69,18 +70,35 @@ export function CookieConsentProvider({ children }) {
         setLoading(true);
         setError(null);
 
-        // Get current policy version from server
-        const policyResponse = await api.get('/api/v1/cookie/policy');
-        const currentVersion = policyResponse.data?.version || '1.0';
+        // Fetch current policy version separately so a 404 (unseeded policy table)
+        // does not prevent loading a visitor's stored consent record.
+        let currentVersion = null;
+        try {
+          const policyResponse = await api.get('/api/v1/cookie/policy');
+          currentVersion =
+            policyResponse.data?.data?.version ||
+            policyResponse.data?.version ||
+            null;
+          if (currentVersion) {
+            setPolicyVersion(currentVersion);
+          }
+        } catch (policyErr) {
+          console.warn('[CookieConsent] Policy load failed', { reason: policyErr.message });
+        }
 
         // Check localStorage for existing consent
-        const storedConsent = localStorage.getItem('cookie_consent');
+        let parsedConsent = null;
+        try {
+          const storedConsent = localStorage.getItem('cookie_consent');
+          if (storedConsent) {
+            parsedConsent = JSON.parse(storedConsent);
+          }
+        } catch (storageErr) {
+          console.warn('[CookieConsent] Invalid stored consent', { reason: storageErr.message });
+        }
 
-        if (storedConsent) {
-          const parsedConsent = JSON.parse(storedConsent);
-
-          // Check if consent is still valid (version matches)
-          if (parsedConsent.consent_version === currentVersion) {
+        if (parsedConsent) {
+          if (!currentVersion || parsedConsent.consent_version === currentVersion) {
             setConsent(parsedConsent);
             setShowBanner(false);
           } else {
@@ -96,11 +114,31 @@ export function CookieConsentProvider({ children }) {
         // the waddlebot_consent_id cookie, so this is not gated on a token.
         try {
           const userConsentResponse = await api.get('/api/v1/cookie');
-          const serverConsent = fromApiConsent(userConsentResponse.data?.data);
-          if (serverConsent) {
-            setConsent(serverConsent);
-            setConsentId(userConsentResponse.data?.data?.consentId ?? null);
-            setShowBanner(serverConsent.consent_version !== currentVersion);
+          const serverData = userConsentResponse.data?.data;
+          if (!currentVersion && serverData?.version) {
+            currentVersion = serverData.version;
+            setPolicyVersion(serverData.version);
+          }
+          const hasRecordedConsent = Boolean(serverData?.consentId || serverData?.consentedAt);
+          if (hasRecordedConsent) {
+            const serverConsent = fromApiConsent(serverData);
+            if (serverConsent) {
+              setConsent(serverConsent);
+              setConsentId(serverData.consentId ?? null);
+              localStorage.setItem('cookie_consent', JSON.stringify(serverConsent));
+              const needsUpdate =
+                Boolean(serverData.requiresUpdate) ||
+                (Boolean(currentVersion) && serverConsent.consent_version !== currentVersion);
+              setShowBanner(needsUpdate);
+            }
+          } else if (serverData?.gpcApplied) {
+            setConsent((prev) => ({
+              ...DEFAULT_CONSENT,
+              ...prev,
+              essential_cookies: true,
+              do_not_sell: true,
+              marketing_cookies: false,
+            }));
           }
         } catch (err) {
           console.warn('[CookieConsent] Load failed', { reason: err.message });
@@ -133,15 +171,18 @@ export function CookieConsentProvider({ children }) {
         '/api/v1/cookie',
         toApiPayload(newConsent, consentMethod),
       );
-      const saved = response.data?.data;
+      const saved = response.data?.data ?? null;
       if (saved?.consentId) {
         setConsentId(saved.consentId);
       }
-      return true;
+      if (saved?.version) {
+        setPolicyVersion(saved.version);
+      }
+      return { ok: true, saved };
     } catch (err) {
       console.error('[CookieConsent] Save failed', { consentMethod, reason: err.message });
       setError('Your cookie preferences could not be saved. Please try again.');
-      return false;
+      return { ok: false, saved: null };
     }
   }, []);
 
@@ -160,19 +201,27 @@ export function CookieConsentProvider({ children }) {
         // sharing stays off while the opt-out stands.
         marketing_cookies: !consent?.do_not_sell,
         do_not_sell: Boolean(consent?.do_not_sell),
+        consent_version: policyVersion,
       };
 
-      await persistConsent(newConsent, 'banner');
+      const result = await persistConsent(newConsent, 'banner');
+      if (!result.ok) {
+        return;
+      }
 
+      const persistedConsent = {
+        ...newConsent,
+        consent_version: result.saved?.version ?? newConsent.consent_version,
+      };
       // Save to localStorage
-      localStorage.setItem('cookie_consent', JSON.stringify(newConsent));
-      setConsent(newConsent);
+      localStorage.setItem('cookie_consent', JSON.stringify(persistedConsent));
+      setConsent(persistedConsent);
       setShowBanner(false);
     } catch (err) {
       console.error('Error accepting all cookies:', err);
       setError(err.message);
     }
-  }, [persistConsent, consent]);
+  }, [persistConsent, consent, policyVersion]);
 
   /**
    * Reject all non-essential cookies
@@ -185,19 +234,28 @@ export function CookieConsentProvider({ children }) {
         functional_cookies: false,
         analytics_cookies: false,
         marketing_cookies: false,
+        do_not_sell: Boolean(consent?.do_not_sell),
+        consent_version: policyVersion,
       };
 
-      await persistConsent(newConsent, 'banner');
+      const result = await persistConsent(newConsent, 'banner');
+      if (!result.ok) {
+        return;
+      }
 
+      const persistedConsent = {
+        ...newConsent,
+        consent_version: result.saved?.version ?? newConsent.consent_version,
+      };
       // Save to localStorage
-      localStorage.setItem('cookie_consent', JSON.stringify(newConsent));
-      setConsent(newConsent);
+      localStorage.setItem('cookie_consent', JSON.stringify(persistedConsent));
+      setConsent(persistedConsent);
       setShowBanner(false);
     } catch (err) {
       console.error('Error rejecting non-essential cookies:', err);
       setError(err.message);
     }
-  }, [persistConsent]);
+  }, [persistConsent, consent, policyVersion]);
 
   /**
    * Save custom preference selections
@@ -209,20 +267,28 @@ export function CookieConsentProvider({ children }) {
         ...DEFAULT_CONSENT,
         ...preferences,
         essential_cookies: true, // Essential is always required
+        consent_version: policyVersion,
       };
 
-      await persistConsent(newConsent, 'preferences');
+      const result = await persistConsent(newConsent, 'preferences');
+      if (!result.ok) {
+        return;
+      }
 
+      const persistedConsent = {
+        ...newConsent,
+        consent_version: result.saved?.version ?? newConsent.consent_version,
+      };
       // Save to localStorage
-      localStorage.setItem('cookie_consent', JSON.stringify(newConsent));
-      setConsent(newConsent);
+      localStorage.setItem('cookie_consent', JSON.stringify(persistedConsent));
+      setConsent(persistedConsent);
       setShowBanner(false);
       setShowPreferences(false);
     } catch (err) {
       console.error('Error saving preferences:', err);
       setError(err.message);
     }
-  }, [persistConsent]);
+  }, [persistConsent, policyVersion]);
 
   /**
    * Set the CCPA/CPRA "Do Not Sell or Share" opt-out.
@@ -238,17 +304,25 @@ export function CookieConsentProvider({ children }) {
         essential_cookies: true,
         do_not_sell: Boolean(optedOut),
         marketing_cookies: optedOut ? false : Boolean(consent?.marketing_cookies),
+        consent_version: policyVersion,
       };
 
-      await persistConsent(newConsent, 'do_not_sell');
+      const result = await persistConsent(newConsent, 'do_not_sell');
+      if (!result.ok) {
+        return;
+      }
 
-      localStorage.setItem('cookie_consent', JSON.stringify(newConsent));
-      setConsent(newConsent);
+      const persistedConsent = {
+        ...newConsent,
+        consent_version: result.saved?.version ?? newConsent.consent_version,
+      };
+      localStorage.setItem('cookie_consent', JSON.stringify(persistedConsent));
+      setConsent(persistedConsent);
     } catch (err) {
       console.error('[CookieConsent] Opt-out failed', { reason: err.message });
       setError(err.message);
     }
-  }, [consent, persistConsent]);
+  }, [consent, persistConsent, policyVersion]);
 
   /**
    * Open the preferences modal
