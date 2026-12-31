@@ -47,6 +47,7 @@ from typing import Any, cast
 
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, Response, current_app, jsonify, request
+from quart_schema import validate_response
 
 from services import github_sync_service as svc
 from services.community_authz import (
@@ -56,6 +57,7 @@ from services.community_authz import (
 )
 from services.community_public_id import lookup_public_ids
 from services.current_user import get_current_user_id
+from services.dto_response import jsonify_dto
 from services.errors import ApiError, bad_request, not_found
 from services.scope_registry import SCOPE_GITHUB_MANAGE
 
@@ -65,6 +67,9 @@ github_sync_webhook_bp = Blueprint(
     "v1_github_sync_webhook", __name__, url_prefix="/api/v1/github-sync"
 )
 github_sync_admin_bp = Blueprint("v1_github_sync_admin", __name__, url_prefix="/api/v1")
+github_sync_vendor_bp = Blueprint(
+    "v1_github_sync_vendor", __name__, url_prefix="/api/v1/marketplace/vendor/github-sync"
+)
 
 
 def _dal() -> tuple[Any, Any]:
@@ -389,4 +394,172 @@ def _connection_dict(c: svc.RepoConnection, public_ids: dict[int, str]) -> dict[
     )
 
 
-BLUEPRINTS: list[Blueprint] = [github_sync_webhook_bp, github_sync_admin_bp]
+@dataclass(slots=True, frozen=True)
+class VendorRepoConnectionDTO:
+    """Wire shape of a vendor-owned GitHub connection (never exposes raw/encrypted tokens)."""
+
+    id: int
+    repoOwner: str
+    repoName: str
+    authType: str
+    syncMode: str
+    defaultLabels: list[str]
+    autoClose: bool
+    status: str
+    isActive: bool
+    tokenMasked: str
+    webhookSecretSet: bool
+    lastSynced: str | None
+    webhookSecret: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class VendorRepoConnectionListResponse:
+    """Response DTO for listing vendor GitHub connections."""
+
+    success: bool
+    connections: list[VendorRepoConnectionDTO]
+
+
+@dataclass(slots=True, frozen=True)
+class VendorRepoConnectionResponse:
+    """Response DTO for creating/updating a vendor GitHub connection."""
+
+    success: bool
+    connection: VendorRepoConnectionDTO
+
+
+@dataclass(slots=True, frozen=True)
+class VendorRepoConnectionTestResponse:
+    """Response DTO for testing a vendor GitHub connection."""
+
+    success: bool
+    ok: bool
+    statusCode: int
+    message: str
+
+
+@dataclass(slots=True, frozen=True)
+class VendorMessageResponse:
+    """Response DTO for vendor GitHub connection deletion."""
+
+    success: bool
+    message: str
+
+
+@github_sync_vendor_bp.route("/connections", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(VendorRepoConnectionListResponse)
+async def list_vendor_connections() -> (
+    VendorRepoConnectionListResponse | tuple[dict[str, object], int]
+):
+    """List the signed-in vendor's GitHub sync connections."""
+    async_dal, dal = _dal()
+    try:
+        user_id = get_current_user_id(request)
+        items = await svc.list_vendor_repo_connections(async_dal, dal, vendor_id=user_id)
+    except ApiError as exc:
+        return _err(exc)
+    return VendorRepoConnectionListResponse(
+        success=True,
+        connections=[VendorRepoConnectionDTO(**item) for item in items],
+    )
+
+
+@github_sync_vendor_bp.route("/connections", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+async def create_vendor_connection() -> tuple[Response, int] | tuple[dict[str, object], int]:
+    """Create a vendor-owned GitHub sync connection (secret revealed once)."""
+    payload = await request.get_json(silent=True) or {}
+    async_dal, dal = _dal()
+    try:
+        user_id = get_current_user_id(request)
+        item = await svc.create_vendor_repo_connection(
+            async_dal,
+            dal,
+            vendor_id=user_id,
+            repo_owner=str(payload.get("repoOwner") or payload.get("repo_owner") or ""),
+            repo_name=str(payload.get("repoName") or payload.get("repo_name") or ""),
+            auth_type=str(payload.get("authType") or payload.get("auth_type") or ""),
+            token=str(payload.get("token") or ""),
+            sync_mode=str(payload.get("syncMode") or payload.get("sync_mode") or "tickets_only"),
+            default_labels=payload.get("defaultLabels") or payload.get("default_labels") or [],
+            auto_close=bool(
+                payload.get("autoClose", payload.get("auto_close_on_github_close", False))
+            ),
+        )
+    except ApiError as exc:
+        return _err(exc)
+    return jsonify_dto(
+        VendorRepoConnectionResponse(success=True, connection=VendorRepoConnectionDTO(**item)),
+        201,
+    )
+
+
+@github_sync_vendor_bp.route("/connections/<connection_id>", methods=["PUT"])
+@tenant_middleware  # type: ignore[misc]
+async def update_vendor_connection(
+    connection_id: str,
+) -> tuple[Response, int] | tuple[dict[str, object], int]:
+    """Update a vendor-owned GitHub sync connection."""
+    try:
+        cid = int(connection_id)
+    except ValueError:
+        return _err(bad_request("Invalid connection ID"))
+    payload = await request.get_json(silent=True) or {}
+    async_dal, dal = _dal()
+    try:
+        user_id = get_current_user_id(request)
+        item = await svc.update_vendor_repo_connection(
+            async_dal, dal, vendor_id=user_id, connection_id=cid, payload=payload
+        )
+    except ApiError as exc:
+        return _err(exc)
+    return jsonify_dto(
+        VendorRepoConnectionResponse(success=True, connection=VendorRepoConnectionDTO(**item))
+    )
+
+
+@github_sync_vendor_bp.route("/connections/<connection_id>", methods=["DELETE"])
+@tenant_middleware  # type: ignore[misc]
+async def delete_vendor_connection(
+    connection_id: str,
+) -> tuple[Response, int] | tuple[dict[str, object], int]:
+    """Delete a vendor-owned GitHub sync connection."""
+    try:
+        cid = int(connection_id)
+    except ValueError:
+        return _err(bad_request("Invalid connection ID"))
+    async_dal, dal = _dal()
+    try:
+        user_id = get_current_user_id(request)
+        await svc.delete_vendor_repo_connection(
+            async_dal, dal, vendor_id=user_id, connection_id=cid
+        )
+    except ApiError as exc:
+        return _err(exc)
+    return jsonify_dto(VendorMessageResponse(success=True, message="Connection deleted"))
+
+
+@github_sync_vendor_bp.route("/connections/<connection_id>/test", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+async def test_vendor_connection(
+    connection_id: str,
+) -> tuple[Response, int] | tuple[dict[str, object], int]:
+    """Test a vendor-owned GitHub sync connection against `api.github.com`."""
+    try:
+        cid = int(connection_id)
+    except ValueError:
+        return _err(bad_request("Invalid connection ID"))
+    async_dal, dal = _dal()
+    try:
+        user_id = get_current_user_id(request)
+        result = await svc.test_vendor_repo_connection(
+            async_dal, dal, vendor_id=user_id, connection_id=cid
+        )
+    except ApiError as exc:
+        return _err(exc)
+    return jsonify_dto(VendorRepoConnectionTestResponse(success=True, **result))
+
+
+BLUEPRINTS: list[Blueprint] = [github_sync_webhook_bp, github_sync_admin_bp, github_sync_vendor_bp]

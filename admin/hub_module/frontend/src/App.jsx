@@ -268,7 +268,7 @@ function App() {
         <Route path="/communities" element={<CommunitiesPage />} />
         <Route path="/communities/:id" element={<CommunityPublicPage />} />
         <Route path="/live" element={<LiveStreamsPage />} />
-        <Route path="/users/:userId" element={<ServedFeature feature="member-profile"><UserPublicProfile /></ServedFeature>} />
+        <Route path="/users/:userId" element={<UserPublicProfile />} />
         <Route
           path="/secret"
           element={
@@ -341,13 +341,13 @@ function App() {
 
         {/* Vendor dashboard routes (authenticated vendors) */}
         <Route path="/vendor/dashboard" element={<VendorDashboard />} />
-        <Route path="/vendor/submissions" element={<ServedFeature feature="vendor-submissions"><VendorSubmissions /></ServedFeature>} />
+        <Route path="/vendor/submissions" element={<VendorSubmissions />} />
         <Route path="/vendor/request" element={<VendorRequest />} />
         <Route path="/vendor/modules" element={<VendorModules />} />
         <Route path="/vendor/analytics" element={<VendorAnalytics />} />
         <Route path="/vendor/discount-codes" element={<VendorDiscountCodes />} />
         <Route path="/vendor/settings" element={<VendorSettings />} />
-        <Route path="/vendor/github-sync" element={<ServedFeature feature="vendor-github-sync"><VendorGithubSync /></ServedFeature>} />
+        <Route path="/vendor/github-sync" element={<VendorGithubSync />} />
       </Route>
 
       {/* Admin routes (community admin) */}
@@ -374,7 +374,7 @@ function App() {
         <Route path="/admin/:communityId/premium" element={<AdminCommunityPremium />} />
         <Route path="/admin/:communityId/stream-overlays" element={<AdminStreamOverlays />} />
         <Route path="/admin/:communityId/domains" element={<AdminDomains />} />
-        <Route path="/admin/:communityId/servers" element={<ServedFeature feature="linked-servers"><AdminServers /></ServedFeature>} />
+        <Route path="/admin/:communityId/servers" element={<AdminServers />} />
         <Route path="/admin/:communityId/connected-platforms" element={<ServedFeature feature="community-oauth-credentials"><AdminConnectedPlatforms /></ServedFeature>} />
         <Route path="/admin/:communityId/mirror-groups" element={<AdminMirrorGroups />} />
         <Route path="/admin/:communityId/leaderboard" element={<AdminLeaderboardConfig />} />
@@ -413,7 +413,7 @@ function App() {
         <Route path="/admin/:communityId/rcon" element={<AdminRconServers />} />
         <Route path="/admin/:communityId/tokens" element={<AdminCommunityTokens />} />
         <Route path="/admin/:communityId/commands" element={<AdminCommands />} />
-        <Route path="/admin/:communityId/platform-settings" element={<ServedFeature feature="linked-servers"><AdminPlatformSettings /></ServedFeature>} />
+        <Route path="/admin/:communityId/platform-settings" element={<AdminPlatformSettings />} />
         <Route path="/admin/:communityId/interaction-channels" element={<AdminInteractionChannels />} />
         <Route path="/admin/:communityId/roles" element={<AdminCommunityRoles />} />
         <Route path="/admin/:communityId/members/:userId/analytics" element={<AdminMemberAnalytics />} />
@@ -471,8 +471,8 @@ function App() {
         <Route path="/superadmin/vendor-requests" element={<SuperAdminVendorRequests />} />
         <Route path="/superadmin/users" element={<SuperAdminUsers />} />
         <Route path="/superadmin/platform-config" element={<SuperAdminPlatformConfig />} />
-        <Route path="/superadmin/software-discovery" element={<ServedFeature feature="software-discovery"><SuperAdminSoftwareDiscovery /></ServedFeature>} />
-        <Route path="/superadmin/services" element={<ServedFeature feature="service-discovery"><SuperAdminServiceDiscovery /></ServedFeature>} />
+        <Route path="/superadmin/software-discovery" element={<SuperAdminSoftwareDiscovery />} />
+        <Route path="/superadmin/services" element={<SuperAdminServiceDiscovery />} />
         <Route path="/superadmin/analytics" element={<SuperAdminAnalytics />} />
         <Route path="/superadmin/tenants" element={<SuperAdminTenants />} />
         <Route path="/superadmin/marketplace-settings" element={<SuperAdminMarketplaceSettings />} />

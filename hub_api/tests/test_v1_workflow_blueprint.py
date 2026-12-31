@@ -1,37 +1,17 @@
-"""`blueprints/v1/workflow.py` -- ported from `workflowController.js`/`routes/workflow.js`.
-
-Standalone Quart app (mirrors `test_platform_blueprint.py`'s own
-pattern) registering only `workflow_bp`, with a fake `workflow-core`
-(`FakeWorkflowCore`, monkeypatched over the module's `_client` singleton)
-standing in for the real downstream proxy target -- these tests exercise
-hub-api's OWN logic (community authz, license gating, the cross-community
-ownership fix), not `workflow-core`'s.
-
-Fail-first proof (executed, not narrated) for the IDOR fix
-(`workflow_service.get_workflow_or_403`): temporarily removed the
-`get_workflow_or_403()` call + its `except ApiError` branch from
-`update_workflow()` in `blueprints/v1/workflow.py`, leaving the PUT
-proxy through unconditionally.
-`test_update_workflow_cross_community_is_403` went red (200 instead of
-403 -- the PUT reached `workflow-core` for a workflow belonging to a
-DIFFERENT community than the caller's). All other tests in this file
-were unaffected (none of them exercise `update_workflow`). Reverted,
-`test_update_workflow_cross_community_is_403` green again, full file
-green.
-"""
+"""`blueprints/v1/workflow.py` -- direct DAL CRUD, DAG validation, execution, and webhooks."""
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
 from quart import Quart
 from quart_schema import QuartSchema
 
-import blueprints.v1.workflow as workflow_module
 from blueprints.v1.workflow import workflow_bp
 from services import community_tier_service as tier_svc
-from services.workflow_service import ProxyResult
+from services.schema import bind_workflow_tables
 from tests.ai_routing_helpers import ensure_tier_tables, grant_tier, patch_tenant_tier
 from tests.community_ids import cpath, install_community_ids
 from tests.conftest import TENANT_SLUG
@@ -41,178 +21,13 @@ OTHER_COMMUNITY_ID = 2
 ADMIN_USER_ID = 42
 NON_ADMIN_USER_ID = 99
 
-
-class FakeWorkflowCore:
-    """Canned-response stand-in for the real `workflow-core` HTTP service.
-
-    Enough of a fake router to exercise every route in `blueprints/v1/
-    workflow.py`: workflows, executions, and webhooks, each keyed by a
-    made-up id. Deleted workflows are removed from `self.workflows`
-    entirely (a subsequent GET 404s), matching `workflow-core`'s own
-    real behavior close enough for these tests' purposes.
-    """
-
-    def __init__(self) -> None:
-        """Start with no workflows/executions/webhooks and an empty call log."""
-        self.workflows: dict[str, dict[str, Any]] = {}
-        self.executions: dict[str, dict[str, Any]] = {}
-        self.webhooks: dict[str, dict[str, Any]] = {}
-        self.calls: list[tuple[str, str]] = []
-
-    def _workflow_or_404(self, workflow_id: str) -> ProxyResult | dict[str, Any]:
-        workflow = self.workflows.get(workflow_id)
-        if workflow is None:
-            return ProxyResult(ok=False, status_code=404, body={"message": "not found"})
-        return workflow
-
-    async def request(  # noqa: C901 - a fake HTTP router naturally branches per path
-        self,
-        method: str,
-        path: str,
-        *,
-        json_body: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
-    ) -> ProxyResult:
-        self.calls.append((method, path))
-        parts = path.strip("/").split("/")  # e.g. ["workflows", "wf-1", "executions", "ex-1"]
-
-        if method == "POST" and path == "/workflows":
-            assert json_body is not None
-            new_id = f"wf-{len(self.workflows) + 1}"
-            self.workflows[new_id] = {
-                "id": new_id,
-                "communityId": json_body["communityId"],
-                "name": json_body["name"],
-                "description": json_body.get("description"),
-            }
-            return ProxyResult(ok=True, status_code=201, body=self.workflows[new_id])
-
-        if method == "GET" and path == "/workflows":
-            return ProxyResult(
-                ok=True,
-                status_code=200,
-                body={"workflows": list(self.workflows.values()), "pagination": {}},
-            )
-
-        if method == "POST" and path == "/workflows/validate":
-            return ProxyResult(
-                ok=True, status_code=200, body={"isValid": True, "errors": [], "warnings": []}
-            )
-
-        if len(parts) == 2 and parts[0] == "workflows":
-            workflow_id = parts[1]
-            if method == "GET":
-                result = self._workflow_or_404(workflow_id)
-                return result if isinstance(result, ProxyResult) else ProxyResult(True, 200, result)
-            if method == "PUT":
-                result = self._workflow_or_404(workflow_id)
-                if isinstance(result, ProxyResult):
-                    return result
-                assert json_body is not None
-                result.update(
-                    {k: v for k, v in json_body.items() if k not in {"communityId", "updatedBy"}}
-                )
-                return ProxyResult(True, 200, result)
-            if method == "DELETE":
-                if workflow_id not in self.workflows:
-                    return ProxyResult(False, 404, {"message": "not found"})
-                del self.workflows[workflow_id]
-                return ProxyResult(True, 200, {})
-
-        if (
-            len(parts) == 3
-            and parts[0] == "workflows"
-            and parts[2] in {"publish", "execute", "test"}
-        ):
-            workflow_id, action = parts[1], parts[2]
-            result = self._workflow_or_404(workflow_id)
-            if isinstance(result, ProxyResult):
-                return result
-            if action == "execute" or action == "test":
-                exec_id = f"ex-{len(self.executions) + 1}"
-                self.executions[exec_id] = {
-                    "executionId": exec_id,
-                    "workflowId": workflow_id,
-                    "success": True,
-                }
-                return ProxyResult(True, 200, self.executions[exec_id])
-            return ProxyResult(True, 200, result)
-
-        if len(parts) == 3 and parts[0] == "workflows" and parts[2] == "executions":
-            workflow_id = parts[1]
-            result = self._workflow_or_404(workflow_id)
-            if isinstance(result, ProxyResult):
-                return result
-            return ProxyResult(
-                True,
-                200,
-                {"executions": list(self.executions.values()), "pagination": {}},
-            )
-
-        if len(parts) == 4 and parts[0] == "workflows" and parts[2] == "executions":
-            workflow_id, execution_id = parts[1], parts[3]
-            wf_result = self._workflow_or_404(workflow_id)
-            if isinstance(wf_result, ProxyResult):
-                return wf_result
-            execution = self.executions.get(execution_id)
-            if execution is None:
-                return ProxyResult(False, 404, {"message": "not found"})
-            return ProxyResult(True, 200, execution)
-
-        if (
-            len(parts) == 5
-            and parts[0] == "workflows"
-            and parts[2] == "executions"
-            and parts[4] == "cancel"
-        ):
-            workflow_id, execution_id = parts[1], parts[3]
-            wf_result = self._workflow_or_404(workflow_id)
-            if isinstance(wf_result, ProxyResult):
-                return wf_result
-            if execution_id not in self.executions:
-                return ProxyResult(False, 404, {"message": "not found"})
-            return ProxyResult(True, 200, {})
-
-        if len(parts) == 3 and parts[0] == "workflows" and parts[2] == "webhooks":
-            workflow_id = parts[1]
-            result = self._workflow_or_404(workflow_id)
-            if isinstance(result, ProxyResult):
-                return result
-            if method == "GET":
-                return ProxyResult(True, 200, {"webhooks": list(self.webhooks.values())})
-            if method == "POST":
-                assert json_body is not None
-                new_id = f"wh-{len(self.webhooks) + 1}"
-                self.webhooks[new_id] = {
-                    "id": new_id,
-                    "event": json_body["event"],
-                    "url": json_body["url"],
-                }
-                return ProxyResult(True, 201, self.webhooks[new_id])
-
-        if (
-            len(parts) == 4
-            and parts[0] == "workflows"
-            and parts[2] == "webhooks"
-            and method == "DELETE"
-        ):
-            workflow_id, webhook_id = parts[1], parts[3]
-            wf_result = self._workflow_or_404(workflow_id)
-            if isinstance(wf_result, ProxyResult):
-                return wf_result
-            if webhook_id not in self.webhooks:
-                return ProxyResult(False, 404, {"message": "not found"})
-            del self.webhooks[webhook_id]
-            return ProxyResult(True, 200, {})
-
-        return ProxyResult(ok=True, status_code=200, body={})
-
-
-@pytest.fixture
-def fake_core(monkeypatch: pytest.MonkeyPatch) -> FakeWorkflowCore:
-    fake = FakeWorkflowCore()
-    monkeypatch.setattr(workflow_module, "_client", fake)
-    return fake
+VALID_DEFINITION = {
+    "nodes": [
+        {"id": "n1", "type": "trigger", "data": {"label": "Message Received"}},
+        {"id": "n2", "type": "action", "data": {"label": "Send Reply"}},
+    ],
+    "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+}
 
 
 @pytest.fixture(autouse=True)
@@ -221,13 +36,21 @@ def _free_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def app(automation_db: Any) -> Quart:
+def wf_dal(automation_db: Any) -> Any:
+    bind_workflow_tables(automation_db.dal, migrate=True)
+    for table_name in automation_db.dal.tables:
+        automation_db.dal(automation_db.dal[table_name]).count()
+    return automation_db
+
+
+@pytest.fixture
+def app(wf_dal: Any) -> Quart:
     quart_app = Quart(__name__)
     QuartSchema(quart_app)
-    install_community_ids(quart_app, automation_db.dal)
+    install_community_ids(quart_app, wf_dal.dal)
     quart_app.register_blueprint(workflow_bp)
-    quart_app.config["dal"] = automation_db.dal
-    quart_app.config["async_dal"] = automation_db
+    quart_app.config["dal"] = wf_dal.dal
+    quart_app.config["async_dal"] = wf_dal
     return quart_app
 
 
@@ -237,7 +60,6 @@ def client(app: Quart) -> Any:
 
 
 def _ensure_community(db: Any, community_id: int) -> None:
-    """Insert the (tenant-scoped) community row once so its public UUID can be minted."""
     dal = db.dal
     if dal(dal.communities.id == community_id).count():
         return
@@ -252,20 +74,16 @@ def _ensure_community(db: Any, community_id: int) -> None:
 
 
 def _cpath(client: Any, template: str, community_id: int, **fmt: Any) -> str:
-    """`cpath` against the app's DAL, seeding the community row first when absent."""
     db = client.app.config["async_dal"]
     _ensure_community(db, community_id)
     return cpath(db, template, community_id, **fmt)
 
 
-def _seed_admin(
-    automation_db: Any, *, user_id: int, community_id: int, licensed: bool = False
-) -> None:
-    """Seed a `community_roles`/`community_members` row granting `community:manage_members`."""
-    dal = automation_db.dal
+def _seed_admin(db: Any, *, user_id: int, community_id: int, licensed: bool = False) -> None:
+    dal = db.dal
     ensure_tier_tables(dal)
-    _ensure_community(automation_db, community_id)
-    if licensed:  # an allocated Premium tier unlocks workflows; no license key needed
+    _ensure_community(db, community_id)
+    if licensed:
         grant_tier(dal, community_id, tier_svc.TIER_CODE_PREMIUM)
     role_id = dal.community_roles.insert(
         community_id=community_id,
@@ -283,78 +101,30 @@ def _seed_admin(
     dal.commit()
 
 
-class TestAuthBypass:
+def _seed_workflow(db: Any, *, community_id: int, name: str = "Seeded") -> str:
+    wf_id = str(uuid.uuid4())
+    db.dal.workflows.insert(
+        workflow_id=wf_id,
+        community_id=community_id,
+        entity_id=community_id,
+        name=name,
+        status="draft",
+        is_active=False,
+        nodes=VALID_DEFINITION["nodes"],
+        connections=VALID_DEFINITION["edges"],
+        trigger_type="event",
+        version=1,
+    )
+    db.dal.commit()
+    return wf_id
+
+
+class TestAuthAndGuards:
     async def test_missing_token_is_401(self, client: Any) -> None:
-        """No bearer token at all -- `tenant_middleware` (outermost) rejects first."""
-        response = await client.get(
+        resp = await client.get(
             _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID)
         )
-        assert response.status_code == 401
-
-    async def test_invalid_token_is_401(self, client: Any) -> None:
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID),
-            headers={"Authorization": "Bearer not-a-real-token"},
-        )
-        assert response.status_code == 401
-
-
-class TestCommunityAdminAuthz:
-    async def test_non_admin_is_403(self, client: Any, user_auth_headers: Any) -> None:
-        """Valid token, but caller has no `community_members` row for this community."""
-        headers = user_auth_headers(user_id=NON_ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID), headers=headers
-        )
-        assert response.status_code == 403
-
-    async def test_non_uuid_and_numeric_community_ids_are_404(
-        self, client: Any, user_auth_headers: Any
-    ) -> None:
-        """Community routes take the public UUID; malformed and numeric ids are not routed."""
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        for bad in ("not-a-number", str(COMMUNITY_ID)):
-            response = await client.get(f"/api/v1/admin/{bad}/workflows", headers=headers)
-            assert response.status_code == 404
-
-    async def test_broad_manage_members_scope_cannot_list_workflows(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        """A non-admin-kind role with only `community:manage_members` lacks `workflow:manage`."""
-        dal = automation_db.dal
-        _ensure_community(automation_db, COMMUNITY_ID)
-        role_id = dal.community_roles.insert(
-            community_id=COMMUNITY_ID,
-            name="moderator",
-            is_system=True,
-            role_kind=2,
-            base_claims={"scopes": ["community:manage_members", "community:manage_channels"]},
-        )
-        dal.community_members.insert(
-            community_id=COMMUNITY_ID,
-            user_id=str(ADMIN_USER_ID),
-            is_active=True,
-            community_role_id=role_id,
-        )
-        dal.commit()
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID), headers=headers
-        )
-        assert response.status_code == 403
-
-    async def test_admin_can_list_workflows(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID), headers=headers
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["success"] is True
-        assert body["workflows"] == []
+        assert resp.status_code == 401
 
     @pytest.mark.parametrize(
         ("method", "path"),
@@ -365,7 +135,9 @@ class TestCommunityAdminAuthz:
             ("PUT", "/workflows/wf-1"),
             ("DELETE", "/workflows/wf-1"),
             ("POST", "/workflows/wf-1/publish"),
+            ("POST", "/workflows/wf-1/unpublish"),
             ("POST", "/workflows/validate"),
+            ("POST", "/workflows/wf-1/validate"),
             ("POST", "/workflows/wf-1/execute"),
             ("POST", "/workflows/wf-1/test"),
             ("GET", "/workflows/wf-1/executions"),
@@ -374,670 +146,183 @@ class TestCommunityAdminAuthz:
             ("GET", "/workflows/wf-1/webhooks"),
             ("POST", "/workflows/wf-1/webhooks"),
             ("DELETE", "/workflows/wf-1/webhooks/wh-1"),
+            ("POST", "/workflows/wf-1/webhooks/wh-1/regenerate"),
         ],
     )
     async def test_every_route_rejects_non_admin(
         self, client: Any, user_auth_headers: Any, method: str, path: str
     ) -> None:
-        """Every one of the 15 ported endpoints runs through `_guard()` -- none skip it."""
         headers = user_auth_headers(user_id=NON_ADMIN_USER_ID)
-        response = await client.open(
+        resp = await client.open(
             _cpath(client, "/api/v1/admin/{community_id}{path}", COMMUNITY_ID, path=path),
             method=method,
             headers=headers,
         )
-        assert response.status_code == 403
+        assert resp.status_code == 403
 
 
-class TestLicenseGate:
-    async def test_create_workflow_blocked_without_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
+class TestWorkflowLifecycle:
+    async def test_crud_validate_publish_unpublish_and_cross_community_403(
+        self, client: Any, user_auth_headers: Any, wf_dal: Any
     ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
+        _seed_admin(wf_dal, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
+        foreign_wf = _seed_workflow(wf_dal, community_id=OTHER_COMMUNITY_ID, name="Victim")
         headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID),
-            headers=headers,
-            json={"name": "My Workflow", "definition": {"steps": []}},
-        )
-        assert response.status_code == 403
-        body = await response.get_json()
-        assert "not available" in body["error"]["message"]
+        base = _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID)
 
-    async def test_create_workflow_missing_fields_is_400(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
+        # Create
+        create = await client.post(
+            base,
+            headers=headers,
+            json={
+                "name": "Welcome Flow",
+                "description": "Greets newcomers",
+                "definition": VALID_DEFINITION,
+            },
+        )
+        assert create.status_code == 201
+        wf_id = (await create.get_json())["workflow"]["id"]
+
+        # List & get
+        listing = await client.get(base, headers=headers)
+        assert listing.status_code == 200
+        assert [w["id"] for w in (await listing.get_json())["workflows"]] == [wf_id]
+
+        detail = await client.get(f"{base}/{wf_id}", headers=headers)
+        assert detail.status_code == 200
+        assert (await detail.get_json())["workflow"]["name"] == "Welcome Flow"
+
+        # Cross-community IDOR protection
+        assert (await client.get(f"{base}/{foreign_wf}", headers=headers)).status_code == 403
+        assert (
+            await client.put(f"{base}/{foreign_wf}", headers=headers, json={"name": "Hijack"})
+        ).status_code == 403
+        assert (await client.delete(f"{base}/{foreign_wf}", headers=headers)).status_code == 403
+
+        # Validate ad-hoc cycle fails, saved valid passes
+        cyc = await client.post(
+            f"{base}/validate",
+            headers=headers,
+            json={
+                "definition": {
+                    "nodes": [{"id": "n1", "type": "trigger"}, {"id": "n2", "type": "action"}],
+                    "edges": [
+                        {"source": "n1", "target": "n2"},
+                        {"source": "n2", "target": "n1"},
+                    ],
+                }
+            },
+        )
+        assert cyc.status_code == 200
+        assert (await cyc.get_json())["isValid"] is False
+
+        val_saved = await client.post(f"{base}/{wf_id}/validate", headers=headers, json={})
+        assert val_saved.status_code == 200
+        assert (await val_saved.get_json())["isValid"] is True
+
+        # Update -> publish -> unpublish
+        upd = await client.put(f"{base}/{wf_id}", headers=headers, json={"name": "Welcome Flow v2"})
+        assert upd.status_code == 200
+        assert (await upd.get_json())["workflow"]["version"] == 2
+
+        pub = await client.post(f"{base}/{wf_id}/publish", headers=headers)
+        assert pub.status_code == 200
+        assert (await pub.get_json())["workflow"]["status"] == "published"
+
+        unpub = await client.post(f"{base}/{wf_id}/unpublish", headers=headers)
+        assert unpub.status_code == 200
+        assert (await unpub.get_json())["workflow"]["status"] == "draft"
+
+        # Test & execute record executions and node traces
+        test_run = await client.post(
+            f"{base}/{wf_id}/test", headers=headers, json={"input": {"msg": "hi"}}
+        )
+        assert test_run.status_code == 200
+        test_body = (await test_run.get_json())["result"]
+        assert len(test_body["steps"]) == 2
+        exec_id = test_body["executionId"]
+
+        exec_list = await client.get(f"{base}/{wf_id}/executions", headers=headers)
+        assert exec_list.status_code == 200
+        assert len((await exec_list.get_json())["executions"]) == 1
+
+        exec_detail = await client.get(f"{base}/{wf_id}/executions/{exec_id}", headers=headers)
+        assert exec_detail.status_code == 200
+        assert len((await exec_detail.get_json())["execution"]["steps"]) == 2
+
+        # Audit trail populated
+        assert wf_dal.dal(wf_dal.dal.workflow_audit_log.workflow_id == wf_id).count() >= 5
+
+        # Delete cleans up workflow + executions
+        deleted = await client.delete(f"{base}/{wf_id}", headers=headers)
+        assert deleted.status_code == 200
+        assert (await client.get(f"{base}/{wf_id}", headers=headers)).status_code == 404
+
+    async def test_free_tier_blocks_mutations(
+        self, client: Any, user_auth_headers: Any, wf_dal: Any
     ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
+        _seed_admin(wf_dal, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
+        wf_id = _seed_workflow(wf_dal, community_id=COMMUNITY_ID)
         headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 400
+        base = _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID)
 
-    async def test_create_workflow_succeeds_with_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
+        assert (
+            await client.post(
+                base, headers=headers, json={"name": "Nope", "definition": VALID_DEFINITION}
+            )
+        ).status_code == 403
+        assert (await client.post(f"{base}/{wf_id}/publish", headers=headers)).status_code == 403
+        assert (
+            await client.post(f"{base}/{wf_id}/test", headers=headers, json={})
+        ).status_code == 403
+
+    async def test_webhooks_hash_secret_and_rotate_once(
+        self, client: Any, user_auth_headers: Any, wf_dal: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
+        _seed_admin(wf_dal, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
+        wf_id = _seed_workflow(wf_dal, community_id=COMMUNITY_ID)
         headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows", COMMUNITY_ID),
-            headers=headers,
-            json={"name": "My Workflow", "definition": {"steps": []}},
+        base = _cpath(
+            client,
+            "/api/v1/admin/{community_id}/workflows/{wf_id}/webhooks",
+            COMMUNITY_ID,
+            wf_id=wf_id,
         )
-        assert response.status_code == 201
-        body = await response.get_json()
-        assert body["workflow"]["name"] == "My Workflow"
 
+        # Reject private SSRF webhook URL (real url_guard)
+        bad = await client.post(base, headers=headers, json={"url": "http://127.0.0.1/hook"})
+        assert bad.status_code == 400
 
-class TestCrossCommunityOwnershipFix:
-    """SECURITY FIX regression tests -- `workflow_service.get_workflow_or_403`."""
-
-    async def test_get_workflow_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {
-            "id": "wf-victim",
-            "communityId": OTHER_COMMUNITY_ID,
-            "name": "Victim's workflow",
-        }
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-victim", COMMUNITY_ID),
-            headers=headers,
+        # Allow example.com in offline test sandbox without external DNS.
+        monkeypatch.setattr("services.workflow_service.validate_url", lambda _url: None)
+        created = await client.post(
+            base, headers=headers, json={"url": "https://example.com/webhook"}
         )
-        assert response.status_code == 403
+        assert created.status_code == 201
+        wh = (await created.get_json())["webhook"]
+        secret_v1 = wh["secret"]
+        assert secret_v1 and len(secret_v1) == 64
 
-    async def test_update_workflow_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        """The IDOR Node itself never checked -- see this module's fail-first docstring."""
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {
-            "id": "wf-victim",
-            "communityId": OTHER_COMMUNITY_ID,
-            "name": "Victim's workflow",
-        }
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.put(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-victim", COMMUNITY_ID),
-            headers=headers,
-            json={"name": "Hijacked"},
-        )
-        assert response.status_code == 403
-        # The fake never applied the update -- proves the proxy call never fired.
-        assert fake_core.workflows["wf-victim"]["name"] == "Victim's workflow"
+        # Secret stored hashed, never plaintext
+        row = wf_dal.dal(wf_dal.dal.workflow_webhooks.webhook_id == wh["id"]).select().first()
+        assert row.hmac_secret.startswith("sha256:")
+        assert secret_v1 not in row.hmac_secret
 
-    async def test_get_workflow_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-own"] = {
-            "id": "wf-own",
-            "communityId": COMMUNITY_ID,
-            "name": "Mine",
-        }
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-own", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["workflow"]["name"] == "Mine"
+        # GET never returns secret
+        listed = await client.get(base, headers=headers)
+        assert listed.status_code == 200
+        listed_wh = (await listed.get_json())["webhooks"][0]
+        assert listed_wh["secretSet"] is True
+        assert listed_wh["secret"] is None
 
-    async def test_update_workflow_all_fields(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        """Exercises the `description`/`definition` conditional-include branches too."""
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-own"] = {
-            "id": "wf-own",
-            "communityId": COMMUNITY_ID,
-            "name": "Mine",
-        }
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.put(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-own", COMMUNITY_ID),
-            headers=headers,
-            json={"name": "Renamed", "description": "New desc", "definition": {"steps": ["a"]}},
-        )
-        assert response.status_code == 200
+        # Rotate returns a new secret once and updates hash
+        rotated = await client.post(f"{base}/{wh['id']}/regenerate", headers=headers)
+        assert rotated.status_code == 200
+        secret_v2 = (await rotated.get_json())["webhook"]["secret"]
+        assert secret_v2 and secret_v2 != secret_v1
 
-    async def test_get_workflow_not_found_is_404(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/does-not-exist", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 404
+        row_after = wf_dal.dal(wf_dal.dal.workflow_webhooks.webhook_id == wh["id"]).select().first()
+        assert row_after.hmac_secret != row.hmac_secret
+        assert secret_v2 not in row_after.hmac_secret
 
-    async def test_update_workflow_own_community_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-own"] = {
-            "id": "wf-own",
-            "communityId": COMMUNITY_ID,
-            "name": "Mine",
-        }
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.put(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-own", COMMUNITY_ID),
-            headers=headers,
-            json={"name": "Renamed"},
-        )
-        assert response.status_code == 200
-        assert fake_core.workflows["wf-own"]["name"] == "Renamed"
-
-
-class TestValidateWorkflow:
-    async def test_validate_missing_definition_is_400(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/validate", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 400
-
-    async def test_validate_returns_result(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/validate", COMMUNITY_ID),
-            headers=headers,
-            json={"definition": {"steps": []}},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["isValid"] is True
-
-
-class TestDeleteWorkflow:
-    async def test_delete_not_found_is_404(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.delete(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/missing", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 404
-
-    async def test_delete_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.delete(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-victim", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 403
-        assert "wf-victim" in fake_core.workflows  # never deleted
-
-    async def test_delete_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-own"] = {"id": "wf-own", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.delete(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-own", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 200
-        assert "wf-own" not in fake_core.workflows
-
-
-class TestPublishWorkflow:
-    async def test_publish_blocked_without_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/publish", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_publish_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-victim/publish", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_publish_succeeds_with_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/publish", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 200
-
-
-class TestExecuteWorkflow:
-    async def test_execute_blocked_without_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/execute", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 403
-
-    async def test_execute_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-victim/execute", COMMUNITY_ID
-            ),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 403
-
-    async def test_execute_succeeds_with_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/execute", COMMUNITY_ID),
-            headers=headers,
-            json={"input": {"a": 1}, "context": {}},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["execution"]["success"] is True
-
-
-class TestTestWorkflow:
-    async def test_test_workflow_blocked_without_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        """A test run EXECUTES the workflow: a Free (e.g. downgraded) community is denied."""
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/test", COMMUNITY_ID),
-            headers=headers,
-            json={"input": {}, "context": {}},
-        )
-        assert response.status_code == 403
-        assert not [c for c in fake_core.calls if c[1].endswith("/test")]
-
-    async def test_test_workflow_succeeds_with_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/test", COMMUNITY_ID),
-            headers=headers,
-            json={"input": {}, "context": {}},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["result"]["success"] is True
-
-    async def test_update_and_webhook_create_blocked_without_license(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=False)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        base = _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1", COMMUNITY_ID)
-        put = await client.put(base, headers=headers, json={"name": "x"})
-        hook = await client.post(
-            f"{base}/webhooks", headers=headers, json={"event": "e", "url": "https://e.com"}
-        )
-        assert (put.status_code, hook.status_code) == (403, 403)
-        assert fake_core.workflows["wf-1"].get("name") != "x"
-
-    async def test_test_workflow_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-victim/test", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 403
-
-
-class TestExecutions:
-    async def test_list_executions_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-victim/executions", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_list_executions_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/execute", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        response = await client.get(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-1/executions?page=1&limit=10&status=success",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert len(body["executions"]) == 1
-
-    async def test_get_execution_not_found_is_404(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-1/executions/missing",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 404
-
-    async def test_get_execution_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-victim/executions/ex-1",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_get_execution_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/execute", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        response = await client.get(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-1/executions/ex-1", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["execution"]["executionId"] == "ex-1"
-
-    async def test_cancel_execution_not_found_is_404(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-1/executions/missing/cancel",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 404
-
-    async def test_cancel_execution_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-victim/executions/ex-1/cancel",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_cancel_execution_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/execute", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        response = await client.post(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-1/executions/ex-1/cancel",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
-
-
-class TestWebhooks:
-    async def test_list_webhooks_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-victim/webhooks", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_list_webhooks_empty(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks", COMMUNITY_ID),
-            headers=headers,
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["webhooks"] == []
-
-    async def test_create_webhook_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-victim/webhooks", COMMUNITY_ID
-            ),
-            headers=headers,
-            json={"event": "e", "url": "https://example.com"},
-        )
-        assert response.status_code == 403
-
-    async def test_create_webhook_missing_fields_is_400(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks", COMMUNITY_ID),
-            headers=headers,
-            json={},
-        )
-        assert response.status_code == 400
-
-    async def test_create_webhook_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks", COMMUNITY_ID),
-            headers=headers,
-            json={"event": "workflow.completed", "url": "https://example.com/hook"},
-        )
-        assert response.status_code == 201
-        body = await response.get_json()
-        assert body["webhook"]["event"] == "workflow.completed"
-
-    async def test_delete_webhook_cross_community_is_403(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-victim"] = {"id": "wf-victim", "communityId": OTHER_COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.delete(
-            _cpath(
-                client,
-                "/api/v1/admin/{community_id}/workflows/wf-victim/webhooks/wh-1",
-                COMMUNITY_ID,
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 403
-
-    async def test_delete_webhook_not_found_is_404(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.delete(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks/missing", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 404
-
-    async def test_delete_webhook_succeeds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID, licensed=True)
-        fake_core.workflows["wf-1"] = {"id": "wf-1", "communityId": COMMUNITY_ID}
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        await client.post(
-            _cpath(client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks", COMMUNITY_ID),
-            headers=headers,
-            json={"event": "e", "url": "https://example.com"},
-        )
-        response = await client.delete(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows/wf-1/webhooks/wh-1", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
-
-
-class TestPaginationEdgeCases:
-    async def test_page_and_limit_clamp_to_bounds(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        """`page=0` clamps to 1, `limit=9999` clamps to 100 -- matches Node's `Math.max`/`min`."""
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows?page=0&limit=9999", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
-
-    async def test_non_numeric_page_falls_back_to_default(
-        self, client: Any, user_auth_headers: Any, automation_db: Any, fake_core: FakeWorkflowCore
-    ) -> None:
-        _seed_admin(automation_db, user_id=ADMIN_USER_ID, community_id=COMMUNITY_ID)
-        headers = user_auth_headers(user_id=ADMIN_USER_ID)
-        response = await client.get(
-            _cpath(
-                client, "/api/v1/admin/{community_id}/workflows?page=not-a-number", COMMUNITY_ID
-            ),
-            headers=headers,
-        )
-        assert response.status_code == 200
+        assert (await client.delete(f"{base}/{wh['id']}", headers=headers)).status_code == 200

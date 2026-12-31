@@ -1,4 +1,4 @@
-/** MyChannels: account linking via hub-api's GET /api/v1/auth/oauth/<platform>/link, and the gated link-requests section. */
+/** MyChannels: account linking via hub-api's GET /api/v1/auth/oauth/<platform>/link, and member server-link requests. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -116,18 +116,30 @@ describe('MyChannels connect flow', () => {
   });
 });
 
-describe('MyChannels gating', () => {
-  it('shows "not available yet" for link requests and never calls the unserved routes', async () => {
+describe('MyChannels server-link requests', () => {
+  it('loads member link requests and shows Request to Join a Community for linked platforms', async () => {
     http = stubHttp([api, apiClient], {
       'GET /api/v1/auth/providers': PROVIDERS,
       [`GET ${LINKED}`]: { platforms: [{ platform: 'discord', username: 'penguin' }] },
+      'GET /api/v1/communities/server-link-requests': {
+        success: true,
+        requests: [
+          {
+            id: 1,
+            communityName: 'Alpha Guild',
+            communitySlug: 'alpha-guild',
+            platform: 'discord',
+            status: 'pending',
+            createdAt: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
     });
     mount();
-    await screen.findByText('penguin');
-    const gated = screen.getByTestId('not-available-yet');
-    expect(gated).toHaveAttribute('data-feature', 'member-server-link-requests');
-    expect(screen.queryByText('Request to Join a Community')).not.toBeInTheDocument();
-    expect(http.seen.map((r) => r.url).sort()).toEqual(['/api/v1/auth/providers', LINKED].sort());
+    expect(await screen.findByText('penguin')).toBeInTheDocument();
+    expect(screen.getByText('Alpha Guild')).toBeInTheDocument();
+    expect(screen.getByText('Request to Join a Community')).toBeInTheDocument();
+    expect(http.seen.map((r) => r.url)).toContain('/api/v1/communities/server-link-requests');
   });
 
   it('reports a load failure', async () => {

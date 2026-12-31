@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
   PlayIcon,
   XMarkIcon,
@@ -8,48 +8,54 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from '@heroicons/react/24/outline';
+import { workflowApi } from '../../services/api';
 
-function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
+function WorkflowTestPanel({ communityId, workflowId, onClose, onHighlightNode }) {
   const [isRunning, setIsRunning] = useState(false);
   const [executionData, setExecutionData] = useState(null);
   const [testInput, setTestInput] = useState('');
+  const [error, setError] = useState(null);
   const [expandedSteps, setExpandedSteps] = useState({});
 
   const handleRunTest = async () => {
-    setIsRunning(true);
+    if (!communityId || !workflowId) {
+      setError('Select a saved workflow before running a test.');
+      return;
+    }
 
-    // Simulate test execution
-    const mockExecution = {
-      id: 'exec_' + Date.now(),
-      status: 'running',
-      startTime: new Date().toISOString(),
-      steps: [],
-    };
-
-    setExecutionData(mockExecution);
-
-    // Simulate step-by-step execution
-    const steps = [
-      { nodeId: 'node-1', status: 'completed', duration: 50, output: { message: 'Trigger received' } },
-      { nodeId: 'node-2', status: 'completed', duration: 100, output: { condition: true } },
-      { nodeId: 'node-3', status: 'completed', duration: 200, output: { response: 'Action executed' } },
-    ];
-
-    for (let i = 0; i < steps.length; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      mockExecution.steps.push(steps[i]);
-      setExecutionData({ ...mockExecution, steps: [...mockExecution.steps] });
-
-      if (onHighlightNode) {
-        onHighlightNode(steps[i].nodeId);
+    let parsedInput = {};
+    if (testInput.trim()) {
+      try {
+        parsedInput = JSON.parse(testInput);
+      } catch {
+        setError('Test input must be valid JSON.');
+        return;
       }
     }
 
-    mockExecution.status = 'completed';
-    mockExecution.endTime = new Date().toISOString();
-    setExecutionData({ ...mockExecution });
-    setIsRunning(false);
+    setIsRunning(true);
+    setError(null);
+    try {
+      const response = await workflowApi.testWorkflow(communityId, workflowId, {
+        input: parsedInput,
+        context: {},
+      });
+      const result = response.data?.result || null;
+      setExecutionData(result);
+      const steps = result?.steps || [];
+      if (onHighlightNode && steps.length > 0) {
+        onHighlightNode(steps[steps.length - 1].nodeId);
+      }
+    } catch (err) {
+      setExecutionData(null);
+      setError(
+        err?.response?.data?.error?.message ||
+          err?.response?.data?.message ||
+          'Failed to run workflow test.'
+      );
+    } finally {
+      setIsRunning(false);
+    }
   };
 
   const toggleStep = (index) => {
@@ -85,9 +91,10 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
     }
   };
 
+  const steps = executionData?.steps || [];
+
   return (
     <div className="w-96 bg-navy-900 border-l border-navy-700 flex flex-col h-full">
-      {/* Header */}
       <div className="p-4 border-b border-navy-700">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-semibold text-white">Test Workflow</h3>
@@ -100,9 +107,11 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
           </button>
         </div>
 
-        {/* Test Input */}
         <div className="space-y-2">
-          <label htmlFor="workflow-test-panel-test-input-json" className="block text-xs font-medium text-navy-300">
+          <label
+            htmlFor="workflow-test-panel-test-input-json"
+            className="block text-xs font-medium text-navy-300"
+          >
             Test Input (JSON)
           </label>
           <textarea
@@ -115,7 +124,12 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
           />
         </div>
 
-        {/* Run Button */}
+        {error && (
+          <div className="mt-3 p-2 rounded bg-red-500/15 border border-red-500/30 text-xs text-red-300">
+            {error}
+          </div>
+        )}
+
         <button
           onClick={handleRunTest}
           disabled={isRunning}
@@ -126,7 +140,6 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
         </button>
       </div>
 
-      {/* Execution Results */}
       <div className="flex-1 overflow-y-auto">
         {!executionData ? (
           <div className="p-8 text-center">
@@ -139,7 +152,6 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
           </div>
         ) : (
           <div className="p-4 space-y-4">
-            {/* Execution Summary */}
             <div className="p-3 bg-navy-800 rounded-lg border border-navy-700">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-navy-300">Status</span>
@@ -154,22 +166,17 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-navy-300">Duration</span>
                 <span className="text-xs text-white">
-                  {executionData.endTime
-                    ? `${Math.round(
-                        (new Date(executionData.endTime) - new Date(executionData.startTime)) / 1000
-                      )}s`
-                    : 'Running...'}
+                  {executionData.durationMs != null ? `${executionData.durationMs}ms` : '—'}
                 </span>
               </div>
             </div>
 
-            {/* Execution Steps */}
             <div>
               <h4 className="text-xs font-semibold text-navy-300 mb-2">Execution Steps</h4>
               <div className="space-y-2">
-                {executionData.steps.map((step, index) => (
+                {steps.map((step, index) => (
                   <div
-                    key={index}
+                    key={`${step.nodeId}-${index}`}
                     className="border border-navy-700 rounded-lg overflow-hidden bg-navy-800"
                   >
                     <button
@@ -179,7 +186,7 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
                       <div className="flex items-center space-x-2">
                         {getStatusIcon(step.status)}
                         <span className="text-sm text-white">Step {index + 1}</span>
-                        <span className="text-xs text-navy-400">{step.duration}ms</span>
+                        <span className="text-xs text-navy-400">{step.duration ?? 0}ms</span>
                       </div>
                       {expandedSteps[index] ? (
                         <ChevronDownIcon className="w-4 h-4 text-navy-400" />
@@ -211,18 +218,16 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
               </div>
             </div>
 
-            {/* Final Output */}
             {executionData.status === 'completed' && (
               <div>
-                <h4 className="text-xs font-semibold text-navy-300 mb-2">Final Output</h4>
+                <h4 className="text-xs font-semibold text-navy-300 mb-2">Execution Summary</h4>
                 <div className="p-3 bg-navy-800 rounded-lg border border-navy-700">
                   <pre className="text-xs text-white overflow-x-auto">
                     {JSON.stringify(
                       {
-                        success: true,
-                        message: 'Workflow executed successfully',
-                        executionTime:
-                          new Date(executionData.endTime) - new Date(executionData.startTime),
+                        executionId: executionData.executionId || executionData.id,
+                        nodesExecuted: executionData.nodesExecuted ?? steps.length,
+                        durationMs: executionData.durationMs ?? 0,
                       },
                       null,
                       2
@@ -235,14 +240,13 @@ function WorkflowTestPanel({ workflowId, onClose, onHighlightNode }) {
         )}
       </div>
 
-      {/* Footer Tips */}
       <div className="p-4 border-t border-navy-700 bg-navy-850">
         <div className="text-xs text-navy-500">
           <div className="font-semibold mb-1">Test Tips:</div>
           <ul className="list-disc list-inside space-y-1">
-            <li>Provide sample input data</li>
-            <li>Watch node execution in real-time</li>
-            <li>Check output at each step</li>
+            <li>Provide sample JSON input data</li>
+            <li>Inspect recorded execution order and outputs</li>
+            <li>Save changes before running a test</li>
           </ul>
         </div>
       </div>

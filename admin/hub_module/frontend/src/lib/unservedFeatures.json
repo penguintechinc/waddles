@@ -1,39 +1,4 @@
 {
-  "linked-servers": {
-    "label": "Linked servers",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/servers",
-      "PUT /api/v1/admin/:communityId/servers/:serverId",
-      "DELETE /api/v1/admin/:communityId/servers/:serverId",
-      "GET /api/v1/admin/:communityId/server-link-requests",
-      "POST /api/v1/admin/:communityId/server-link-requests",
-      "POST /api/v1/admin/:communityId/server-link-requests/:requestId/approve",
-      "POST /api/v1/admin/:communityId/server-link-requests/:requestId/reject"
-    ]
-  },
-  "software-discovery": {
-    "label": "Software discovery",
-    "endpoints": [
-      "GET /api/v1/superadmin/software/repositories",
-      "POST /api/v1/superadmin/software/repositories",
-      "POST /api/v1/superadmin/software/repositories/:id/scan",
-      "DELETE /api/v1/superadmin/software/repositories/:id"
-    ]
-  },
-  "service-discovery": {
-    "label": "Service discovery",
-    "endpoints": [
-      "GET /api/v1/superadmin/services",
-      "POST /api/v1/superadmin/services/:id/refresh",
-      "POST /api/v1/superadmin/services/refresh-all"
-    ]
-  },
-  "member-profile": {
-    "label": "Member profiles",
-    "endpoints": [
-      "GET /api/v1/public/users/:userId/profile"
-    ]
-  },
   "community-oauth-credentials": {
     "label": "Community OAuth credentials",
     "endpoints": [
@@ -52,30 +17,6 @@
       "PUT /api/v1/user/oauth/credentials/:id",
       "DELETE /api/v1/user/oauth/credentials/:id",
       "POST /api/v1/user/oauth/credentials/:id/test"
-    ]
-  },
-  "member-server-link-requests": {
-    "label": "Community link requests",
-    "endpoints": [
-      "GET /api/v1/communities/server-link-requests",
-      "POST /api/v1/communities/server-link-requests",
-      "DELETE /api/v1/communities/server-link-requests/:requestId"
-    ]
-  },
-  "vendor-submissions": {
-    "label": "Vendor submissions",
-    "endpoints": [
-      "GET /api/v1/marketplace/vendor/submissions"
-    ]
-  },
-  "vendor-github-sync": {
-    "label": "Vendor GitHub sync",
-    "endpoints": [
-      "GET /api/v1/marketplace/vendor/github-sync/connections",
-      "POST /api/v1/marketplace/vendor/github-sync/connections",
-      "PUT /api/v1/marketplace/vendor/github-sync/connections/:id",
-      "DELETE /api/v1/marketplace/vendor/github-sync/connections/:id",
-      "POST /api/v1/marketplace/vendor/github-sync/connections/:id/test"
     ]
   }
 }
