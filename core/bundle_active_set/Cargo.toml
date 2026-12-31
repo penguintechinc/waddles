@@ -20,19 +20,19 @@ path = "src/lib.rs"
 [dependencies]
 # "with-json" added for `app_install_approvals.summary_json` (`storage.kv`
 # gating, coordinator fix on PR #425) -- `Json`/`JsonValue` column support.
-sea-orm = { version = "=2.0.2", default-features = false, features = [
+sea-orm = { version = "=2.0.4", default-features = false, features = [
     "sqlx-postgres",
     "runtime-tokio-rustls",
     "macros",
     "with-json",
     "with-time",
 ] }
-thiserror = "=2.0.20"
-tracing = "=0.1.44"
+thiserror = "=2.0.25"
+tracing = "=0.1.45"
 # Parses `app_install_approvals.summary_json`'s `"capabilities"` array
 # (`crate::query::read_active_set`) -- same exact version pin
 # `core/bundle_host_kv`/every other crate in this repo uses.
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 # `bundle_active_set_changes.changed_at`/`bundle_active_set_watermark.
 # computed_at` (crate::changelog) -- same exact version pin
 # core/svc_process's and core/svc_action's own Cargo.toml already use, so a
@@ -42,19 +42,19 @@ time = "=0.3.55"
 # review fix -- replaces a `COUNT(*) + SUM(version_id)` watermark that
 # could silently cancel, see query.rs's module doc). Same exact version
 # pin `core/svc_action`/`core/bundle_executor` already use.
-sha2 = "=0.10.9"
+sha2 = "=0.11.0"
 # Executor slot sharding (`crate::sharding`): slot(app_id) = xxh64(app_id)
 # % 1024 plus the rendezvous score -- fast, non-cryptographic, stable across
 # every stage replica. Already in svc_process's/svc_action's lockfiles at
 # this exact version (transitive), so no second pin of the same package.
-xxhash-rust = { version = "=0.8.18", features = ["xxh64"] }
+xxhash-rust = { version = "=0.8.21", features = ["xxh64"] }
 # Bounded per-app drain concurrency (`crate::concurrent`): `buffer_unordered`. Same exact pin
 # `core/svc_action`/`core/svc_process` already use (std only, no default features).
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-tokio = { version = "=1.53.3", features = ["macros", "rt-multi-thread", "time"] }
-sea-orm = { version = "=2.0.2", default-features = false, features = ["mock"] }
+tokio = { version = "=1.55.1", features = ["macros", "rt-multi-thread", "time"] }
+sea-orm = { version = "=2.0.4", default-features = false, features = ["mock"] }
 # Test-only: parses `reader::connection_url`'s output with the same URL
 # parser `sqlx_postgres::PgConnectOptions::parse_from_url` uses, so the
 # read-only startup-option test asserts against real query-string parsing

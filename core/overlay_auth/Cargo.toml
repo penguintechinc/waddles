@@ -41,8 +41,8 @@ time = "=0.3.55"
 # path doesn't apply to this crate's usage, but cargo-deny flags the
 # vulnerable version regardless -- staying current avoids relying on that
 # distinction.
-rand = "=0.8.8"
-sha2 = "=0.10.9"
+rand = "=0.10.5"
+sha2 = "=0.11.3"
 hex = "=0.4.3"
 
 [dev-dependencies]
@@ -51,7 +51,7 @@ tokio = { version = "=1.53.3", features = ["macros", "rt", "rt-multi-thread"] }
 # this crate's scoping layer. Same version/feature pin as
 # core/service_auth/Cargo.toml so cargo-deny sees one resolved version,
 # not two.
-jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
 # Test-only: `ServiceExt::oneshot` to drive the Axum middleware guards
 # (`require_view_credential`/`require_push_credential`) end-to-end against
 # a real `Router`, not just their underlying `validate_view_token`/
