@@ -19,11 +19,19 @@ from quart import Blueprint, current_app, request
 from quart_schema import validate_request, validate_response
 
 from services import profile_service
-from services.current_user import get_current_user_id
+from services.current_user import get_current_user_id, get_optional_current_user_id
 from services.dto_response import jsonify_dto
 from services.errors import ApiError, bad_request, not_found
+from services.route_guards import community_member_guard
+from services.user_public_id import use_user_public_ids
 
 profile_bp = Blueprint("v1_user_profile", __name__, url_prefix="/api/v1/user")
+public_profile_bp = Blueprint("v1_public_profile", __name__, url_prefix="/api/v1/public/users")
+community_member_profile_bp = Blueprint(
+    "v1_community_member_profile", __name__, url_prefix="/api/v1/communities"
+)
+use_user_public_ids(public_profile_bp)
+use_user_public_ids(community_member_profile_bp)
 
 
 def _dal() -> tuple[Any, Any]:
@@ -106,6 +114,26 @@ class LinkedPlatformsResponse:
 
     success: bool
     linkedPlatforms: list[LinkedPlatformDTO]
+
+
+@dataclass(slots=True, frozen=True)
+class PublicProfileDTO:
+    """Strict PII-safe public profile DTO (UUID, username, displayName, avatar, bio, joined)."""
+
+    userId: str
+    username: str | None
+    displayName: str | None
+    avatarUrl: str | None
+    bio: str | None
+    createdAt: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class PublicProfileResponse:
+    """Response DTO for public and community member profile endpoints."""
+
+    success: bool
+    profile: PublicProfileDTO
 
 
 def _profile_dto(profile: dict[str, Any]) -> ProfileDTO:
@@ -237,4 +265,50 @@ async def get_my_linked_platforms() -> LinkedPlatformsResponse:
     )
 
 
-BLUEPRINTS: list[Blueprint] = [profile_bp]
+@public_profile_bp.route("/<uuuid:user_id>/profile", methods=["GET"])
+@validate_response(PublicProfileResponse)
+async def get_public_profile(
+    user_id: int,
+) -> PublicProfileResponse | tuple[dict[str, object], int]:
+    """Get a user's public profile respecting visibility settings."""
+    async_dal, dal = _dal()
+    viewer_id = get_optional_current_user_id(request)
+    try:
+        profile = await profile_service.get_public_profile(
+            async_dal, dal, target_user_id=user_id, viewer_user_id=viewer_id
+        )
+        if profile is None:
+            raise not_found("User not found")
+    except ApiError as exc:
+        return _err(exc)
+    return PublicProfileResponse(success=True, profile=PublicProfileDTO(**profile))
+
+
+@community_member_profile_bp.route(
+    "/<cuuid:community_id>/members/<uuuid:user_id>/profile", methods=["GET"]
+)
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard
+@validate_response(PublicProfileResponse)
+async def get_community_member_profile(
+    community_id: int, user_id: int
+) -> PublicProfileResponse | tuple[dict[str, object], int]:
+    """Get a community member's profile (strict PII boundary)."""
+    async_dal, dal = _dal()
+    try:
+        viewer_id = get_current_user_id(request)
+        profile = await profile_service.get_community_member_profile(
+            async_dal,
+            dal,
+            community_id=community_id,
+            target_user_id=user_id,
+            viewer_user_id=viewer_id,
+        )
+        if profile is None:
+            raise not_found("Member not found")
+    except ApiError as exc:
+        return _err(exc)
+    return PublicProfileResponse(success=True, profile=PublicProfileDTO(**profile))
+
+
+BLUEPRINTS: list[Blueprint] = [profile_bp, public_profile_bp, community_member_profile_bp]

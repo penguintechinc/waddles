@@ -203,7 +203,7 @@ function ConnectionModal({ open, editTarget, onClose, onSaved, showToast }) {
       }
       onSaved();
     } catch (err) {
-      showToast('error', err.response?.data?.error?.message || 'Failed to save connection');
+      showToast('error', err.response?.data?.message || err.response?.data?.error?.message || 'Failed to save connection');
     } finally {
       setSaving(false);
     }
@@ -382,7 +382,7 @@ function VendorGithubSync() {
       const res = await vendorApi.getGithubConnections();
       setConnections(res.data?.connections || []);
     } catch (err) {
-      showToast('error', err.response?.data?.error?.message || 'Failed to load connections');
+      showToast('error', err.response?.data?.message || err.response?.data?.error?.message || 'Failed to load connections');
     } finally {
       setLoading(false);
     }
@@ -414,7 +414,7 @@ function VendorGithubSync() {
       showToast('success', `Disconnected ${confirmDisconnect.repoOwner}/${confirmDisconnect.repoName}`);
       loadConnections();
     } catch (err) {
-      showToast('error', err.response?.data?.error?.message || 'Failed to disconnect');
+      showToast('error', err.response?.data?.message || err.response?.data?.error?.message || 'Failed to disconnect');
     } finally {
       setConfirmDisconnect(null);
     }
@@ -426,7 +426,7 @@ function VendorGithubSync() {
       await vendorApi.testGithubConnection(conn.id);
       showToast('success', 'Connection test passed');
     } catch (err) {
-      showToast('error', err.response?.data?.error?.message || 'Connection test failed');
+      showToast('error', err.response?.data?.message || err.response?.data?.error?.message || 'Connection test failed');
     } finally {
       setTestingId(null);
     }

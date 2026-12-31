@@ -90,7 +90,7 @@ export const publicApi = {
   getCommunity: (id) => api.get(`/api/v1/public/communities/${id}`),
   getCommunityProfile: (id) => api.get(`/api/v1/public/communities/${id}/profile`),
   getLiveStreams: (params) => api.get('/api/v1/public/live', { params }),
-  getStreamDetails: (entityId) => api.get(`/api/v1/public/streams/${entityId}`),
+  getStreamDetails: (entityId) => api.get(`/api/v1/public/live/${entityId}`),
   getSignupSettings: () => api.get('/api/v1/signup-settings'),
   getBanner: () => api.get('/api/v1/public/banner'),
   // Public song-queue page (no auth required) -- chat users land here via !sq
@@ -103,7 +103,7 @@ export const communityApi = {
   // `services/{myCommunities,communityActivity,communityMembers,joinRequests,communityAdmin}Api.ts`.
   getChatHistory: (id, params) => api.get(`/api/v1/community/${id}/chat/history`, { params }),
   getChatChannels: (id) => api.get(`/api/v1/community/${id}/chat/channels`),
-  // Server linking (user adding their server) -- no hub-api route yet; MyChannels still calls these.
+  // Server linking (user adding their server to a community).
   getMyServerLinkRequests: () => api.get('/api/v1/communities/server-link-requests'),
   cancelServerLinkRequest: (requestId) => api.delete(`/api/v1/communities/server-link-requests/${requestId}`),
   // Reputation visibility (gh-310) -- community + global score/tier for the
@@ -244,9 +244,6 @@ export const adminApi = {
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/review`, data),
   markBotDetectionReviewed: (communityId, resultId) =>
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/mark-reviewed`),
-  // Context Visualization
-  getAIContext: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/ai-context`),
   // Overlay management
   getOverlay: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay`),
   updateOverlay: (communityId, data) => api.put(`/api/v1/admin/${communityId}/overlay`, data),
@@ -311,8 +308,6 @@ export const adminApi = {
   // Analytics
   getAnalyticsBasic: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/basic`),
-  getAnalyticsPoll: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/analytics/poll`),
   getAnalyticsHealthScore: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/health-score`),
   getAnalyticsBadActors: (communityId, params) =>
@@ -560,7 +555,6 @@ export const vendorApi = {
   createDiscountCode: (data) => api.post('/api/v1/marketplace/vendor/discount-codes', data),
   updateDiscountCode: (id, data) => api.put(`/api/v1/marketplace/vendor/discount-codes/${id}`, data),
   deleteDiscountCode: (id) => api.delete(`/api/v1/marketplace/vendor/discount-codes/${id}`),
-  // NOT served by hub-api yet (pages are gated via unservedFeatures.json: vendor-submissions, vendor-github-sync).
   getSubmissions: (params) => api.get('/api/v1/marketplace/vendor/submissions', { params }),
   getGithubConnections: () => api.get('/api/v1/marketplace/vendor/github-sync/connections'),
   createGithubConnection: (data) => api.post('/api/v1/marketplace/vendor/github-sync/connections', data),
@@ -663,8 +657,8 @@ export const workflowApi = {
     api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/unpublish`),
 
   // Workflow validation
-  validateWorkflow: (communityId, workflowId) =>
-    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/validate`),
+  validateWorkflow: (communityId, workflowId, data) =>
+    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/validate`, data),
 
   // Workflow execution
   executeWorkflow: (communityId, workflowId, data) =>

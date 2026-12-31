@@ -42,7 +42,6 @@ describe('App.jsx route gates', () => {
     const byPage = Object.fromEntries(gated.map(([page, feature]) => [page, feature]));
     for (const page of [
       'AdminConnectedPlatforms', 'AdminSecurity', 'AdminMusicDashboard', 'AdminAIKnowledge',
-      'VendorGithubSync', 'VendorSubmissions',
     ]) {
       expect(byPage[page], `${page} must be gated`).toBeDefined();
       expect(UNSERVED_FEATURES[byPage[page]], `${page} -> ${byPage[page]} must be in unservedFeatures.json`).toBeDefined();

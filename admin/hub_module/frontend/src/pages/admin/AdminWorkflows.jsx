@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import ReactFlow, {
   ReactFlowProvider,
@@ -12,6 +12,7 @@ import ReactFlow, {
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 
+import { workflowApi } from '../../services/api';
 import TriggerNode from '../../components/workflow/nodes/TriggerNode';
 import ConditionNode from '../../components/workflow/nodes/ConditionNode';
 import ActionNode from '../../components/workflow/nodes/ActionNode';
@@ -42,31 +43,28 @@ const defaultEdgeOptions = {
   },
 };
 
+function apiErrorMessage(err, fallback) {
+  return err?.response?.data?.error?.message || err?.response?.data?.message || fallback;
+}
+
+function cloneSnapshot(nodes, edges) {
+  return {
+    nodes: JSON.parse(JSON.stringify(nodes)),
+    edges: JSON.parse(JSON.stringify(edges)),
+  };
+}
+
 function WorkflowCanvas() {
   const { communityId } = useParams();
   const reactFlowWrapper = useRef(null);
+  const highlightTimerRef = useRef(null);
   const [reactFlowInstance, setReactFlowInstance] = useState(null);
 
-  // Mock workflows data
-  const [workflows, setWorkflows] = useState([
-    {
-      id: 'wf1',
-      name: 'Welcome New Members',
-      description: 'Send welcome message to new community members',
-      status: 'published',
-      triggerCount: 1,
-    },
-    {
-      id: 'wf2',
-      name: 'Auto Moderation',
-      description: 'Automatic content moderation workflow',
-      status: 'draft',
-      triggerCount: 2,
-    },
-  ]);
-
-  const [activeWorkflowId, setActiveWorkflowId] = useState('wf1');
-  const [activeWorkflow, setActiveWorkflow] = useState(workflows[0]);
+  const [workflows, setWorkflows] = useState([]);
+  const [activeWorkflowId, setActiveWorkflowId] = useState(null);
+  const [activeWorkflow, setActiveWorkflow] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [banner, setBanner] = useState(null);
 
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -79,41 +77,108 @@ function WorkflowCanvas() {
   const [isTesting, setIsTesting] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
 
-  // History for undo/redo
   const [history, setHistory] = useState([]);
-  const [historyStep, setHistoryStep] = useState(0);
+  const [historyStep, setHistoryStep] = useState(-1);
 
-  // Handle node selection
+  const resetHistory = useCallback((nextNodes, nextEdges) => {
+    setHistory([cloneSnapshot(nextNodes, nextEdges)]);
+    setHistoryStep(0);
+  }, []);
+
+  const pushHistory = useCallback(
+    (nextNodes, nextEdges) => {
+      setHistory((prev) => {
+        const sliced = prev.slice(0, historyStep + 1);
+        return [...sliced, cloneSnapshot(nextNodes, nextEdges)];
+      });
+      setHistoryStep((step) => step + 1);
+    },
+    [historyStep]
+  );
+
+  const applyWorkflow = useCallback(
+    (workflow) => {
+      if (!workflow) {
+        setActiveWorkflowId(null);
+        setActiveWorkflow(null);
+        setNodes([]);
+        setEdges([]);
+        resetHistory([], []);
+        return;
+      }
+      const nextNodes = Array.isArray(workflow.definition?.nodes) ? workflow.definition.nodes : [];
+      const nextEdges = Array.isArray(workflow.definition?.edges) ? workflow.definition.edges : [];
+      setActiveWorkflowId(workflow.id);
+      setActiveWorkflow(workflow);
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      setSelectedNode(null);
+      setShowPropertiesPanel(false);
+      resetHistory(nextNodes, nextEdges);
+    },
+    [resetHistory, setEdges, setNodes]
+  );
+
+  const loadWorkflows = useCallback(async () => {
+    if (!communityId) return;
+    setLoading(true);
+    setBanner(null);
+    try {
+      const response = await workflowApi.listWorkflows(communityId);
+      const list = response.data?.workflows || [];
+      setWorkflows(list);
+      if (list.length > 0) {
+        applyWorkflow(list[0]);
+      } else {
+        applyWorkflow(null);
+      }
+    } catch (err) {
+      setWorkflows([]);
+      applyWorkflow(null);
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to load workflows') });
+    } finally {
+      setLoading(false);
+    }
+  }, [applyWorkflow, communityId]);
+
+  useEffect(() => {
+    loadWorkflows();
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, [loadWorkflows]);
+
   const onNodeClick = useCallback((event, node) => {
     setSelectedNode(node);
     setShowPropertiesPanel(true);
   }, []);
 
-  // Handle connection
   const onConnect = useCallback(
     (params) => {
-      setEdges((eds) => addEdge({ ...params, ...defaultEdgeOptions }, eds));
+      setEdges((eds) => {
+        const nextEdges = addEdge({ ...params, ...defaultEdgeOptions }, eds);
+        pushHistory(nodes, nextEdges);
+        return nextEdges;
+      });
     },
-    [setEdges]
+    [nodes, pushHistory, setEdges]
   );
 
-  // Handle drag over
   const onDragOver = useCallback((event) => {
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
   }, []);
 
-  // Handle drop
   const onDrop = useCallback(
     (event) => {
       event.preventDefault();
+      if (!reactFlowInstance || !reactFlowWrapper.current) return;
 
       const reactFlowBounds = reactFlowWrapper.current.getBoundingClientRect();
-      const type = event.dataTransfer.getData('application/reactflow');
+      const rawType = event.dataTransfer.getData('application/reactflow');
+      if (!rawType) return;
 
-      if (!type) return;
-
-      const nodeData = JSON.parse(type);
+      const nodeData = JSON.parse(rawType);
       const position = reactFlowInstance.project({
         x: event.clientX - reactFlowBounds.left,
         y: event.clientY - reactFlowBounds.top,
@@ -129,126 +194,209 @@ function WorkflowCanvas() {
         },
       };
 
-      setNodes((nds) => nds.concat(newNode));
+      setNodes((nds) => {
+        const nextNodes = nds.concat(newNode);
+        pushHistory(nextNodes, edges);
+        return nextNodes;
+      });
     },
-    [reactFlowInstance, setNodes]
+    [edges, pushHistory, reactFlowInstance, setNodes]
   );
 
-  // Update node data
   const onUpdateNode = useCallback(
     (nodeId, newData) => {
-      setNodes((nds) =>
-        nds.map((node) => {
-          if (node.id === nodeId) {
-            return {
-              ...node,
-              data: newData,
-            };
-          }
-          return node;
-        })
-      );
+      setNodes((nds) => {
+        const nextNodes = nds.map((node) => (node.id === nodeId ? { ...node, data: newData } : node));
+        pushHistory(nextNodes, edges);
+        return nextNodes;
+      });
     },
-    [setNodes]
+    [edges, pushHistory, setNodes]
   );
 
-  // Workflow sidebar actions
   const handleSelectWorkflow = useCallback(
-    (workflowId) => {
-      const workflow = workflows.find((w) => w.id === workflowId);
-      if (workflow) {
-        setActiveWorkflowId(workflowId);
-        setActiveWorkflow(workflow);
-        // Load workflow nodes and edges
-        // TODO: Load from API
+    async (workflowId) => {
+      if (!communityId) return;
+      setBanner(null);
+      try {
+        const response = await workflowApi.getWorkflow(communityId, workflowId);
+        const workflow = response.data?.workflow;
+        if (workflow) {
+          applyWorkflow(workflow);
+        }
+      } catch (err) {
+        setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to load workflow') });
       }
     },
-    [workflows]
+    [applyWorkflow, communityId]
   );
 
-  const handleCreateWorkflow = useCallback(() => {
-    const newWorkflow = {
-      id: `wf${Date.now()}`,
-      name: 'New Workflow',
-      description: '',
-      status: 'draft',
-      triggerCount: 0,
-    };
-    setWorkflows((wfs) => [...wfs, newWorkflow]);
-    setActiveWorkflowId(newWorkflow.id);
-    setActiveWorkflow(newWorkflow);
-    setNodes([]);
-    setEdges([]);
-  }, [setNodes, setEdges]);
+  const handleCreateWorkflow = useCallback(async () => {
+    if (!communityId) return;
+    setBanner(null);
+    try {
+      const response = await workflowApi.createWorkflow(communityId, {
+        name: 'New Workflow',
+        description: '',
+        definition: { nodes: [], edges: [] },
+      });
+      const created = response.data?.workflow;
+      if (created) {
+        setWorkflows((wfs) => [created, ...wfs]);
+        applyWorkflow(created);
+        setBanner({ type: 'success', text: 'Workflow created' });
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to create workflow') });
+    }
+  }, [applyWorkflow, communityId]);
 
   const handleDeleteWorkflow = useCallback(
-    (workflowId) => {
-      if (confirm('Are you sure you want to delete this workflow?')) {
-        setWorkflows((wfs) => wfs.filter((w) => w.id !== workflowId));
+    async (workflowId) => {
+      if (!communityId) return;
+      if (!window.confirm('Are you sure you want to delete this workflow?')) return;
+      setBanner(null);
+      try {
+        await workflowApi.deleteWorkflow(communityId, workflowId);
+        const remaining = workflows.filter((w) => w.id !== workflowId);
+        setWorkflows(remaining);
         if (activeWorkflowId === workflowId) {
-          const remainingWorkflows = workflows.filter((w) => w.id !== workflowId);
-          if (remainingWorkflows.length > 0) {
-            handleSelectWorkflow(remainingWorkflows[0].id);
-          }
+          applyWorkflow(remaining.length > 0 ? remaining[0] : null);
         }
+        setBanner({ type: 'success', text: 'Workflow deleted' });
+      } catch (err) {
+        setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to delete workflow') });
       }
     },
-    [activeWorkflowId, workflows, handleSelectWorkflow]
+    [activeWorkflowId, applyWorkflow, communityId, workflows]
   );
 
-  // Toolbar actions
   const handleSave = useCallback(async () => {
+    if (!communityId || !activeWorkflowId) {
+      setBanner({ type: 'error', text: 'Create or select a workflow before saving' });
+      return;
+    }
     setIsSaving(true);
-    // TODO: Save to API
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    setIsSaving(false);
-    alert('Workflow saved successfully!');
-  }, []);
+    setBanner(null);
+    try {
+      const response = await workflowApi.updateWorkflow(communityId, activeWorkflowId, {
+        name: activeWorkflow?.name,
+        description: activeWorkflow?.description,
+        definition: { nodes, edges },
+      });
+      const saved = response.data?.workflow;
+      if (saved) {
+        setActiveWorkflow(saved);
+        setWorkflows((wfs) => wfs.map((w) => (w.id === saved.id ? saved : w)));
+        setBanner({ type: 'success', text: 'Workflow saved' });
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to save workflow') });
+    } finally {
+      setIsSaving(false);
+    }
+  }, [activeWorkflow, activeWorkflowId, communityId, edges, nodes]);
 
   const handleTest = useCallback(() => {
+    if (!activeWorkflowId) {
+      setBanner({ type: 'error', text: 'Create or select a workflow before testing' });
+      return;
+    }
     setIsTesting(true);
     setShowTestPanel(true);
     setShowPropertiesPanel(false);
-  }, []);
-
-  const handlePublish = useCallback(async () => {
-    setIsPublishing(true);
-    // TODO: Publish via API
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    setActiveWorkflow((wf) => ({ ...wf, status: 'published' }));
-    setWorkflows((wfs) =>
-      wfs.map((w) => (w.id === activeWorkflowId ? { ...w, status: 'published' } : w))
-    );
-    setIsPublishing(false);
-    alert('Workflow published successfully!');
   }, [activeWorkflowId]);
 
-  const handleValidate = useCallback(() => {
-    // TODO: Validate workflow
-    const triggerNodes = nodes.filter((n) => n.type === 'trigger');
-    if (triggerNodes.length === 0) {
-      alert('Workflow must have at least one trigger node');
+  const handlePublish = useCallback(async () => {
+    if (!communityId || !activeWorkflowId) return;
+    setIsPublishing(true);
+    setBanner(null);
+    try {
+      await workflowApi.updateWorkflow(communityId, activeWorkflowId, {
+        definition: { nodes, edges },
+      });
+      const response = await workflowApi.publishWorkflow(communityId, activeWorkflowId);
+      const published = response.data?.workflow;
+      if (published) {
+        setActiveWorkflow(published);
+        setWorkflows((wfs) => wfs.map((w) => (w.id === published.id ? published : w)));
+        setBanner({ type: 'success', text: 'Workflow published' });
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to publish workflow') });
+    } finally {
+      setIsPublishing(false);
+    }
+  }, [activeWorkflowId, communityId, edges, nodes]);
+
+  const handleUnpublish = useCallback(async () => {
+    if (!communityId || !activeWorkflowId) return;
+    setIsPublishing(true);
+    setBanner(null);
+    try {
+      const response = await workflowApi.unpublishWorkflow(communityId, activeWorkflowId);
+      const draft = response.data?.workflow;
+      if (draft) {
+        setActiveWorkflow(draft);
+        setWorkflows((wfs) => wfs.map((w) => (w.id === draft.id ? draft : w)));
+        setBanner({ type: 'success', text: 'Workflow reverted to draft' });
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to unpublish workflow') });
+    } finally {
+      setIsPublishing(false);
+    }
+  }, [activeWorkflowId, communityId]);
+
+  const handleValidate = useCallback(async () => {
+    if (!communityId || !activeWorkflowId) {
+      setBanner({ type: 'error', text: 'Create or select a workflow before validating' });
       return;
     }
-    alert('Workflow is valid!');
-  }, [nodes]);
+    setBanner(null);
+    try {
+      const response = await workflowApi.validateWorkflow(communityId, activeWorkflowId, {
+        definition: { nodes, edges },
+      });
+      const { isValid, errors = [], warnings = [] } = response.data || {};
+      if (isValid) {
+        const suffix = warnings.length > 0 ? ` (${warnings.length} warning(s): ${warnings.join('; ')})` : '';
+        setBanner({ type: 'success', text: `Workflow is valid${suffix}` });
+      } else {
+        setBanner({ type: 'error', text: errors.join('; ') || 'Workflow validation failed' });
+      }
+    } catch (err) {
+      setBanner({ type: 'error', text: apiErrorMessage(err, 'Failed to validate workflow') });
+    }
+  }, [activeWorkflowId, communityId, edges, nodes]);
 
   const handleClear = useCallback(() => {
-    if (confirm('Are you sure you want to clear the canvas?')) {
-      setNodes([]);
-      setEdges([]);
-    }
-  }, [setNodes, setEdges]);
+    if (!window.confirm('Are you sure you want to clear the canvas?')) return;
+    setNodes([]);
+    setEdges([]);
+    pushHistory([], []);
+  }, [pushHistory, setEdges, setNodes]);
 
   const handleUndo = useCallback(() => {
-    // TODO: Implement undo
-  }, []);
+    if (historyStep <= 0) return;
+    const prevStep = historyStep - 1;
+    const snapshot = history[prevStep];
+    if (!snapshot) return;
+    setNodes(snapshot.nodes);
+    setEdges(snapshot.edges);
+    setHistoryStep(prevStep);
+  }, [history, historyStep, setEdges, setNodes]);
 
   const handleRedo = useCallback(() => {
-    // TODO: Implement redo
-  }, []);
+    if (historyStep >= history.length - 1) return;
+    const nextStep = historyStep + 1;
+    const snapshot = history[nextStep];
+    if (!snapshot) return;
+    setNodes(snapshot.nodes);
+    setEdges(snapshot.edges);
+    setHistoryStep(nextStep);
+  }, [history, historyStep, setEdges, setNodes]);
 
-  // Test panel actions
   const handleHighlightNode = useCallback(
     (nodeId) => {
       setNodes((nds) =>
@@ -260,16 +408,12 @@ function WorkflowCanvas() {
           },
         }))
       );
-
-      // Clear highlight after delay
-      setTimeout(() => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
         setNodes((nds) =>
           nds.map((node) => ({
             ...node,
-            style: {
-              ...node.style,
-              boxShadow: undefined,
-            },
+            style: { ...node.style, boxShadow: undefined },
           }))
         );
       }, 1000);
@@ -279,7 +423,6 @@ function WorkflowCanvas() {
 
   return (
     <div className="flex h-[calc(100vh-4rem)]">
-      {/* Workflow List Sidebar */}
       <WorkflowSidebar
         workflows={workflows}
         activeWorkflowId={activeWorkflowId}
@@ -288,11 +431,9 @@ function WorkflowCanvas() {
         onDeleteWorkflow={handleDeleteWorkflow}
       />
 
-      {/* Main Canvas Area */}
       <div className="flex-1 flex flex-col">
-        {/* Toolbar */}
         <WorkflowToolbar
-          workflowName={activeWorkflow?.name || 'Workflow'}
+          workflowName={activeWorkflow?.name || (loading ? 'Loading workflows...' : 'No workflow selected')}
           workflowStatus={activeWorkflow?.status || 'draft'}
           canUndo={historyStep > 0}
           canRedo={historyStep < history.length - 1}
@@ -302,13 +443,34 @@ function WorkflowCanvas() {
           onSave={handleSave}
           onTest={handleTest}
           onPublish={handlePublish}
+          onUnpublish={handleUnpublish}
           onValidate={handleValidate}
           isSaving={isSaving}
           isTesting={isTesting}
           isPublishing={isPublishing}
         />
 
-        {/* React Flow Canvas */}
+        {banner && (
+          <div
+            role="status"
+            className={`px-4 py-2 text-sm flex items-center justify-between border-b ${
+              banner.type === 'success'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : 'bg-red-500/15 text-red-300 border-red-500/30'
+            }`}
+          >
+            <span>{banner.text}</span>
+            <button
+              type="button"
+              aria-label="Dismiss message"
+              onClick={() => setBanner(null)}
+              className="ml-4 opacity-80 hover:opacity-100"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 bg-navy-950" ref={reactFlowWrapper}>
           <ReactFlow
             nodes={nodes}
@@ -352,10 +514,8 @@ function WorkflowCanvas() {
         </div>
       </div>
 
-      {/* Node Palette */}
       <WorkflowNodePalette />
 
-      {/* Properties Panel */}
       {showPropertiesPanel && (
         <WorkflowPropertiesPanel
           selectedNode={selectedNode}
@@ -364,9 +524,9 @@ function WorkflowCanvas() {
         />
       )}
 
-      {/* Test Panel */}
       {showTestPanel && (
         <WorkflowTestPanel
+          communityId={communityId}
           workflowId={activeWorkflowId}
           onClose={() => {
             setShowTestPanel(false);

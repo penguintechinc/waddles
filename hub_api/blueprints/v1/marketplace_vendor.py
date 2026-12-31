@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
-from flask_core.tenancy import tenant_middleware
+from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, Response, current_app, jsonify, request
 from quart_schema import validate_response
 
@@ -103,6 +103,30 @@ class VendorRequestResponse:
     success: bool
     request: VendorRequestDTO | None
     message: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class VendorSubmissionSummaryDTO:
+    """Vendor's own submission summary (no contact PII, payment details, or secrets)."""
+
+    id: str
+    moduleName: str
+    moduleDescription: str | None
+    moduleCategory: str | None
+    moduleVersion: str | None
+    status: str
+    rejectionReason: str | None
+    adminNotes: str | None
+    submittedAt: str | None
+    scopeCount: int
+
+
+@dataclass(slots=True, frozen=True)
+class VendorSubmissionsResponse:
+    """`{success, submissions}` envelope for `/marketplace/vendor/submissions`."""
+
+    success: bool
+    submissions: list[VendorSubmissionSummaryDTO]
 
 
 def _dal() -> Any:
@@ -373,6 +397,35 @@ async def submit_module_for_review(
             }
         ),
         200,
+    )
+
+
+# ===== Vendor submissions (caller-owned rows in vendor_submissions) =====
+
+
+@vendor_bp.route("/submissions", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(VendorSubmissionsResponse, 200)
+async def get_vendor_submissions() -> VendorSubmissionsResponse | tuple[dict[str, object], int]:
+    """`GET /api/v1/marketplace/vendor/submissions` -- scoped to verified caller email + tenant."""
+    dal = _dal()
+    ctx = get_tenant_context(request)
+    if ctx is None:
+        return {"success": False, "error": "Authentication required"}, 401
+    user_id = get_current_user_id(request)
+    try:
+        items = vendor.get_vendor_submissions(
+            dal,
+            user_id=user_id,
+            tenant_id=ctx.tenant_id,
+            status=request.args.get("status"),
+            sort_by=request.args.get("sortBy", "newest"),
+        )
+    except ApiError as exc:
+        return _err(exc)
+    return VendorSubmissionsResponse(
+        success=True,
+        submissions=[VendorSubmissionSummaryDTO(**item) for item in items],
     )
 
 
