@@ -252,6 +252,24 @@ async def _handle_start(duration_token: str) -> str:
     return f"A giveaway is open for {humanize_duration(duration_ms)}! Type !giveaway enter to join."
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("giveaway.invalid_community_config")
+        return {}
+
+
 async def _handle_enter(platform: str, author: str | None) -> str:
     """`!giveaway enter` -- add the caller to the active giveaway, once."""
     if not author:
@@ -264,8 +282,14 @@ async def _handle_enter(platform: str, author: str | None) -> str:
     pseudonym = _pseudonym(platform, author)
     if pseudonym in giveaway.entries:
         return f"{author}, you're already entered!"
-    if len(giveaway.entries) >= MAX_ENTRIES:
-        return f"the giveaway is full ({MAX_ENTRIES} max entries)"
+    cfg_max = _community_config().get("max_entries")
+    max_entries = (
+        cfg_max
+        if isinstance(cfg_max, int) and not isinstance(cfg_max, bool) and 1 <= cfg_max <= MAX_ENTRIES
+        else MAX_ENTRIES
+    )
+    if len(giveaway.entries) >= max_entries:
+        return f"the giveaway is full ({max_entries} max entries)"
     giveaway.entries.append(pseudonym)
     await _save(giveaway)
     log.info("giveaway.entered", entries=len(giveaway.entries))
@@ -351,6 +375,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
     head, _, rest = text.strip().partition(" ")
     head = head.lower()
     if head != _GIVEAWAY_HEAD:
+        return None
+    if _community_config().get("enabled") is False:
         return None
 
     command, arg = _resolve(head, rest.strip())

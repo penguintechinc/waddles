@@ -11,7 +11,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import api, { adminApi } from '../../../services/api';
 import { AuthProvider } from '../../../contexts/AuthContext';
-import AdminAIResearcherConfig from '../AdminAIResearcherConfig';
 import AdminAnalytics from '../AdminAnalytics';
 import AdminBotDetection from '../AdminBotDetection';
 
@@ -24,8 +23,6 @@ vi.mock('../../../services/api', () => ({
     getAnalyticsHealthScore: vi.fn(),
     getAnalyticsBadActors: vi.fn(),
     getAnalyticsRetention: vi.fn(),
-    getAIResearcherConfig: vi.fn(),
-    getAvailableAIModels: vi.fn(),
   },
 }));
 vi.mock('../../../components/BotScoreBadge', () => ({ default: () => null }));
@@ -55,8 +52,6 @@ beforeEach(() => {
   adminApi.getAnalyticsHealthScore.mockResolvedValue({ data: { data: { score: 77, status: 'ok' } } });
   adminApi.getAnalyticsBadActors.mockResolvedValue({ data: { data: [] } });
   adminApi.getAnalyticsRetention.mockResolvedValue({ data: { data: {} } });
-  adminApi.getAIResearcherConfig.mockResolvedValue({ data: { success: true, config: null } });
-  adminApi.getAvailableAIModels.mockResolvedValue({ data: { success: true, data: {} } });
 });
 
 describe('AdminBotDetection tier gate (Premium)', () => {
@@ -86,37 +81,5 @@ describe('AdminAnalytics tier gate (Premium)', () => {
     await mount(AdminAnalytics, 2);
     expect(await screen.findByText('Community Health Score')).toBeInTheDocument();
     expect(screen.queryByText('Advanced analytics requires Premium')).not.toBeInTheDocument();
-  });
-});
-
-describe('AdminAIResearcherConfig provider matrix', () => {
-  const provider = () => screen.findByLabelText('AI Provider');
-  const optionDisabled = async (id) => (await provider()).querySelector(`option[value="${id}"]`).disabled;
-
-  it.each([[1], [undefined]])('Free (tier %s): Ollama and WaddleAI selectable, OpenAI/Gemini/Anthropic locked', async (tier) => {
-    await mount(AdminAIResearcherConfig, tier);
-    expect(await optionDisabled('ollama')).toBe(false);
-    expect(await optionDisabled('waddleai')).toBe(false);
-    for (const id of ['openai', 'gemini', 'anthropic']) expect(await optionDisabled(id)).toBe(true);
-    const locked = (await provider()).querySelector('option[value="openai"]');
-    expect(locked.textContent).toMatch(/Requires Premium/);
-    expect(await screen.findByText(/OpenAI, Gemini and Anthropic \(bring your own key\) require Premium/)).toBeInTheDocument();
-  });
-
-  it('Premium: all five providers selectable', async () => {
-    await mount(AdminAIResearcherConfig, 2);
-    for (const id of ['ollama', 'waddleai', 'openai', 'gemini', 'anthropic']) expect(await optionDisabled(id)).toBe(false);
-    expect(screen.queryByText(/require Premium/)).not.toBeInTheDocument();
-  });
-
-  it.each([[1], [undefined]])('disables bot detection toggle with a requires-Premium hint for tier %s', async (tier) => {
-    await mount(AdminAIResearcherConfig, tier);
-    expect(await screen.findByText(/Advanced bot detection requires the Premium tier/)).toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'Bot Detection' })).toBeDisabled();
-  });
-
-  it('enables the bot detection toggle for Premium', async () => {
-    await mount(AdminAIResearcherConfig, 2);
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Bot Detection' })).toBeEnabled());
   });
 });

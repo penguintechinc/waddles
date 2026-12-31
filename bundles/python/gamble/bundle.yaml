@@ -50,10 +50,36 @@ permissions:
     justification: "gamble replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "gamble replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.4"
   min_version: "1.0.4"
   max_version: null
+community_config_schema:
+  type: object
+  description: Odds-based currency gamble game (!gamble).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 0
+      maximum: 3600
+      default: 10
+    odds_percent:
+      type: integer
+      title: Win Odds (%)
+      minimum: 1
+      maximum: 95
+      default: 45
+    starting_balance:
+      type: integer
+      title: Starting Balance
+      minimum: 1
+      maximum: 100000
+      default: 100

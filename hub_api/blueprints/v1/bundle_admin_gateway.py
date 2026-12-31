@@ -42,6 +42,7 @@ from services.community_authz import CommunityMembership, authorize_community
 from services.current_user import get_current_user_id
 from services.errors import ApiError
 from services.rate_limiting import RATE_LIMITER_CONFIG_KEY
+from services.route_guards import community_member_guard
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,8 @@ class ToolDTO:
     scope: str
     permitted: bool
     targetAppId: str
+    inputSchema: dict[str, Any] | None = None
+    outputSchema: dict[str, Any] | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -248,7 +251,13 @@ async def get_descriptor(community_id: int, app_id: str) -> DescriptorResponse |
         svc_scope = "community:moderate"
         if not svc.caller_holds(gate.membership, svc_scope):
             return _err(ApiError("community:moderate required", 403, "FORBIDDEN"))
-        d = svc.describe(gate.bundle, gate.membership)
+        d = await svc.describe_with_schemas(
+            _install_dal(),
+            gate.bundle,
+            gate.membership,
+            tenant_id=gate.ctx.tenant_id,
+            community_id=community_id,
+        )
     except ApiError as exc:
         logger.warning(
             "bundle_admin_refused op=%s status=%s code=%s", "descriptor", exc.status_code, exc.code
@@ -431,4 +440,210 @@ async def read_view(
     )
 
 
-BLUEPRINTS: list[Blueprint] = [bundle_admin_gateway_bp]
+member_modules_bp = Blueprint(
+    "v1_bundle_member_modules",
+    __name__,
+    url_prefix="/api/v1/apps/community/<cuuid:community_id>",
+)
+
+
+@dataclass(slots=True, frozen=True)
+class UserPageDTO:
+    """Member module page header/nav metadata."""
+
+    title: str
+    description: str | None
+    icon: str | None
+    category: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class UserToolDTO:
+    """One member-safe tool declared in `user_tools`, with target schemas for UI rendering."""
+
+    name: str
+    kind: str
+    description: str | None
+    targetAppId: str
+    inputSchema: dict[str, Any] | None = None
+    outputSchema: dict[str, Any] | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class MemberModuleSummaryDTO:
+    """One activated bundle exposing a member module page."""
+
+    appId: str
+    version: str
+    title: str
+    description: str | None
+    icon: str | None
+    category: str | None
+    toolCount: int
+
+
+@dataclass(slots=True, frozen=True)
+class MemberModulesResponse:
+    """Response DTO for `GET .../member-modules`."""
+
+    success: bool
+    modules: list[MemberModuleSummaryDTO]
+
+
+@dataclass(slots=True, frozen=True)
+class MemberDescriptorResponse:
+    """Response DTO for `GET .../bundles/<app_id>/member`."""
+
+    success: bool
+    appId: str
+    version: str
+    userPage: UserPageDTO | None
+    publicConfig: dict[str, Any]
+    tools: list[UserToolDTO]
+
+
+@member_modules_bp.route("/member-modules", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard  # type: ignore[misc]
+@validate_response(MemberModulesResponse)
+async def list_member_modules(community_id: int) -> MemberModulesResponse | tuple[Any, int]:
+    """List activated bundles exposing `user_tools` or `user_page` for community members."""
+    try:
+        ctx = get_tenant_context(request)
+        assert ctx is not None  # nosec B101 - tenant_middleware ran first
+        user_id = get_current_user_id(request)
+        await _rate_limit(user_id, community_id, "_all", "_member_modules", READ_RATE_PER_MIN)
+        modules = await svc.list_member_modules(
+            _install_dal(), tenant_id=ctx.tenant_id, community_id=community_id
+        )
+    except ApiError as exc:
+        logger.warning(
+            "bundle_member_refused op=%s status=%s code=%s",
+            "list_modules",
+            exc.status_code,
+            exc.code,
+        )
+        return _err(exc)
+    return MemberModulesResponse(
+        success=True,
+        modules=[MemberModuleSummaryDTO(**m) for m in modules],
+    )
+
+
+@bundle_admin_gateway_bp.route("/member", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard  # type: ignore[misc]
+@validate_response(MemberDescriptorResponse)
+async def get_member_descriptor(
+    community_id: int, app_id: str
+) -> MemberDescriptorResponse | tuple[Any, int]:
+    """Member descriptor (`userPage`, member-safe `tools`, `publicConfig`) for one bundle."""
+    try:
+        gate = await _gate(community_id, app_id, name="_member", limit=READ_RATE_PER_MIN)
+        d = await svc.describe_member(
+            _install_dal(),
+            gate.bundle,
+            tenant_id=gate.ctx.tenant_id,
+            community_id=community_id,
+        )
+    except ApiError as exc:
+        logger.warning(
+            "bundle_member_refused op=%s status=%s code=%s",
+            "descriptor",
+            exc.status_code,
+            exc.code,
+        )
+        return _err(exc)
+    return MemberDescriptorResponse(
+        success=True,
+        appId=d["appId"],
+        version=d["version"],
+        userPage=UserPageDTO(**d["userPage"]) if d["userPage"] is not None else None,
+        publicConfig=d["publicConfig"],
+        tools=[UserToolDTO(**t) for t in d["tools"]],
+    )
+
+
+@bundle_admin_gateway_bp.route("/member/data/<view_name>", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard  # type: ignore[misc]
+@validate_response(ToolResponse)
+async def read_member_view(
+    community_id: int, app_id: str, view_name: str
+) -> ToolResponse | tuple[Any, int]:
+    """Paginated member-safe data view: `?limit=&cursor=&args=<url-encoded JSON object>`."""
+    try:
+        _check_name(view_name)
+        raw_args = request.args.get("args", "{}")
+        if len(raw_args) > _MAX_QUERY_ARGS:
+            raise ApiError("args too large", 413, "args_too_large")
+        try:
+            args = json.loads(raw_args)
+            raw_limit = request.args.get("limit")
+            limit = int(raw_limit) if raw_limit is not None else None
+        except ValueError as exc:
+            raise ApiError(
+                "args must be a JSON object, limit an integer", 400, "BAD_REQUEST"
+            ) from exc
+        if not isinstance(args, dict):
+            raise ApiError("args must be a JSON object", 400, "BAD_REQUEST")
+        gate = await _gate(community_id, app_id, name=f"m:{view_name}", limit=READ_RATE_PER_MIN)
+        out = await svc.read_member_data_view(
+            _install_dal(),
+            _transport(),
+            gate.bundle,
+            view_name=view_name,
+            tenant_id=gate.ctx.tenant_id,
+            community_id=community_id,
+            actor_id=gate.user_id,
+            args=args,
+            limit=limit,
+            cursor=request.args.get("cursor"),
+        )
+    except ApiError as exc:
+        logger.warning(
+            "bundle_member_refused op=%s status=%s code=%s",
+            "data_view",
+            exc.status_code,
+            exc.code,
+        )
+        return _err(exc)
+    return ToolResponse(
+        success=True, result=out.result, limit=out.limit, nextCursor=out.next_cursor
+    )
+
+
+@bundle_admin_gateway_bp.route("/member/actions/<tool_name>", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard  # type: ignore[misc]
+@validate_request(ActionRequest)
+@validate_response(ToolResponse)
+async def invoke_member_action(
+    data: ActionRequest, community_id: int, app_id: str, tool_name: str
+) -> ToolResponse | tuple[Any, int]:
+    """Invoke a manifest-declared member-safe action tool (`user_tools`)."""
+    try:
+        _check_name(tool_name)
+        gate = await _gate(community_id, app_id, name=f"m:{tool_name}", limit=ACTION_RATE_PER_MIN)
+        out = await svc.invoke_member_action(
+            _install_dal(),
+            _transport(),
+            gate.bundle,
+            tool_name=tool_name,
+            tenant_id=gate.ctx.tenant_id,
+            community_id=community_id,
+            actor_id=gate.user_id,
+            args=data.args,
+        )
+    except ApiError as exc:
+        logger.warning(
+            "bundle_member_refused op=%s status=%s code=%s",
+            "member_action",
+            exc.status_code,
+            exc.code,
+        )
+        return _err(exc)
+    return ToolResponse(success=True, result=out.result)
+
+
+BLUEPRINTS: list[Blueprint] = [bundle_admin_gateway_bp, member_modules_bp]

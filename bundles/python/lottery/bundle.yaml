@@ -58,10 +58,42 @@ permissions:
     justification: "lottery replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "lottery replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.1"
   min_version: "1.0.1"
   max_version: null
+community_config_schema:
+  type: object
+  description: Scheduled lottery rounds (!lottery).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    ticket_price:
+      type: integer
+      title: Ticket Price
+      minimum: 1
+      maximum: 10000
+      default: 10
+    max_buy:
+      type: integer
+      title: Max Tickets Per Buy
+      minimum: 1
+      maximum: 100
+      default: 10
+    max_tickets_per_user:
+      type: integer
+      title: Max Tickets Per User
+      minimum: 1
+      maximum: 200
+      default: 20
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 0
+      maximum: 3600
+      default: 5

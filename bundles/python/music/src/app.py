@@ -521,6 +521,24 @@ async def _execute(
         return reply, None
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("music.invalid_community_config")
+        return {}
+
+
 async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """Implement `process-stage.transform`: recognize the command heads and run the tool calls.
 
@@ -542,6 +560,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
     elif head_lower in _LINK_HEADS:
         command = "link"
     else:
+        return None
+    if _community_config().get("enabled") is False:
         return None
     channel_id = event.payload.get("channel_id")
     if not channel_id:

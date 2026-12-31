@@ -709,6 +709,24 @@ async def _screen(event: PlatformEvent, text: str, community: str | None) -> Pla
         raise RuntimeError("chatguard state backend failed") from exc
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("chatguard.invalid_community_config")
+        return {}
+
+
 async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """Implement `process-stage.transform`: handle commands, and screen ordinary chat lines.
 
@@ -729,6 +747,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
         return None
     stripped = raw.strip()
     if not stripped:
+        return None
+    if _community_config().get("enabled") is False:
         return None
     community = get_bundle_context().community
     head = stripped.partition(" ")[0].lower()

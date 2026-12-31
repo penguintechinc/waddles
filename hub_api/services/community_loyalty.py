@@ -158,6 +158,25 @@ class RedemptionDTO:
 
 
 @dataclass(slots=True, frozen=True)
+class AdminRedemptionDTO:
+    """Admin-facing `loyalty_redemptions` row (tokenized `user_uuid`, never raw platform id)."""
+
+    id: int
+    community_id: int
+    item_id: int
+    item_name: str
+    platform: str
+    user_uuid: str | None
+    cost: int
+    status: str
+    note: str | None
+    currency_name: str
+    currency_symbol: str
+    created_at: str | None
+    fulfilled_at: str | None
+
+
+@dataclass(slots=True, frozen=True)
 class StatsDTO:
     """Community-wide loyalty currency stats -- backs the admin `GET .../stats` route."""
 
@@ -828,6 +847,159 @@ async def upsert_item(
     rows = await async_dal.select_async(dal(dal.loyalty_shop_items.id == int(new_id)))
     logger.debug("loyalty.item.created community_id=%s sku=%s", community_id, sku)
     return _item_dto(rows.first())
+
+
+async def update_item(
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    item_id: int,
+    sku: str | None = None,
+    name: str | None = None,
+    description: str | None = None,
+    clear_description: bool = False,
+    cost: int | None = None,
+    stock: int | None = None,
+    clear_stock: bool = False,
+    enabled: bool | None = None,
+    requires_mod_approval: bool | None = None,
+) -> ShopItemDTO:
+    """Update a community's shop item by primary key (404 if missing or cross-community)."""
+    _ensure_tables(dal)
+    existing = await async_dal.select_async(
+        dal(
+            (dal.loyalty_shop_items.id == item_id)
+            & (dal.loyalty_shop_items.community_id == community_id)
+        )
+    )
+    if not existing:
+        raise not_found("Shop item not found")
+
+    fields: dict[str, Any] = {}
+    if sku is not None:
+        clean_sku = sku.strip()
+        if not clean_sku or len(clean_sku) > 64:
+            raise bad_request("sku must be 1-64 characters")
+        dup = await async_dal.select_async(
+            dal(
+                (dal.loyalty_shop_items.community_id == community_id)
+                & (dal.loyalty_shop_items.sku == clean_sku)
+                & (dal.loyalty_shop_items.id != item_id)
+            )
+        )
+        if dup:
+            raise conflict(f"sku '{clean_sku}' already exists")
+        fields["sku"] = clean_sku
+    if name is not None:
+        clean_name = name.strip()
+        if not clean_name or len(clean_name) > 120:
+            raise bad_request("name must be 1-120 characters")
+        fields["name"] = clean_name
+    if clear_description:
+        fields["description"] = None
+    elif description is not None:
+        fields["description"] = description
+    if cost is not None:
+        if cost < 0:
+            raise bad_request("cost must be >= 0")
+        fields["cost"] = cost
+    if clear_stock:
+        fields["stock"] = None
+    elif stock is not None:
+        if stock < 0:
+            raise bad_request("stock must be >= 0")
+        fields["stock"] = stock
+    if enabled is not None:
+        fields["enabled"] = bool(enabled)
+    if requires_mod_approval is not None:
+        fields["requires_mod_approval"] = bool(requires_mod_approval)
+    if not fields:
+        raise bad_request("No shop item fields to update")
+
+    fields["updated_at"] = datetime.now(UTC)
+    query = (dal.loyalty_shop_items.id == item_id) & (
+        dal.loyalty_shop_items.community_id == community_id
+    )
+    await async_dal.update_async(query, **fields)
+    refreshed = await async_dal.select_async(dal(query))
+    logger.debug("loyalty.item.updated_by_id community_id=%s item_id=%s", community_id, item_id)
+    return _item_dto(refreshed.first())
+
+
+async def delete_item(async_dal: Any, dal: Any, *, community_id: int, item_id: int) -> None:
+    """Delete a community's shop item unless redemptions reference it (409 conflict)."""
+    _ensure_tables(dal)
+    existing = await async_dal.select_async(
+        dal(
+            (dal.loyalty_shop_items.id == item_id)
+            & (dal.loyalty_shop_items.community_id == community_id)
+        )
+    )
+    if not existing:
+        raise not_found("Shop item not found")
+    redeemed = await async_dal.select_async(
+        dal(
+            (dal.loyalty_redemptions.community_id == community_id)
+            & (dal.loyalty_redemptions.item_id == item_id)
+        ),
+        limitby=(0, 1),
+    )
+    if redeemed:
+        raise conflict("Shop item has redemptions; disable it instead of deleting")
+    await async_dal.delete_async(
+        (dal.loyalty_shop_items.id == item_id)
+        & (dal.loyalty_shop_items.community_id == community_id)
+    )
+    logger.debug("loyalty.item.deleted community_id=%s item_id=%s", community_id, item_id)
+
+
+_VALID_REDEMPTION_STATUSES = frozenset({"pending", "fulfilled", "refunded"})
+
+
+async def list_redemptions(
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    status: str | None = None,
+    limit: int = 50,
+) -> list[AdminRedemptionDTO]:
+    """List a community's redemptions newest first, with item names and tokenized member UUIDs."""
+    _ensure_tables(dal)
+    if status is not None and status not in _VALID_REDEMPTION_STATUSES:
+        raise bad_request(f"status must be one of {sorted(_VALID_REDEMPTION_STATUSES)}")
+    clamped = max(1, min(int(limit), _MAX_LEADERBOARD_LIMIT))
+    config = await get_config(async_dal, dal, community_id=community_id)
+    query = dal.loyalty_redemptions.community_id == community_id
+    if status is not None:
+        query &= dal.loyalty_redemptions.status == status
+    rows = await async_dal.select_async(
+        dal(query), orderby=~dal.loyalty_redemptions.id, limitby=(0, clamped)
+    )
+    item_rows = await async_dal.select_async(
+        dal(dal.loyalty_shop_items.community_id == community_id)
+    )
+    item_names = {int(r.id): str(r.name) for r in item_rows}
+    uuids = _member_uuid_map(dal, community_id, rows)
+    return [
+        AdminRedemptionDTO(
+            id=int(row.id),
+            community_id=int(row.community_id),
+            item_id=int(row.item_id),
+            item_name=item_names.get(int(row.item_id), ""),
+            platform=str(row.platform),
+            user_uuid=uuids.get((str(row.platform), str(row.platform_user_id))),
+            cost=int(row.cost),
+            status=str(row.status),
+            note=row.note,
+            currency_name=config.currency_name,
+            currency_symbol=config.currency_symbol,
+            created_at=_iso(row.created_at),
+            fulfilled_at=_iso(row.fulfilled_at),
+        )
+        for row in rows
+    ]
 
 
 # ---------------------------------------------------------------------------

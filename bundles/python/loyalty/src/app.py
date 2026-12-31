@@ -8,6 +8,7 @@ reply. Admin tools are gated by host-verified community scopes, never chat badge
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
 
@@ -96,6 +97,24 @@ def _key(event: PlatformEvent) -> str:
     return hashlib.sha256(f"loyalty:{event.platform}:{message_id}".encode()).hexdigest()
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("loyalty.invalid_community_config")
+        return {}
+
+
 async def _execute(event: PlatformEvent, parsed: ParsedCliCommand) -> str:
     """Resolve schema-parsed CLI values to one approved service tool."""
     verb = parsed.subcommand or parsed.command
@@ -116,7 +135,17 @@ async def _execute(event: PlatformEvent, parsed: ParsedCliCommand) -> str:
         )
         return f"Transferred {result['amount']} {result['alias']}."
     if verb in {"leaders", "top"}:
-        result = await tool.invoke(SERVICE, "points_leaders", {"limit": 10})
+        raw_limit = _community_config().get("leaderboard_limit", 10)
+        limit = (
+            raw_limit
+            if (
+                isinstance(raw_limit, int)
+                and not isinstance(raw_limit, bool)
+                and 1 <= raw_limit <= 100
+            )
+            else 10
+        )
+        result = await tool.invoke(SERVICE, "points_leaders", {"limit": limit})
         entries = result["entries"]
         return f"Leaderboard ({result['alias']}): " + (
             ", ".join(f"{i}. {row['user']}={row['balance']}" for i, row in enumerate(entries, 1))
@@ -151,6 +180,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
         return None
     command = re.match(r"^\s*!(points|give)(?=\s|$)", text, re.IGNORECASE)
     if command is None:
+        return None
+    if _community_config().get("enabled") is False:
         return None
     if not event.payload.get("channel_id"):
         raise ValueError("points requires an origin channel")

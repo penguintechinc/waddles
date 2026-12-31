@@ -45,3 +45,18 @@ permissions:
   - id: "chat.send:twitch"
     justification: "roulette replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Six-chamber chat roulette game (!roulette).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 0
+      maximum: 3600
+      default: 30

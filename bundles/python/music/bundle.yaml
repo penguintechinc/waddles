@@ -150,7 +150,6 @@ permissions:
     justification: "Delegate the song-request queue to the music-requests service"
     params:
       write: true
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
@@ -197,3 +196,92 @@ requested_tools:
   - tool: settings.set
     access: write
     target_app_id: penguintechinc.waddles.music-requests
+community_config_schema:
+  type: object
+  description: Song request queue chat commands (!sr, !music, !songqueue).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    max_per_user:
+      type: integer
+      title: Max Requests Per User
+      minimum: 1
+      maximum: 10
+      default: 3
+      x-public: true
+    show_limit:
+      type: integer
+      title: Queue Reply Limit
+      minimum: 1
+      maximum: 25
+      default: 5
+admin_tools:
+- name: requests
+  tool: requests.list
+  kind: read
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.music-requests
+- name: history
+  tool: history.list
+  kind: read
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.music-requests
+- name: top_stats
+  tool: music.stats.top
+  kind: read
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.music-requests
+- name: remove_request
+  tool: requests.remove
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.music-requests
+- name: advance_queue
+  tool: requests.advance
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.music-requests
+- name: set_config
+  tool: config.set
+  kind: action
+  scope: community:admin
+  target_app_id: penguintechinc.waddles.music-requests
+- name: set_settings
+  tool: settings.set
+  kind: action
+  scope: community:admin
+  target_app_id: penguintechinc.waddles.music-requests
+user_tools:
+- name: requests
+  tool: requests.list
+  kind: read
+  description: View upcoming song requests.
+  target_app_id: penguintechinc.waddles.music-requests
+- name: history
+  tool: history.list
+  kind: read
+  description: View recently played songs.
+  target_app_id: penguintechinc.waddles.music-requests
+- name: top_stats
+  tool: music.stats.top
+  kind: read
+  description: Top requested artists and songs.
+  target_app_id: penguintechinc.waddles.music-requests
+- name: request_song
+  tool: requests.add
+  kind: action
+  description: Add a song request to the queue.
+  target_app_id: penguintechinc.waddles.music-requests
+- name: cancel_own
+  tool: requests.cancel_own
+  kind: action
+  description: Cancel one of your pending song requests.
+  target_app_id: penguintechinc.waddles.music-requests
+user_page:
+  title: Song Requests
+  description: Browse the live song queue, history, and request tracks.
+  icon: musical-note
+  category: music

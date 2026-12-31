@@ -57,10 +57,36 @@ permissions:
     justification: "blackjack replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "blackjack replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.1"
   min_version: "1.0.1"
   max_version: null
+community_config_schema:
+  type: object
+  description: Economy-backed blackjack game (!blackjack).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    min_bet:
+      type: integer
+      title: Minimum Bet
+      minimum: 1
+      maximum: 500
+      default: 1
+    max_bet:
+      type: integer
+      title: Maximum Bet
+      minimum: 1
+      maximum: 500
+      default: 100
+    timeout_seconds:
+      type: integer
+      title: Hand Timeout (seconds)
+      minimum: 30
+      maximum: 3600
+      default: 180

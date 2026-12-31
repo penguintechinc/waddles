@@ -99,3 +99,51 @@ requested_tools:
 - tool: give
   access: write
   target_app_id: penguintechinc.waddles.economy
+community_config_schema:
+  type: object
+  description: Community loyalty points chat commands (!points, !give).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    currency_name:
+      type: string
+      title: Currency Display Name
+      maxLength: 40
+      default: points
+      x-public: true
+    leaderboard_limit:
+      type: integer
+      title: Leaderboard Size
+      minimum: 1
+      maximum: 100
+      default: 10
+admin_tools:
+- name: leaderboard
+  tool: points_leaders
+  kind: read
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.economy
+- name: points_set
+  tool: points_set
+  kind: action
+  scope: community:admin
+  target_app_id: penguintechinc.waddles.economy
+- name: points_adjust
+  tool: points_adjust
+  kind: action
+  scope: community:admin
+  target_app_id: penguintechinc.waddles.economy
+user_tools:
+- name: leaderboard
+  tool: points_leaders
+  kind: read
+  description: Top community point balances.
+  target_app_id: penguintechinc.waddles.economy
+user_page:
+  title: Loyalty Points
+  description: View top community balances and currency rules.
+  icon: trophy
+  category: loyalty

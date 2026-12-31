@@ -130,10 +130,105 @@ requested_tools:
 - tool: youtube.chat.unban
   access: write
   target_app_id: penguintechinc.waddles.youtube
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.1.0"
   min_version: "1.0.1"
   max_version: null
+community_config_schema:
+  type: object
+  description: Automated chat moderation filters and platform mod actions.
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    caps_percent:
+      type: integer
+      title: Caps Filter Threshold (%)
+      minimum: 1
+      maximum: 100
+      default: 70
+    caps_min_length:
+      type: integer
+      title: Caps Minimum Length
+      minimum: 1
+      maximum: 200
+      default: 10
+    symbols_percent:
+      type: integer
+      title: Symbols Filter Threshold (%)
+      minimum: 1
+      maximum: 100
+      default: 60
+    symbols_min_length:
+      type: integer
+      title: Symbols Minimum Length
+      minimum: 1
+      maximum: 200
+      default: 10
+    permit_seconds:
+      type: integer
+      title: Link Permit Duration (seconds)
+      minimum: 1
+      maximum: 600
+      default: 60
+    warn_seconds:
+      type: integer
+      title: Warning Cooldown (seconds)
+      minimum: 1
+      maximum: 3600
+      default: 30
+admin_tools:
+- name: twitch_ban
+  tool: twitch.moderation.ban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.twitch
+- name: twitch_timeout
+  tool: twitch.moderation.timeout
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.twitch
+- name: twitch_unban
+  tool: twitch.moderation.unban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.twitch
+- name: discord_kick
+  tool: discord.moderation.kick
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.discord
+- name: discord_ban
+  tool: discord.moderation.ban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.discord
+- name: discord_unban
+  tool: discord.moderation.unban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.discord
+- name: discord_timeout
+  tool: discord.moderation.timeout
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.discord
+- name: discord_untimeout
+  tool: discord.moderation.untimeout
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.discord
+- name: youtube_ban
+  tool: youtube.chat.ban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.youtube
+- name: youtube_unban
+  tool: youtube.chat.unban
+  kind: action
+  scope: community:moderate
+  target_app_id: penguintechinc.waddles.youtube
