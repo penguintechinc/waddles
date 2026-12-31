@@ -2,7 +2,7 @@
 # image (Dockerfile installs requirements.txt only). Mirrors
 # core/svc_presentation/requirements-dev.in's shape.
 -r requirements.in
-pytest>=9.0.3,<10.0.0
+pytest>=9.2.0,<10.0.0
 pytest-asyncio>=1.0.0,<2.0.0
 pytest-cov>=5.0.0,<6.0.0
 mypy>=1.13.0,<2.0.0
