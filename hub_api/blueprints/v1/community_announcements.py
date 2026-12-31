@@ -27,6 +27,7 @@ from services.community_announcements import (
     Announcement,
     AnnouncementListResponse,
     AnnouncementResponse,
+    MemberAnnouncementListResponse,
     archive_announcement,
     broadcast_to_all_platforms,
     create_announcement,
@@ -34,6 +35,7 @@ from services.community_announcements import (
     get_announcement,
     get_broadcast_status,
     list_announcements,
+    list_member_announcements,
     pin_announcement,
     publish_announcement,
     unpin_announcement,
@@ -46,9 +48,16 @@ from services.community_common import (
     get_current_user,
 )
 from services.public_ids import PublicIdTarget, build_view_arg_translator
-from services.route_guards import community_admin_guard, community_admin_scope
+from services.route_guards import (
+    community_admin_guard,
+    community_admin_scope,
+    community_member_guard,
+)
 
 announcements_bp = Blueprint("v1_community_announcements", __name__, url_prefix="/api/v1/admin")
+announcements_member_bp = Blueprint(
+    "v1_community_announcements_member", __name__, url_prefix="/api/v1/communities"
+)
 
 #: `<puuid:announcement_id>` -> numeric id, resolved inside the URL community (unknown, foreign and
 #: malformed UUIDs all become the handler's existing 404).
@@ -320,4 +329,27 @@ async def broadcast_status_route(
     return {"success": True, "data": [asdict(r) for r in records]}, 200
 
 
-BLUEPRINTS: list[Blueprint] = [announcements_bp]
+@announcements_member_bp.route("/<cuuid:community_id>/announcements", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_member_guard  # type: ignore[misc]
+@validate_response(MemberAnnouncementListResponse)
+async def list_member_route(
+    community_id: int,
+) -> MemberAnnouncementListResponse | tuple[dict[str, object], int]:
+    """`GET /api/v1/communities/<id>/announcements` -- published announcements for members."""
+    ctx = get_tenant_context(request)
+    assert ctx is not None  # nosec B101
+    if not await feature_enabled(FEATURE_COMMUNITY_ANNOUNCEMENTS, tenant=ctx.tenant_slug):
+        return feature_not_enabled("Community announcements are not enabled for this plan")
+    if not _tenant_ok(community_id):
+        return api_error("Community not found", status_code=404)
+    raw_page = request.args.get("page", "1")
+    raw_limit = request.args.get("limit", "20")
+    page = max(1, int(raw_page)) if raw_page.lstrip("-").isdigit() else 1
+    limit = min(100, max(1, int(raw_limit))) if raw_limit.lstrip("-").isdigit() else 20
+    return list_member_announcements(
+        current_app.config["dal"], community_id, page=page, limit=limit
+    )
+
+
+BLUEPRINTS: list[Blueprint] = [announcements_bp, announcements_member_bp]

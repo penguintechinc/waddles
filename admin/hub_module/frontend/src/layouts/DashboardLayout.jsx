@@ -43,7 +43,8 @@ function DashboardLayout() {
   // KMS (BYOK) is gated by its own scope; it can be held without tenant:admin.
   const canKms = Boolean(hasScope?.('compliance.kms:admin') && tenantSlug);
   const location = useLocation();
-  const { id: communityId } = useParams();
+  const { id, communityId: paramCommunityId } = useParams();
+  const communityId = id || paramCommunityId;
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   // Music page is feature-flagged (defaults OFF); only advertise it when the page will render.

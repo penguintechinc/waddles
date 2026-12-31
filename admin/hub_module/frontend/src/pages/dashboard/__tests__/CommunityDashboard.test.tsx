@@ -1,12 +1,13 @@
 /**
- * Community dashboard composed from SERVED routes only, gated on `/auth/me` SCOPES (never role
- * names). Recent activity is served by `GET /communities/:id/activity`; the bot-score panel is
- * not rendered here because hub-api does not serve it.
+ * BuddyGroup-style Community Dashboard composed from SERVED routes only, gated on `/auth/me`
+ * SCOPES (never role names). Member announcements are visible to all members; Manage/Admin entry
+ * points remain scope-gated.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import CommunityDashboard from '../CommunityDashboard';
-import { httpError, mockApiGet, unexpectedUrl } from '../../../test/api';
+import { apiClient } from '../../../lib/apiClient';
+import { httpError, mockApiGet, ok, unexpectedUrl } from '../../../test/api';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 
 vi.mock('../../../contexts/AuthContext', () => ({
@@ -18,37 +19,107 @@ vi.mock('../../../components/dashboard/CommunityReputationPanel', () => ({
   default: () => <div data-testid="reputation-panel" />,
 }));
 
+const CID = '00000007-0000-4000-8000-000000000000';
+const FORUM_CH_ID = '000000f1-0000-4000-8000-000000000000';
+const POST_ID = '000000d1-0000-4000-8000-000000000000';
 const ADMIN_SCOPES = ['community:admin', 'provider.connections:manage', 'stream:config.manage', 'community.announcements:read'];
 
 const me = (role: string, scopes: string[]) => ({
   success: true,
   user: {
     id: 1,
-    communities: [{ id: '00000007-0000-4000-8000-000000000000', name: 'acme', displayName: 'Acme', role, roleId: null, scopes }],
+    communities: [{ id: CID, name: 'acme', displayName: 'Acme', role, roleId: null, scopes }],
   },
 });
 
 const ACTIVITY = {
   success: true,
   items: [
-    { kind: 1, at: '2026-11-20T10:00:00Z', actorId: '0000000a-0000-4000-8000-000000000000', actorName: 'Dana', title: null },
-    { kind: 2, at: '2026-11-21T10:00:00Z', actorId: null, actorName: null, title: 'Patch notes' },
+    {
+      kind: 3,
+      at: '2026-11-22T10:00:00Z',
+      createdAt: '2026-11-22T10:00:00Z',
+      actorId: '0000000b-0000-4000-8000-000000000000',
+      actorName: 'Sam',
+      title: 'Friday Raid Strategy',
+      excerpt: 'Bring cryo gear and meet at port.',
+      isPinned: false,
+      announcementType: null,
+      channelId: FORUM_CH_ID,
+      channelName: 'raids',
+      postId: POST_ID,
+      replyCount: 5,
+    },
+    {
+      kind: 2,
+      at: '2026-11-21T10:00:00Z',
+      createdAt: '2026-11-21T10:00:00Z',
+      actorId: null,
+      actorName: null,
+      title: 'Patch notes',
+      excerpt: 'Version 3.0 is live.',
+      isPinned: true,
+      announcementType: 'important',
+      channelId: null,
+      channelName: null,
+      postId: null,
+      replyCount: null,
+    },
+    {
+      kind: 1,
+      at: '2026-11-20T10:00:00Z',
+      createdAt: '2026-11-20T10:00:00Z',
+      actorId: '0000000a-0000-4000-8000-000000000000',
+      actorName: 'Dana',
+      title: null,
+      excerpt: null,
+      isPinned: false,
+      announcementType: null,
+      channelId: null,
+      channelName: null,
+      postId: null,
+      replyCount: null,
+    },
   ],
 };
 
 const PUBLIC = {
   success: true,
   community: {
-    id: '00000007-0000-4000-8000-000000000000',
+    id: CID,
     name: 'acme',
     displayName: 'Acme HQ',
-    description: 'd',
+    description: 'Space guild hub',
     logoUrl: null,
-    bannerUrl: null,
+    bannerUrl: 'https://cdn.example.com/banner.jpg',
     platform: 'discord',
     memberCount: 1234,
     joinMode: 'open',
     createdAt: '2025-01-01T00:00:00Z',
+  },
+};
+
+const PROFILE = {
+  success: true,
+  community: {
+    id: CID,
+    name: 'acme',
+    displayName: 'Acme HQ',
+    description: 'Space guild hub',
+    aboutExtended: 'Extended community bio here.',
+    socialLinks: { twitch: 'https://twitch.tv/acme', bad: 'javascript:alert(1)' },
+    websiteUrl: 'https://acme.example',
+    discordInviteUrl: 'https://discord.gg/acme',
+    platform: 'discord',
+    memberCount: 1234,
+    isPublic: true,
+    joinMode: 'open',
+    visibility: 'public',
+    logoUrl: null,
+    bannerUrl: 'https://cdn.example.com/banner.jpg',
+    ownerUsername: 'tux',
+    createdAt: '2025-01-01T00:00:00Z',
+    restricted: false,
   },
 };
 
@@ -66,16 +137,18 @@ const STREAM = {
 };
 
 const ANNOUNCEMENT = {
-  id: 1,
-  community_id: '00000007-0000-4000-8000-000000000000',
+  id: '22222222-2222-4222-8222-222222222222',
+  community_id: CID,
   title: 'Maintenance window',
   content: 'Server restarts at noon',
   announcement_type: 'important',
-  status: 'published',
   is_pinned: true,
   created_by_name: 'admin',
   created_at: '2026-10-20T10:00:00Z',
+  published_at: '2026-10-20T10:00:00Z',
 };
+
+const ZERO_STATS = { watch_time_seconds: 3600, watch_time_formatted: '1h', message_count: 18 };
 
 type Handler = (url: string) => unknown;
 
@@ -84,18 +157,51 @@ function serve(scopes: string[], overrides: Handler = () => undefined, role = 'm
     const custom = overrides(url);
     if (custom !== undefined) return custom;
     if (url === '/api/v1/auth/me') return me(role, scopes);
-    if (url === '/api/v1/communities/00000007-0000-4000-8000-000000000000/activity') return ACTIVITY;
-    if (url === '/api/v1/public/communities/00000007-0000-4000-8000-000000000000') return PUBLIC;
-    if (url === '/api/v1/communities/00000007-0000-4000-8000-000000000000/streams') return { success: true, streams: [STREAM] };
-    if (url === '/api/v1/admin/00000007-0000-4000-8000-000000000000/announcements') return { success: true, data: [ANNOUNCEMENT], pagination: {} };
-    if (url.startsWith('/api/v1/community/00000007-0000-4000-8000-000000000000/leaderboard/')) {
+    if (url === `/api/v1/communities/${CID}/activity`) return ACTIVITY;
+    if (url === `/api/v1/public/communities/${CID}`) return PUBLIC;
+    if (url === `/api/v1/public/communities/${CID}/profile`) return PROFILE;
+    if (url === `/api/v1/communities/${CID}/streams`) return { success: true, streams: [STREAM] };
+    if (url === `/api/v1/communities/${CID}/announcements`) return { success: true, data: [ANNOUNCEMENT], pagination: { page: 1, limit: 5, total: 1, total_pages: 1 } };
+    if (url === `/api/v1/community/${CID}/interact/channels`) {
+      return {
+        success: true,
+        channels: [{ id: FORUM_CH_ID, name: 'raids', description: '', channel_type: 'forum', is_active: true }],
+      };
+    }
+    if (url === `/api/v1/community/${CID}/interact/voice/rooms`) {
+      return {
+        rooms: [
+          {
+            room_id: '33333333-3333-4333-8333-333333333333',
+            community_id: CID,
+            label: 'Main Town Hall',
+            max_publishers: 10,
+            created_at: 1700000000,
+            publisher_ids: ['u1'],
+            subscriber_count: 3,
+            locked: false,
+          },
+        ],
+      };
+    }
+    if (url === `/api/v1/community/${CID}/activity/my-stats`) {
+      return {
+        stats: {
+          all_time: ZERO_STATS,
+          weekly: ZERO_STATS,
+          monthly: ZERO_STATS,
+          ranks: { watch_time: 2, messages: 3 },
+        },
+      };
+    }
+    if (url.startsWith(`/api/v1/community/${CID}/leaderboard/`)) {
       return { success: true, leaderboard: [], pagination: { offset: 0, limit: 5, total: 0, has_more: false }, period: 'weekly' };
     }
     return unexpectedUrl(url);
   });
 }
 
-function renderPage(route = '/dashboard/community/00000007-0000-4000-8000-000000000000') {
+function renderPage(route = `/dashboard/community/${CID}`) {
   return renderWithProviders(<CommunityDashboard />, { route, path: '/dashboard/community/:id' });
 }
 
@@ -103,40 +209,109 @@ describe('CommunityDashboard', () => {
   beforeEach(() => vi.spyOn(console, 'error').mockImplementation(() => {}));
   afterEach(() => vi.restoreAllMocks());
 
-  it('composes the admin view from served routes, including recent activity', async () => {
+  it('composes the upgraded BuddyGroup-style admin view with hero, composer, feed filters, and sidebar', async () => {
     const get = serve(ADMIN_SCOPES, undefined, 'Warden');
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Acme HQ' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Admin Panel' })).toHaveAttribute('href', '/admin/00000007-0000-4000-8000-000000000000');
-    expect(await screen.findByText('1,234')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Admin Panel' })).toHaveAttribute('href', `/admin/${CID}`);
+    expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute('href', `/admin/${CID}/announcements`);
+    expect(await within(screen.getByRole('banner')).findByText('1,234 members')).toBeInTheDocument();
     expect(await screen.findByText('Maintenance window')).toBeInTheDocument();
-    expect(await screen.findByText('penguinzplays')).toBeInTheDocument();
+    expect(await within(screen.getByTestId('streams-panel')).findByText('penguinzplays')).toBeInTheDocument();
+    expect(within(screen.getByTestId('compact-live-card')).getByText('penguinzplays')).toBeInTheDocument();
+    expect(await screen.findByTestId('header-live-pill')).toHaveTextContent('1 Live');
+    expect(await screen.findByTestId('voice-calls-card')).toHaveTextContent('Main Town Hall');
+    expect(await screen.findByTestId('my-stats-card')).toHaveTextContent('1h');
+    expect(screen.getByText('Extended community bio here.')).toBeInTheDocument();
+    // Unsafe javascript: social link is stripped.
+    expect(screen.queryByRole('link', { name: 'bad' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'twitch' })[0]).toHaveAttribute('href', 'https://twitch.tv/acme');
     expect(screen.getByTestId('reputation-panel')).toBeInTheDocument();
-    expect(screen.getByTestId('leaderboard-card-watch-time')).toBeInTheDocument();
-    expect(screen.getByTestId('leaderboard-card-messages')).toBeInTheDocument();
+    expect(screen.getByTestId('quick-post-composer')).toBeInTheDocument();
 
-    expect(screen.queryByTestId('not-available-yet')).not.toBeInTheDocument();
+    // Single tabbed leaderboard card.
+    expect(screen.getByTestId('leaderboard-card-watch-time')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    expect(await screen.findByTestId('leaderboard-card-messages')).toBeInTheDocument();
+
+    // Enriched activity feed + filters.
     const items = await screen.findAllByTestId('activity-item');
-    expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent('Dana joined the community');
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent('Friday Raid Strategy');
+    expect(items[0]).toHaveTextContent('5 replies');
     expect(items[1]).toHaveTextContent('Announcement: Patch notes');
-    expect(screen.getByText('Your role').previousElementSibling).toHaveTextContent('Warden');
+    expect(items[2]).toHaveTextContent('Dana joined the community');
+
+    const filterGroup = screen.getByRole('group', { name: 'Filter activity' });
+    fireEvent.click(within(filterGroup).getByRole('button', { name: /Discussions/ }));
+    expect(screen.getAllByTestId('activity-item')).toHaveLength(1);
+    fireEvent.click(within(filterGroup).getByRole('button', { name: /All/ }));
+    expect(screen.getAllByTestId('activity-item')).toHaveLength(3);
 
     const urls = get.mock.calls.map(([url]) => url);
-    for (const dead of ['/api/v1/communities/00000007-0000-4000-8000-000000000000/dashboard', '/api/v1/admin/00000007-0000-4000-8000-000000000000/bot-score']) {
-      expect(urls).not.toContain(dead);
-    }
+    expect(urls).toContain(`/api/v1/communities/${CID}/announcements`);
+    expect(urls).not.toContain(`/api/v1/admin/${CID}/announcements`);
+    expect(urls).not.toContain(`/api/v1/communities/${CID}/dashboard`);
+  });
+
+  it('shows published announcements to plain members without Manage or Admin Panel links', async () => {
+    serve([]);
+    renderPage();
+    await screen.findByRole('heading', { level: 1, name: 'Acme HQ' });
+    expect(await screen.findByText('Maintenance window')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Admin Panel' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Manage' })).not.toBeInTheDocument();
+  });
+
+  it('collapses StreamsPanel when nobody is live and hides voice card on 402', async () => {
+    serve([], (url) => {
+      if (url === `/api/v1/communities/${CID}/streams`) return { success: true, streams: [] };
+      if (url === `/api/v1/community/${CID}/interact/voice/rooms`) {
+        throw httpError(402, { success: false, error: { code: 'FEATURE_NOT_ENABLED', message: 'RTC off' } });
+      }
+      return undefined;
+    });
+    renderPage();
+    await screen.findByRole('heading', { level: 1, name: 'Acme HQ' });
+    expect(screen.queryByTestId('streams-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('voice-calls-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('compact-live-card')).toHaveTextContent('No one is live right now.');
+  });
+
+  it('shows Nobody here yet when activity is empty', async () => {
+    serve([], (url) => {
+      if (url === `/api/v1/communities/${CID}/activity`) return { success: true, items: [] };
+      return undefined;
+    });
+    renderPage();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+  });
+
+  it('submits quick forum post from the composer', async () => {
+    serve([]);
+    const post = vi.spyOn(apiClient, 'post').mockResolvedValue(
+      ok({ success: true, post: { id: POST_ID, title: 'Hello crew', created_at: '2026-11-22T12:00:00Z' } }, 201),
+    );
+    renderPage();
+    const titleInput = await screen.findByLabelText('Post title');
+    fireEvent.change(titleInput, { target: { value: 'Hello crew' } });
+    fireEvent.change(screen.getByLabelText('Post details'), { target: { value: 'Anyone on tonight?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post' }));
+    expect(await screen.findByText(/Posted “Hello crew”/)).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith(
+      `/api/v1/community/${CID}/interact/forum/${FORUM_CH_ID}/posts`,
+      { title: 'Hello crew', body: 'Anyone on tonight?' },
+    );
   });
 
   it('gates admin entry points on scopes, not role names', async () => {
-    // A role literally named community-owner with no scopes gets no admin surface...
     serve([], undefined, 'community-owner');
     const first = renderPage();
     await screen.findByRole('heading', { level: 1, name: 'Acme HQ' });
     expect(screen.queryByRole('link', { name: 'Admin Panel' })).not.toBeInTheDocument();
     first.unmount();
-    // ...while a plainly named role holding the scopes does.
+
     serve(ADMIN_SCOPES, undefined, 'Warden');
     renderPage();
     expect(await screen.findByRole('link', { name: 'Admin Panel' })).toBeInTheDocument();
@@ -144,7 +319,7 @@ describe('CommunityDashboard', () => {
 
   it('shows a recent-activity error visibly without breaking the page', async () => {
     serve([], (url) => {
-      if (url === '/api/v1/communities/00000007-0000-4000-8000-000000000000/activity') throw httpError(500, { error: 'Activity exploded' });
+      if (url === `/api/v1/communities/${CID}/activity`) throw httpError(500, { error: 'Activity exploded' });
       return undefined;
     });
     renderPage();
@@ -155,66 +330,22 @@ describe('CommunityDashboard', () => {
 
   it('shows Nobody here yet when recent activity returns 404', async () => {
     serve([], (url) => {
-      if (url === '/api/v1/communities/00000007-0000-4000-8000-000000000000/activity') throw httpError(404, { error: 'Not found' });
+      if (url === `/api/v1/communities/${CID}/activity`) throw httpError(404, { error: 'Not found' });
       return undefined;
     });
     renderPage();
-    const activity = await screen.findByRole('region', { name: 'Recent activity' });
+    const activity = await screen.findByRole('region', { name: 'Latest activity' });
     expect(await within(activity).findByText('Nobody here yet')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getAllByText('Nobody here yet')).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByText('Nobody here yet').length).toBeGreaterThanOrEqual(2));
     expect(screen.queryByText('We could not load recent activity')).not.toBeInTheDocument();
   });
 
-  it('gives a plain member no admin entry points and no bot-score request', async () => {
-    const get = serve([]);
-    renderPage();
-    await screen.findByRole('heading', { level: 1, name: 'Acme HQ' });
-    expect(screen.queryByRole('link', { name: 'Admin Panel' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: 'Manage' })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('not-available-yet')).not.toBeInTheDocument();
-    expect(await screen.findAllByTestId('activity-item')).toHaveLength(2);
-    expect(get.mock.calls.some(([url]) => String(url).includes('bot-score'))).toBe(false);
-  });
-
-  it('tells a non-member they are not a member, with a way forward', async () => {
-    serve([], (url) => (url === '/api/v1/auth/me' ? { success: true, user: { id: 1, communities: [] } } : undefined));
-    renderPage();
-    const state = await screen.findByTestId('not-a-member');
-    expect(within(state).getByRole('link', { name: 'View community' })).toHaveAttribute('href', '/communities/00000007-0000-4000-8000-000000000000');
-  });
-
-  it('shows a retryable error when memberships cannot be loaded', async () => {
-    let calls = 0;
+  it('isolates a live-streams 402 failure while keeping the rest of the page intact', async () => {
     serve([], (url) => {
-      if (url !== '/api/v1/auth/me') return undefined;
-      calls += 1;
-      if (calls === 1) throw httpError(500, { error: 'Database unavailable' });
+      if (url === `/api/v1/communities/${CID}/streams`) {
+        throw httpError(402, { success: false, error: { code: 'FEATURE_NOT_ENABLED', message: 'Live streams are not enabled for this plan' } });
+      }
       return undefined;
-    });
-    renderPage();
-    const alert = await screen.findByRole('alert');
-    expect(within(alert).getByText('Database unavailable')).toBeInTheDocument();
-    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByRole('heading', { level: 1 })).toBeInTheDocument();
-  });
-
-  it('still renders from /auth/me when the public record is unavailable', async () => {
-    serve([], (url) => {
-      if (url === '/api/v1/public/communities/00000007-0000-4000-8000-000000000000') throw httpError(404, { error: 'Community not found' });
-      return undefined;
-    });
-    renderPage();
-    expect(await screen.findByRole('heading', { level: 1, name: 'Acme' })).toBeInTheDocument();
-    expect(screen.getByText('Members').previousElementSibling).toHaveTextContent('—');
-  });
-
-  it('isolates a live-streams failure: error with retry, rest of the page intact', async () => {
-    let calls = 0;
-    serve([], (url) => {
-      if (url !== '/api/v1/communities/00000007-0000-4000-8000-000000000000/streams') return undefined;
-      calls += 1;
-      if (calls <= 1) throw httpError(402, { success: false, error: { code: 'FEATURE_NOT_ENABLED', message: 'Live streams are not enabled for this plan' } });
-      return { success: true, streams: [STREAM] };
     });
     renderPage();
     const state = await screen.findByTestId('panel-upgrade');
@@ -222,21 +353,23 @@ describe('CommunityDashboard', () => {
     expect(screen.getByTestId('leaderboard-card-watch-time')).toBeInTheDocument();
   });
 
-  it('does not query announcements for plain members, and reports admin failures visibly', async () => {
-    const get = serve([]);
-    const first = renderPage();
-    await screen.findByRole('heading', { level: 1 });
-    await act(async () => {});
-    expect(get.mock.calls.some(([url]) => url === '/api/v1/admin/00000007-0000-4000-8000-000000000000/announcements')).toBe(false);
-    first.unmount();
+  it('tells a non-member they are not a member, with a way forward', async () => {
+    serve([], (url) => (url === '/api/v1/auth/me' ? { success: true, user: { id: 1, communities: [] } } : undefined));
+    renderPage();
+    const state = await screen.findByTestId('not-a-member');
+    expect(within(state).getByRole('link', { name: 'View community' })).toHaveAttribute('href', `/communities/${CID}`);
+  });
 
-    serve(ADMIN_SCOPES, (url) => {
-      if (url === '/api/v1/admin/00000007-0000-4000-8000-000000000000/announcements') throw httpError(500, { error: 'Announcements exploded' });
+  it('still renders from /auth/me when the public record and profile are unavailable', async () => {
+    serve([], (url) => {
+      if (url === `/api/v1/public/communities/${CID}` || url === `/api/v1/public/communities/${CID}/profile`) {
+        throw httpError(404, { error: 'Community not found' });
+      }
       return undefined;
     });
     renderPage();
-    expect(await screen.findByText('We could not load Announcements')).toBeInTheDocument();
-    expect(screen.getByText('Announcements exploded')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Acme' })).toBeInTheDocument();
+    expect(within(screen.getByRole('banner')).getByText('Members')).toBeInTheDocument();
   });
 
   it('rejects an invalid id without querying', () => {

@@ -389,14 +389,26 @@ export const adminApi = {
     api.post(`/api/v1/admin/${communityId}/streams`),
   regenerateStreamKey: (communityId) =>
     api.post(`/api/v1/admin/${communityId}/streams/key/regenerate`),
+  getStreamPresets: (communityId) =>
+    api.get(`/api/v1/admin/${communityId}/streams/presets`),
   getStreamDestinations: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/streams/destinations`),
   addStreamDestination: (communityId, data) =>
     api.post(`/api/v1/admin/${communityId}/streams/destinations`, data),
+  updateStreamDestination: (communityId, destId, data) =>
+    api.patch(`/api/v1/admin/${communityId}/streams/destinations/${destId}`, data),
+  testStreamDestination: (communityId, destId) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/${destId}/test`),
   removeStreamDestination: (communityId, destId) =>
     api.delete(`/api/v1/admin/${communityId}/streams/destinations/${destId}`),
   toggleStreamForceCut: (communityId, destId) =>
     api.put(`/api/v1/admin/${communityId}/streams/destinations/${destId}/force-cut`),
+  authorizeStreamDestinationOAuth: (communityId, platform, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/oauth/${platform}/authorize`, data),
+  selectYoutubeStreamDestination: (communityId, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/oauth/youtube/select`, data),
+  importYoutubeStreamDestination: (communityId, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/import/youtube`, data),
   getStreamStatus: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/streams/status`),
 

@@ -114,6 +114,45 @@ class AnnouncementResponse:
     data: Announcement
 
 
+@dataclass(slots=True, frozen=True)
+class MemberAnnouncement:
+    """Member-safe published announcement DTO (UUIDs only, no internal numeric user IDs)."""
+
+    id: str
+    community_id: str
+    title: str
+    content: str
+    announcement_type: str
+    is_pinned: bool
+    created_by_name: str | None
+    created_at: str | None
+    published_at: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class MemberAnnouncementListResponse:
+    """Response DTO for member `GET /api/v1/communities/<id>/announcements`."""
+
+    success: bool
+    data: list[MemberAnnouncement]
+    pagination: AnnouncementPagination
+
+
+def _to_member_dto(row: Any, public_community_id: str) -> MemberAnnouncement:
+    """Project an `announcements` row onto the member-safe DTO."""
+    return MemberAnnouncement(
+        id=str(row.public_id),
+        community_id=public_community_id,
+        title=row.title,
+        content=row.content,
+        announcement_type=row.announcement_type or "general",
+        is_pinned=bool(row.is_pinned),
+        created_by_name=row.created_by_name,
+        created_at=_iso(row.created_at),
+        published_at=_iso(row.published_at),
+    )
+
+
 def list_announcements(
     dal: Any, community_id: int, *, page: int, limit: int, status: str | None, pinned: str | None
 ) -> AnnouncementListResponse:
@@ -137,6 +176,34 @@ def list_announcements(
     return AnnouncementListResponse(
         success=True,
         data=[_to_dto(r, public_ids[int(r.community_id)]) for r in rows],
+        pagination=AnnouncementPagination(
+            page=page, limit=limit, total=total, total_pages=-(-total // limit) if limit else 0
+        ),
+    )
+
+
+def list_member_announcements(
+    dal: Any, community_id: int, *, page: int, limit: int
+) -> MemberAnnouncementListResponse:
+    """Paginated published-only announcements for members (pinned-first, newest-first)."""
+    ensure_community_tables(dal)
+    query = (dal.announcements.community_id == community_id) & (
+        dal.announcements.status == "published"
+    )
+    total = dal(query).count()
+    offset = (page - 1) * limit
+    rows = dal(query).select(
+        orderby=(
+            ~dal.announcements.is_pinned,
+            ~dal.announcements.published_at,
+            ~dal.announcements.created_at,
+        ),
+        limitby=(offset, offset + limit),
+    )
+    public_ids = lookup_public_ids_sync(dal, [community_id])
+    return MemberAnnouncementListResponse(
+        success=True,
+        data=[_to_member_dto(r, public_ids[int(r.community_id)]) for r in rows],
         pagination=AnnouncementPagination(
             page=page, limit=limit, total=total, total_pages=-(-total // limit) if limit else 0
         ),
