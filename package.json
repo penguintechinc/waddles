@@ -1,6 +1,6 @@
 {
   "devDependencies": {
-    "puppeteer": "25.16.0"
+    "puppeteer": "26.3.0"
   },
   "overrides": {
     "ansi-regex": "6.5.0",
