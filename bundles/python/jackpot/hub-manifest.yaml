@@ -55,3 +55,36 @@ permissions:
   - id: "chat.send:twitch"
     justification: "jackpot replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Community jackpot game (!jackpot).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    base_pot:
+      type: integer
+      title: Base Pot
+      minimum: 1
+      maximum: 100000
+      default: 100
+    win_percent:
+      type: integer
+      title: Win Chance (%)
+      minimum: 1
+      maximum: 95
+      default: 10
+    min_stake:
+      type: integer
+      title: Minimum Stake
+      minimum: 1
+      maximum: 10000
+      default: 1
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 0
+      maximum: 3600
+      default: 10

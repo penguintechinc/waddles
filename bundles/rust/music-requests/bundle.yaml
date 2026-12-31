@@ -384,10 +384,96 @@ exported_tools:
   required_scope: music:settings.write
 license: AGPL-3.0-or-later
 source_url: https://github.com/penguintechinc/waddles/tree/main/bundles/rust/music-requests
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: 1.0.0
   min_version: 1.0.0
   max_version: null
+community_config_schema:
+  type: object
+  description: Shared music request queue service configuration.
+  additionalProperties: false
+  properties:
+    max_per_user:
+      type: integer
+      title: Max Pending Requests Per User
+      minimum: 1
+      maximum: 50
+      default: 3
+      x-public: true
+    max_queue:
+      type: integer
+      title: Max Queue Size
+      minimum: 1
+      maximum: 500
+      default: 100
+      x-public: true
+    dmca_safe:
+      type: boolean
+      title: DMCA-Safe Mode
+      default: false
+      x-public: true
+    dj_enabled:
+      type: boolean
+      title: Auto-DJ Enabled
+      default: false
+admin_tools:
+- name: requests
+  tool: requests.list
+  kind: read
+  scope: community:moderate
+- name: history
+  tool: history.list
+  kind: read
+  scope: community:moderate
+- name: top_stats
+  tool: music.stats.top
+  kind: read
+  scope: community:moderate
+- name: remove_request
+  tool: requests.remove
+  kind: action
+  scope: community:moderate
+- name: advance_queue
+  tool: requests.advance
+  kind: action
+  scope: community:moderate
+- name: set_dj_mode
+  tool: dj.set
+  kind: action
+  scope: community:moderate
+- name: set_config
+  tool: config.set
+  kind: action
+  scope: community:admin
+- name: set_settings
+  tool: settings.set
+  kind: action
+  scope: community:admin
+user_tools:
+- name: requests
+  tool: requests.list
+  kind: read
+  description: View upcoming song requests.
+- name: history
+  tool: history.list
+  kind: read
+  description: View recently played songs.
+- name: top_stats
+  tool: music.stats.top
+  kind: read
+  description: Top requested artists and songs.
+- name: request_song
+  tool: requests.add
+  kind: action
+  description: Add a song request to the queue.
+- name: cancel_own
+  tool: requests.cancel_own
+  kind: action
+  description: Cancel one of your pending song requests.
+user_page:
+  title: Music Requests
+  description: Browse the song queue, history, and request tracks.
+  icon: musical-note
+  category: music

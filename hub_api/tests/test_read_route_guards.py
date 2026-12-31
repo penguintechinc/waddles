@@ -172,16 +172,16 @@ ENFORCEMENT_EVIDENCE: dict[str, tuple[str, int, str]] = {
     "admin streams": ("blueprints/v1/streaming.py", 170, "scope=scope"),
     "bundles gateway membership": (
         "blueprints/v1/bundle_admin_gateway.py",
-        134,
+        135,
         "authorize_community",
     ),
-    "bundles descriptor scope": ("blueprints/v1/bundle_admin_gateway.py", 249, "caller_holds"),
-    "bundles config read": ("services/bundle_admin_gateway_service.py", 219, "_require_scope"),
-    "bundles config history": ("services/bundle_admin_gateway_service.py", 247, "_require_scope"),
-    "bundles config save": ("services/bundle_admin_gateway_service.py", 278, "_require_scope"),
+    "bundles descriptor scope": ("blueprints/v1/bundle_admin_gateway.py", 252, "caller_holds"),
+    "bundles config read": ("services/bundle_admin_gateway_service.py", 221, "_require_scope"),
+    "bundles config history": ("services/bundle_admin_gateway_service.py", 249, "_require_scope"),
+    "bundles config save": ("services/bundle_admin_gateway_service.py", 280, "_require_scope"),
     "bundles actions/data views": (
         "services/bundle_admin_gateway_service.py",
-        398,
+        400,
         "_require_scope",
     ),
 }

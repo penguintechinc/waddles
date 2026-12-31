@@ -50,26 +50,11 @@
       "GET /api/v1/admin/:communityId/analytics/retention"
     ]
   },
-  "ai-researcher": {
-    "label": "AI researcher",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/ai-researcher/config",
-      "PUT /api/v1/admin/:communityId/ai-researcher/config",
-      "GET /api/v1/admin/:communityId/ai-researcher/available-models"
-    ]
-  },
   "ai-insights": {
     "label": "AI insights",
     "endpoints": [
       "GET /api/v1/admin/:communityId/ai-insights",
       "GET /api/v1/admin/:communityId/ai-insights/:insightId"
-    ]
-  },
-  "translation": {
-    "label": "Translation",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/translation/config",
-      "PUT /api/v1/admin/:communityId/translation/config"
     ]
   },
   "software-discovery": {

@@ -63,6 +63,7 @@ const AdminServers = lazy(() => import('./pages/admin/AdminServers'));
 const AdminConnectedPlatforms = lazy(() => import('./pages/admin/AdminConnectedPlatforms'));
 const LiveActivity = lazy(() => import('./pages/community/LiveActivity'));
 const MusicQueue = lazy(() => import('./pages/community/MusicQueue'));
+const CommunityModulePage = lazy(() => import('./pages/community/CommunityModulePage'));
 const AdminMirrorGroups = lazy(() => import('./pages/admin/AdminMirrorGroups'));
 const AdminLeaderboardConfig = lazy(() => import('./pages/admin/AdminLeaderboardConfig'));
 const AdminCommunityProfile = lazy(() => import('./pages/admin/AdminCommunityProfile'));
@@ -327,6 +328,8 @@ function App() {
         <Route path="/community/:communityId/town-hall" element={<TownHall />} />
         <Route path="/community/:communityId/interact" element={<CommunityInteraction />} />
         <Route path="/community/:communityId/interact/:channelId" element={<CommunityInteraction />} />
+        <Route path="/community/:communityId/modules" element={<CommunityModulePage />} />
+        <Route path="/community/:communityId/modules/:appId" element={<CommunityModulePage />} />
 
         {/* Personal Access Token */}
         <Route path="/account/tokens" element={<PersonalAccessToken />} />
@@ -381,7 +384,7 @@ function App() {
         <Route path="/admin/:communityId/reputation/bans" element={<CommunityReputationBans />} />
         <Route path="/admin/:communityId/reputation/history" element={<CommunityReputationHistory />} />
         <Route path="/admin/:communityId/ai-insights" element={<ServedFeature feature="ai-insights"><AdminAIInsights /></ServedFeature>} />
-        <Route path="/admin/:communityId/ai-config" element={<ServedFeature feature="ai-researcher"><AdminAIResearcherConfig /></ServedFeature>} />
+        <Route path="/admin/:communityId/ai-config" element={<AdminAIResearcherConfig />} />
         <Route path="/admin/:communityId/ai-chatter" element={<AdminAIChatterConfig />} />
         <Route path="/admin/:communityId/bot-detection" element={<ServedFeature feature="bot-detection"><AdminBotDetection /></ServedFeature>} />
         <Route path="/admin/:communityId/media-byok" element={<ServedFeature feature="media-byok"><AdminMediaByok /></ServedFeature>} />
@@ -396,7 +399,7 @@ function App() {
         <Route path="/admin/:communityId/connections" element={<CommunityConnections />} />
         <Route path="/admin/:communityId/raffle-customization" element={<AdminRaffleCustomization />} />
         <Route path="/admin/:communityId/shoutouts" element={<AdminShoutouts />} />
-        <Route path="/admin/:communityId/translation" element={<ServedFeature feature="translation"><AdminTranslation /></ServedFeature>} />
+        <Route path="/admin/:communityId/translation" element={<AdminTranslation />} />
         <Route path="/admin/:communityId/music" element={<ServedFeature feature="music-playback"><AdminMusicDashboard /></ServedFeature>} />
         <Route path="/admin/:communityId/music/settings" element={<AdminMusicSettings />} />
         <Route path="/admin/:communityId/music/providers" element={<AdminMusicProviders />} />

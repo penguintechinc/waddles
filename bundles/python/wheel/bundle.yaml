@@ -49,10 +49,24 @@ permissions:
     justification: "wheel replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "wheel replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.6"
   min_version: "1.0.6"
   max_version: null
+community_config_schema:
+  type: object
+  description: Custom wheel spinner (!wheel).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    max_options:
+      type: integer
+      title: Max Wheel Options
+      minimum: 2
+      maximum: 100
+      default: 100

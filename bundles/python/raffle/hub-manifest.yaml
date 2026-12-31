@@ -46,3 +46,24 @@ permissions:
   - id: "chat.send:twitch"
     justification: "raffle replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Moderator-managed raffles (!raffle open/close/draw).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    max_entrants:
+      type: integer
+      title: Max Entrants
+      minimum: 1
+      maximum: 5000
+      default: 5000
+    ticket_cost:
+      type: integer
+      title: Default Ticket Cost
+      minimum: 0
+      maximum: 100000
+      default: 0

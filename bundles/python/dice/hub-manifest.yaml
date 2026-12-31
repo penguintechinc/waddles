@@ -36,3 +36,24 @@ permissions:
   - id: "chat.send:twitch"
     justification: "replies to the invoking command on its origin platform via the relay host import (relay.push -> chat.send:twitch); no other capability is used"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Polyhedral dice roller (!dice NdM).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    default_count:
+      type: integer
+      title: Default Dice Count
+      minimum: 1
+      maximum: 100
+      default: 1
+    default_sides:
+      type: integer
+      title: Default Dice Sides
+      minimum: 2
+      maximum: 1000
+      default: 6
