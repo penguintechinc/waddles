@@ -101,7 +101,7 @@ from services.analytics_proxy import AnalyticsCoreProxyClient
 from services.community_common import api_error, community_in_tenant
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_async_dal, reads_from_replica
-from services.route_guards import platform_analytics_guard
+from services.route_guards import community_admin_scope, platform_analytics_guard
 from services.user_public_id import use_user_public_ids
 
 analytics_bp = Blueprint("v1_analytics", __name__, url_prefix="/api/v1/analytics")
@@ -195,7 +195,7 @@ async def get_my_reputation() -> Any:
     "/community/<cuuid:community_id>/members/<uuuid:user_id>/stats", methods=["GET"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
 async def get_member_stats(community_id: int, user_id: int) -> Any:
     """`GET /api/v1/analytics/community/<communityId>/members/<userId>/stats`."""
     ctx = get_tenant_context(request)
@@ -213,7 +213,7 @@ async def get_member_stats(community_id: int, user_id: int) -> Any:
     "/community/<cuuid:community_id>/members/<uuuid:user_id>/reputation", methods=["GET"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
 async def get_member_reputation(community_id: int, user_id: int) -> Any:
     """`GET /api/v1/analytics/community/<communityId>/members/<userId>/reputation`."""
     ctx = get_tenant_context(request)

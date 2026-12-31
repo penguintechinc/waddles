@@ -200,7 +200,8 @@ class TestGetOverlay:
             f"/api/v1/admin/{public_id(overlay_db, community_id)}/overlay",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert response.status_code == 403
+        # Anti-enumeration: community_admin_scope returns 404 for foreign-tenant communities.
+        assert response.status_code == 404
 
     async def test_get_overlay_super_admin_bypasses_membership_check(
         self, client: Any, overlay_db: Any

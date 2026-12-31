@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Button, DataTable, ErrorState, PageHeader, Tabs, type Column, type TabItem } from '../../components/ui';
+import { isNotFoundError } from '../../components/ui/errors';
 import { MyStatsCard } from '../../components/leaderboard/MyStatsCard';
 import { PeriodSelector } from '../../components/leaderboard/PeriodSelector';
 import { avatarInitial, formatEntryValue } from '../../components/leaderboard/leaderboardFormat';
@@ -61,6 +62,7 @@ function LeaderboardView({ communityId }: { communityId: string }) {
   ];
 
   const page = query.data;
+  const notFound = query.isError && isNotFoundError(query.error);
   const firstShown = page && page.total > 0 ? page.offset + 1 : 0;
   const lastShown = page ? Math.min(page.offset + page.limit, page.total) : 0;
 
@@ -97,12 +99,12 @@ function LeaderboardView({ communityId }: { communityId: string }) {
         <DataTable
           caption={`${type === 'watch-time' ? 'Watch time' : 'Message'} leaderboard, ${period}`}
           columns={columns}
-          rows={page?.entries}
+          rows={notFound ? [] : page?.entries}
           getRowId={(entry) => entry.rank}
           loading={query.isPending}
-          error={query.isError ? query.error : undefined}
+          error={query.isError && !notFound ? query.error : undefined}
           onRetry={() => void query.refetch()}
-          emptyTitle="No activity data yet for this period"
+          emptyTitle="Nobody here yet"
         />
         {page && page.total > page.limit ? (
           <nav aria-label="Leaderboard pages" className="mt-4 flex items-center justify-between gap-3">

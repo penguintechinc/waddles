@@ -38,7 +38,6 @@ from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
 from flask_core.api_utils import error_response
-from flask_core.authz import require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from pydantic import ConfigDict
@@ -62,6 +61,7 @@ from services.provider_connections.service import (
     ConnectionView,
 )
 from services.provider_connections.telemetry import log_failure
+from services.route_guards import any_community_admin_scope, community_admin_scope
 from services.scope_registry import SCOPE_PROVIDER_CONNECTIONS
 from services.youtube_install import make_app_credentials
 
@@ -499,7 +499,7 @@ _ONE = _BASE + "/<puuid:connection_id>"
 
 @provider_connections_bp.route("/connection-providers", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@any_community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderListResponse)
 @_guarded("providers")
 async def list_connection_providers() -> ProviderListResponse:
@@ -521,7 +521,7 @@ async def list_connection_providers() -> ProviderListResponse:
 
 @provider_connections_bp.route(_BASE, methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderConnectionListResponse)
 @_guarded("list")
 async def list_provider_connections(community_id: int) -> ProviderConnectionListResponse:
@@ -535,7 +535,7 @@ async def list_provider_connections(community_id: int) -> ProviderConnectionList
 
 @provider_connections_bp.route(_BASE, methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_request(CreateConnectionRequest)
 @validate_response(ProviderConnectionResponse, 201)
 @_guarded("create")
@@ -582,7 +582,7 @@ async def create_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderConnectionResponse)
 @_guarded("get")
 async def get_provider_connection(
@@ -598,7 +598,7 @@ async def get_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["PATCH"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_request(UpdateConnectionRequest)
 @validate_response(ProviderConnectionResponse)
 @_guarded("update")
@@ -623,7 +623,7 @@ async def update_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(DeleteResponse)
 @_guarded("delete")
 async def delete_provider_connection(community_id: int, connection_id: int) -> DeleteResponse:

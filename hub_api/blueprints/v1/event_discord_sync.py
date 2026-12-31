@@ -62,7 +62,7 @@ from services import guild_pairing as pairing_svc
 from services.community_common import community_in_tenant, is_valid_service_key
 from services.community_public_id import lookup_public_id
 from services.errors import ApiError, bad_request, not_found, payment_required
-from services.route_guards import community_admin_guard
+from services.route_guards import community_admin_guard, community_admin_scope
 from services.schema import bind_calendar_sync_tables
 
 logger = logging.getLogger(__name__)
@@ -136,7 +136,7 @@ async def get_event_sync(
     "/communities/<cuuid:community_id>/calendar/event-sync", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.guild_pairing:write")  # type: ignore[misc]
+@community_admin_scope("community.guild_pairing:write")  # type: ignore[misc]
 @validate_response(EventSyncStateResponse)
 async def put_event_sync(
     community_id: int,

@@ -445,8 +445,12 @@ class TestHttpBinding:
         body = _create_body({"guild_id": GUILD, "managed_roles": {"vip": ROLE_A}})
         headers = admin_headers(pc_db, user_id=member)
         assert (await dclient.post(_base(pc_db), headers=headers, data=body)).status_code == 403
-        no_scope = admin_headers(pc_db, scope="*:read")
-        assert (await dclient.post(_base(pc_db), headers=no_scope, data=body)).status_code == 403
+        member_viewer = admin_headers(pc_db, scope="*:read", user_id=member)
+        assert (
+            await dclient.post(_base(pc_db), headers=member_viewer, data=body)
+        ).status_code == 403
+        narrow = admin_headers(pc_db, scope="something:else")
+        assert (await dclient.post(_base(pc_db), headers=narrow, data=body)).status_code == 403
         anon = await dclient.post(_base(pc_db), data=body)
         assert anon.status_code == 401
         # ...and an admin of a DIFFERENT tenant cannot touch this community's binding.

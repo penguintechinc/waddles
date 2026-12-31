@@ -11,6 +11,13 @@ function firstString(...candidates: unknown[]): string | undefined {
   return undefined;
 }
 
+/** Returns true when an Axios-shaped error represents an HTTP 404 response. */
+export function isNotFoundError(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const response = error['response'];
+  return isRecord(response) && response['status'] === 404;
+}
+
 /**
  * Extracts a user-presentable message from anything a query/mutation can throw.
  * Handles Axios errors carrying hub-api's `{ error }` / `{ error: { message } }` / `{ message }` body, plain

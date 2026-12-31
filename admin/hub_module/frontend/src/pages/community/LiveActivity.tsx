@@ -6,7 +6,7 @@ import { Alert, EmptyState, ErrorState, PageHeader, QueryBoundary } from '../../
 import { useLiveActivityBackfill } from '../../hooks/useCommunityActivity';
 import { mergeEvents } from '../../components/community/liveActivityMerge';
 import { parseLiveActivityEvent, type LiveActivityEvent } from '../../services/communityActivityApi';
-import { getErrorMessage } from '../../components/ui/errors';
+import { getErrorMessage, isNotFoundError } from '../../components/ui/errors';
 import { parseCommunityId } from '../../lib/communityId';
 
 const BACKFILL_LIMIT = 50;
@@ -53,6 +53,16 @@ function useLiveStream(communityId: string) {
 /** Backfill (TanStack Query) plus the live SSE tail for one community. */
 function LiveActivityFeed({ communityId }: { communityId: string }) {
   const backfill = useLiveActivityBackfill(communityId, BACKFILL_LIMIT);
+  const backfillQuery =
+    backfill.isError && isNotFoundError(backfill.error)
+      ? {
+          data: [] as LiveActivityEvent[],
+          isPending: false,
+          isError: false,
+          error: null,
+          refetch: backfill.refetch,
+        }
+      : backfill;
   const { streamed, connection, frameError } = useLiveStream(communityId);
   const status = CONNECTION_LABEL[connection];
 
@@ -83,7 +93,7 @@ function LiveActivityFeed({ communityId }: { communityId: string }) {
         </Alert>
       ) : null}
       <QueryBoundary
-        query={backfill}
+        query={backfillQuery}
         loadingLabel="Loading recent activity"
         errorTitle="We could not load recent activity"
       >
@@ -91,7 +101,7 @@ function LiveActivityFeed({ communityId }: { communityId: string }) {
           const events = mergeEvents(streamed, history);
           return events.length === 0 ? (
             <EmptyState
-              title="No Activity Yet"
+              title="Nobody here yet"
               description="Messages will appear here as they come in from connected platforms."
               icon={<SignalIcon />}
             />

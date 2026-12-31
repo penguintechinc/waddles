@@ -85,7 +85,7 @@ from services.community_common import community_in_tenant
 from services.current_user import get_current_user_id
 from services.errors import ApiError, bad_request, not_found, payment_required
 from services.machine_auth import machine_authenticated
-from services.route_guards import community_admin_guard
+from services.route_guards import community_admin_guard, community_admin_scope
 
 logger = logging.getLogger(__name__)
 
@@ -240,8 +240,7 @@ async def list_connections(community_id: int) -> tuple[dict[str, Any], int]:
     "/communities/<cuuid:community_id>/connections/<provider>/authorize", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.connections:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.connections:write")  # type: ignore[misc]
 async def authorize_connection(community_id: int, provider: str) -> tuple[dict[str, Any], int]:
     """`POST /api/v1/communities/<id>/connections/<provider>/authorize`.
 
@@ -383,8 +382,7 @@ async def oauth_callback(provider: str) -> tuple[Response, int] | Response:
     "/communities/<cuuid:community_id>/connections/<provider>", methods=["DELETE"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.connections:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.connections:write")  # type: ignore[misc]
 async def delete_connection(community_id: int, provider: str) -> tuple[Any, int]:
     """`DELETE /api/v1/communities/<id>/connections/<provider>`."""
     ctx = get_tenant_context(request)

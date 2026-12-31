@@ -99,7 +99,22 @@ describe('CommunityReputationPanel', () => {
     await waitFor(() => {
       expect(screen.getByTestId('reputation-leaderboard-empty')).toBeInTheDocument();
     });
+    expect(screen.getByTestId('reputation-leaderboard-empty')).toHaveTextContent('Nobody here yet');
     expect(screen.queryByTestId('reputation-leaderboard-list')).not.toBeInTheDocument();
+  });
+
+  it('shows the empty state on a 404 response, not the generic error', async () => {
+    const notFoundError = { response: { status: 404 } };
+    communityApi.getMyReputation.mockRejectedValueOnce(notFoundError);
+    communityApi.getReputationLeaderboard.mockRejectedValueOnce(notFoundError);
+
+    render(<CommunityReputationPanel communityId={4} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('reputation-leaderboard-empty')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('reputation-leaderboard-empty')).toHaveTextContent('Nobody here yet');
+    expect(screen.queryByTestId('reputation-error')).not.toBeInTheDocument();
   });
 
   it('shows a forbidden state on a 403 response, not the generic error', async () => {

@@ -68,7 +68,9 @@ from services.marketplace_public_ids import (
     public_id_for,
 )
 from services.public_ids import UNKNOWN_ID
+from services.route_guards import community_admin_scope
 from services.schema import bind_marketplace_vendor_tables
+from services.scope_registry import SCOPE_BILLING_MANAGE
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +204,9 @@ async def get_pricing() -> svc.PricingConfigDTO:
 
 @premium_bp.route("/status/<cuuid:community_id>", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("marketplace.premium:admin")  # type: ignore[misc]
+@community_admin_scope(
+    "marketplace.premium:admin", community_scope=SCOPE_BILLING_MANAGE, allow_global_admin=True
+)  # type: ignore[misc]
 async def get_premium_status(community_id: int) -> tuple[dict[str, object], int]:
     """`GET /status/<communityId>` -- community-admin only (IDOR-checked)."""
     denied = _require_community_admin(community_id)
@@ -557,7 +561,9 @@ class SubscribeModuleRequest:
 
 @subscriptions_bp.route("/<cuuid:community_id>/subscriptions", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("marketplace.subscription:write")  # type: ignore[misc]
+@community_admin_scope(
+    "marketplace.subscription:write", community_scope=SCOPE_BILLING_MANAGE, allow_global_admin=True
+)  # type: ignore[misc]
 @validate_request(SubscribeModuleRequest)
 async def subscribe_module(
     community_id: int, data: SubscribeModuleRequest
@@ -586,7 +592,9 @@ async def subscribe_module(
     "/<cuuid:community_id>/subscriptions/<puuid:subscription_id>", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("marketplace.subscription:write")  # type: ignore[misc]
+@community_admin_scope(
+    "marketplace.subscription:write", community_scope=SCOPE_BILLING_MANAGE, allow_global_admin=True
+)  # type: ignore[misc]
 async def update_subscription(
     community_id: int, subscription_id: int
 ) -> tuple[dict[str, object], int]:
@@ -612,7 +620,9 @@ async def update_subscription(
     "/<cuuid:community_id>/subscriptions/<puuid:subscription_id>", methods=["DELETE"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("marketplace.subscription:write")  # type: ignore[misc]
+@community_admin_scope(
+    "marketplace.subscription:write", community_scope=SCOPE_BILLING_MANAGE, allow_global_admin=True
+)  # type: ignore[misc]
 async def unsubscribe_module(
     community_id: int, subscription_id: int
 ) -> tuple[dict[str, object], int]:

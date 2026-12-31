@@ -61,7 +61,7 @@ from services.public_ids import (
     PublicIdTarget,
     build_view_arg_translator,
 )
-from services.route_guards import community_member_guard
+from services.route_guards import community_member_guard, community_member_scope
 from services.scope_registry import (
     SCOPE_CHANNELS_MANAGE,
     SCOPE_FORUMS_MANAGE,
@@ -443,8 +443,7 @@ async def member_list_channels(community_id: int) -> tuple[dict[str, object], in
 
 @interaction_member_bp.route("/<cuuid:community_id>/interact/channels", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.interaction:write")  # type: ignore[misc]
-@community_member_guard  # type: ignore[misc]
+@community_member_scope("community.interaction:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 async def member_create_channel(community_id: int) -> tuple[dict[str, object], int]:
     """`POST /api/v1/community/<id>/interact/channels` -- gated by `channel_creation_policy`."""
@@ -510,8 +509,7 @@ async def member_forum_post(
     "/<cuuid:community_id>/interact/forum/<puuid:channel_id>/posts", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.interaction:write")  # type: ignore[misc]
-@community_member_guard  # type: ignore[misc]
+@community_member_scope("community.interaction:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 async def member_create_forum_post(
     community_id: int, channel_id: int
@@ -534,8 +532,7 @@ async def member_create_forum_post(
     "/<cuuid:community_id>/interact/forum/posts/<puuid:post_id>/replies", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.interaction:write")  # type: ignore[misc]
-@community_member_guard  # type: ignore[misc]
+@community_member_scope("community.interaction:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 async def member_create_forum_reply(
     community_id: int, post_id: int

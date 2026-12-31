@@ -48,6 +48,7 @@ from services.current_user import get_current_user_id
 from services.errors import ApiError, bad_request, forbidden, payment_required
 from services.provider_connections.public_ref import translate_connection_id
 from services.provider_connections.youtube import PROVIDER_ID
+from services.route_guards import community_admin_scope
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ async def put_youtube_app(data: YoutubeAppRequest) -> YoutubeAppResponse:
 
 @youtube_connections_bp.route(_BASE + "/youtube/authorize", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
 @validate_request(YoutubeAuthorizeRequest)
 @validate_response(YoutubeAuthorizeResponse)
 @_guarded("youtube_authorize")
@@ -215,7 +216,7 @@ async def authorize_youtube(
 
 @youtube_connections_bp.route(_BASE + "/<puuid:connection_id>/discover", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
 @validate_response(ProviderConnectionResponse)
 @_guarded("discover")
 async def discover_live_chat(community_id: int, connection_id: int) -> ProviderConnectionResponse:
