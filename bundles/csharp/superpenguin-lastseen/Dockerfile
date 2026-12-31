@@ -22,7 +22,7 @@
 # csping's Dockerfile since both bundles use the exact same
 # Microsoft.DotNet.ILCompiler.LLVM version (see this bundle's own
 # superpenguin-lastseen.csproj).
-FROM mcr.microsoft.com/dotnet/sdk:10.0.401-noble@sha256:35d40304542c8689331f8cab17c65926cdf48fe711e289321d71924b230a7d29
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
