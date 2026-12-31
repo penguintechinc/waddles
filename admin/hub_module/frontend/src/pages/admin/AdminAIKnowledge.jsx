@@ -28,7 +28,7 @@ const SOURCE_TYPES = [
   { value: 'mkdocs', label: 'MkDocs', icon: BookOpenIcon },
   { value: 'docusaurus', label: 'Docusaurus', icon: BookOpenIcon },
   { value: 'generic_url', label: 'Generic URL', icon: GlobeAltIcon },
-  { value: 'manual_kb', label: 'Manual Knowledge Base', icon: DocumentTextIcon },
+  { value: 'manual', label: 'Manual Knowledge Base', icon: DocumentTextIcon },
 ];
 
 const REFRESH_INTERVALS = [
@@ -156,7 +156,7 @@ function SourceModal({ open, editTarget, communityId, onClose, onSaved, showToas
 
   const isGithub = GITHUB_TYPES.includes(form.sourceType);
   const isGithubRepoMd = form.sourceType === 'github_repo_markdown';
-  const isManual = form.sourceType === 'manual_kb';
+  const isManual = form.sourceType === 'manual';
 
   const urlLabel = isGithub
     ? 'Repository URL'
@@ -174,11 +174,20 @@ function SourceModal({ open, editTarget, communityId, onClose, onSaved, showToas
     e.preventDefault();
     try {
       setSaving(true);
+      const payload = {
+        source_name: form.name,
+        source_type: form.sourceType,
+        source_url: isManual ? null : form.url || null,
+        branch: form.branch || 'main',
+        docs_path: form.docsPath || '/',
+        refresh_interval: form.refreshInterval,
+        token: form.token || undefined,
+      };
       if (editTarget?.id) {
-        await api.put(`/api/v1/admin/ai-knowledge/sources/${editTarget.id}`, { ...form, community_id: communityId });
+        await api.put(`/api/v1/admin/ai-knowledge/sources/${editTarget.id}`, payload);
         showToast('success', 'Source updated');
       } else {
-        await api.post('/api/v1/admin/ai-knowledge/sources', { ...form, community_id: communityId });
+        await api.post('/api/v1/admin/ai-knowledge/sources', { ...payload, community_id: communityId });
         showToast('success', 'Knowledge source added');
       }
       onSaved();
@@ -398,7 +407,18 @@ function AdminAIKnowledge() {
         api.get(`/api/v1/admin/ai-knowledge/settings/${communityId}`).catch(() => ({ data: {} })),
         api.get(`/api/v1/admin/ai-knowledge/health/${communityId}`).catch(() => ({ data: null })),
       ]);
-      setSources(sourcesRes.data?.sources || []);
+      const normalized = (sourcesRes.data?.sources || []).map((s) => ({
+        ...s,
+        name: s.name ?? s.source_name,
+        sourceType: s.sourceType ?? s.source_type,
+        url: s.url ?? s.source_url,
+        docsPath: s.docsPath ?? s.docs_path,
+        refreshInterval: s.refreshInterval ?? s.refresh_interval,
+        pageCount: s.pageCount ?? s.indexed_page_count,
+        lastIndexed: s.lastIndexed ?? s.last_indexed_at,
+        status: s.status ?? (s.index_errors ? 'error' : s.last_indexed_at ? 'indexed' : 'pending'),
+      }));
+      setSources(normalized);
       if (settingsRes.data?.settings) {
         setSettings((prev) => ({ ...prev, ...settingsRes.data.settings }));
       }

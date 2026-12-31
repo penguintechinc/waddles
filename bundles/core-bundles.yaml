@@ -218,7 +218,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.music
-    version: "1.1.3"
+    version: "1.1.4"
     language: python
     wit_world: stage-next-tools
     source_dir: python/music
@@ -228,7 +228,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.coinflip
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/coinflip
     manifest_path: coinflip.manifest.yaml
@@ -252,7 +252,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.raffle
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/raffle
     manifest_path: raffle.manifest.yaml
@@ -279,7 +279,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.wheel
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/wheel
     manifest_path: wheel.manifest.yaml
@@ -297,7 +297,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.roulette
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/roulette
     manifest_path: roulette.manifest.yaml
@@ -395,7 +395,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.duel
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/duel
     manifest_path: duel.manifest.yaml
@@ -404,7 +404,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.slots
-    version: "1.0.11"
+    version: "1.0.12"
     language: python
     source_dir: python/slots
     manifest_path: slots.manifest.yaml
@@ -467,7 +467,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.loyalty
-    version: "1.0.12"
+    version: "1.0.13"
     language: python
     wit_world: stage-next-tools
     source_dir: python/loyalty
@@ -623,7 +623,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.gamble
-    version: "1.0.9"
+    version: "1.0.10"
     language: python
     source_dir: python/gamble
     manifest_path: gamble.manifest.yaml
@@ -641,7 +641,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.giveaway
-    version: "1.0.9"
+    version: "1.0.10"
     language: python
     wit_world: stage-next
     source_dir: python/giveaway
@@ -651,7 +651,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.heist
-    version: "1.0.9"
+    version: "1.0.10"
     language: python
     source_dir: python/heist
     manifest_path: heist.manifest.yaml
@@ -660,7 +660,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.dice
-    version: "1.0.8"
+    version: "1.0.9"
     language: python
     source_dir: python/dice
     manifest_path: dice.manifest.yaml
@@ -1250,7 +1250,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.jackpot
-    version: "1.0.6"
+    version: "1.0.7"
     language: python
     wit_world: stage-next
     source_dir: python/jackpot
@@ -1402,7 +1402,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.keywordgiveaway
-    version: "1.0.6"
+    version: "1.0.7"
     language: python
     source_dir: python/keywordgiveaway
     manifest_path: keywordgiveaway.manifest.yaml
@@ -1431,7 +1431,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.lottery
-    version: "1.0.6"
+    version: "1.0.7"
     language: python
     wit_world: stage-next
     source_dir: python/lottery
@@ -1441,7 +1441,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.blackjack
-    version: "1.0.6"
+    version: "1.0.7"
     language: python
     wit_world: stage-next
     source_dir: python/blackjack
@@ -1451,7 +1451,7 @@ bundles:
       - tenant_slug: default
         community_id: null
   - app_id: penguintechinc.waddles.chatguard
-    version: "1.1.5"
+    version: "1.1.6"
     language: python
     wit_world: stage-next-tools
     source_dir: python/chatguard

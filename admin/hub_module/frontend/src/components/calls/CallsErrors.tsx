@@ -1,4 +1,4 @@
-import { Alert, ErrorState, UpgradeNotice } from '../ui';
+import { Alert, ErrorState, FeatureDisabledNotice, UpgradeNotice } from '../ui';
 import { toCallsError } from '../../services/callsApi';
 import { describeCallsError } from './describeCallsError';
 
@@ -20,6 +20,13 @@ export function CallsErrorPanel({ error, onRetry }: CallsErrorPanelProps) {
     return (
       <div data-testid="calls-feature-disabled" role="status">
         <UpgradeNotice feature="Calls" serverMessage={message} />
+      </div>
+    );
+  }
+  if (err.kind === 'deployment-disabled') {
+    return (
+      <div data-testid="calls-feature-disabled" role="status">
+        <FeatureDisabledNotice feature="Calls" serverMessage={message} />
       </div>
     );
   }

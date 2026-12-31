@@ -2,7 +2,7 @@ schema_version: 2
 app_id: penguintechinc.waddles.jackpot
 name: Jackpot Bundle (Python)
 # 1.0.0: initial -- !jackpot <stake> / !jackpot. Economy-SDK stake, kv.increment pot, activation-gated.
-version: 1.0.6
+version: 1.0.7
 module: core
 provider: builtin
 # Attribution: ideas/design only (see `notice`); original code, no MIT notice.
@@ -62,10 +62,42 @@ permissions:
     justification: "jackpot replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "jackpot replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.1"
   min_version: "1.0.1"
   max_version: null
+community_config_schema:
+  type: object
+  description: Community jackpot game (!jackpot).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    base_pot:
+      type: integer
+      title: Base Pot
+      minimum: 1
+      maximum: 100000
+      default: 100
+    win_percent:
+      type: integer
+      title: Win Chance (%)
+      minimum: 1
+      maximum: 95
+      default: 10
+    min_stake:
+      type: integer
+      title: Minimum Stake
+      minimum: 1
+      maximum: 10000
+      default: 1
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 0
+      maximum: 3600
+      default: 10

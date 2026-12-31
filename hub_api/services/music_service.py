@@ -596,3 +596,529 @@ async def set_default_radio_station(
     logger.info("radio default set station=%s", row.public_id)
     refreshed = await _station_row(async_dal, dal, community_id=community_id, station_id=row.id)
     return _station_dto(refreshed, await lookup_public_id(community_id))
+
+
+# ---------------------------------------------------------------------------
+# Music Dashboard & Playback Control (Q6)
+# ---------------------------------------------------------------------------
+
+_VALID_PLAYBACK_ACTIONS: frozenset[str] = frozenset(
+    {"play", "pause", "skip", "stop", "volume", "shuffle", "repeat"}
+)
+_VALID_PLAYBACK_PLATFORMS: frozenset[str] = frozenset({"spotify", "youtube"})
+_VALID_REPEAT_MODES: frozenset[str] = frozenset({"off", "track", "context"})
+
+
+@dataclass(slots=True, frozen=True)
+class DashboardTrackDTO:
+    """Normalized track entry for now-playing / queue / history views."""
+
+    id: int | None
+    title: str
+    artist: str
+    duration: int
+    progress: int = 0
+    provider: str = ""
+    thumbnail: str | None = None
+    status: str = "queued"
+    votes: int = 0
+
+
+@dataclass(slots=True, frozen=True)
+class DashboardRequestDTO:
+    """Recent music request item (UUID/role token only, no raw username PII)."""
+
+    title: str
+    artist: str
+    requester: str
+    requestedAt: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class DashboardProviderDTO:
+    """Provider status card entry."""
+
+    name: str
+    providerName: str
+    status: str
+    isConnected: bool
+    isActive: bool
+
+
+@dataclass(slots=True, frozen=True)
+class PlaybackStateDTO:
+    """Current persisted playback state from `music_playback_state`."""
+
+    platform: str
+    isPlaying: bool
+    volume: int
+    shuffle: bool
+    repeatMode: str
+    browserSourceActive: bool
+    updatedAt: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class MusicDashboardDTO:
+    """Aggregated response for `GET .../music/dashboard`."""
+
+    currentTrack: DashboardTrackDTO | None
+    mode: str
+    isPlaying: bool
+    volume: int
+    shuffle: bool
+    repeatMode: str
+    queue: list[DashboardTrackDTO]
+    recentRequests: list[DashboardRequestDTO]
+    history: list[DashboardTrackDTO]
+    providers: list[DashboardProviderDTO]
+    settings: MusicSettingsDTO | None
+    radioStationCount: int
+    defaultRadioStation: RadioStationDTO | None
+    playbackState: PlaybackStateDTO
+
+
+def _track_from_json(raw: Any) -> DashboardTrackDTO | None:
+    if not isinstance(raw, dict):
+        return None
+    title = str(raw.get("title") or raw.get("track_name") or "").strip()
+    if not title:
+        return None
+    duration_raw = raw.get("duration")
+    if duration_raw is None and raw.get("duration_ms") is not None:
+        duration_sec = max(0, round(int(raw.get("duration_ms") or 0) / 1000))
+    else:
+        duration_sec = max(0, int(duration_raw or 0))
+    return DashboardTrackDTO(
+        id=int(raw["id"]) if isinstance(raw.get("id"), int) else None,
+        title=title,
+        artist=str(raw.get("artist") or raw.get("artist_name") or ""),
+        duration=duration_sec,
+        progress=max(0, int(raw.get("progress") or 0)),
+        provider=str(raw.get("provider") or ""),
+        thumbnail=str(raw["thumbnail"]) if raw.get("thumbnail") else None,
+        status="playing",
+        votes=int(raw.get("votes") or 0),
+    )
+
+
+def _track_from_queue_row(row: Any) -> DashboardTrackDTO:
+    return DashboardTrackDTO(
+        id=int(row.id),
+        title=str(row.track_name or "Untitled"),
+        artist=str(row.artist_name or ""),
+        duration=max(0, round(int(row.duration_ms or 0) / 1000)),
+        progress=0,
+        provider=str(row.provider or ""),
+        thumbnail=str(row.album_art_url) if row.album_art_url else None,
+        status=str(row.status or "queued"),
+        votes=int(row.votes or 0),
+    )
+
+
+def _resolve_playback_platform(dal: Any, community_id: int, requested: str | None = None) -> str:
+    if requested:
+        norm = requested.strip().lower()
+        if norm not in _VALID_PLAYBACK_PLATFORMS:
+            raise bad_request("platform must be 'spotify' or 'youtube'")
+        return norm
+    if "community_music_settings" in dal.tables:
+        settings_row = (
+            dal(dal.community_music_settings.community_id == community_id).select().first()
+        )
+        if settings_row and str(settings_row.default_provider or "").lower() == "spotify":
+            return "spotify"
+    return "youtube"
+
+
+def _sync_get_dashboard(
+    dal: Any, community_id: int, public_community_id: str, tenant_id: int
+) -> tuple[MusicDashboardDTO, list[Any]]:
+    from services.schema import bind_music_playback_tables
+
+    bind_music_playback_tables(dal)
+
+    state_rows = list(
+        dal(dal.music_playback_state.community_id == community_id).select(
+            orderby=~dal.music_playback_state.updated_at
+        )
+    )
+    state_row = state_rows[0] if state_rows else None
+    platform = _resolve_playback_platform(dal, community_id)
+    if state_row is not None:
+        platform = str(state_row.platform or platform)
+        playback = PlaybackStateDTO(
+            platform=platform,
+            isPlaying=bool(state_row.is_playing),
+            volume=max(0, min(100, int(state_row.volume if state_row.volume is not None else 50))),
+            shuffle=bool(state_row.shuffle),
+            repeatMode=str(state_row.repeat_mode or "off"),
+            browserSourceActive=bool(state_row.browser_source_active),
+            updatedAt=_iso(state_row.updated_at),
+        )
+        current_track = _track_from_json(state_row.current_track)
+    else:
+        playback = PlaybackStateDTO(
+            platform=platform,
+            isPlaying=False,
+            volume=50,
+            shuffle=False,
+            repeatMode="off",
+            browserSourceActive=False,
+            updatedAt=None,
+        )
+        current_track = None
+
+    mq = dal.music_queue
+    queue_rows = list(
+        dal((mq.community_id == community_id) & mq.status.belongs(["playing", "queued"])).select(
+            orderby=mq.position | ~mq.votes | mq.created_at,
+            limitby=(0, 50),
+        )
+    )
+    queue_dtos = [_track_from_queue_row(r) for r in queue_rows if str(r.status) == "queued"]
+    if current_track is None:
+        playing_row = next((r for r in queue_rows if str(r.status) == "playing"), None)
+        if playing_row is not None:
+            current_track = _track_from_queue_row(playing_row)
+
+    mh = dal.music_playback_history
+    history_rows = list(
+        dal(mh.community_id == community_id).select(orderby=~mh.played_at, limitby=(0, 10))
+    )
+    # Never expose raw played_by_username PII on dashboard DTOs.
+    history_dtos = [
+        DashboardTrackDTO(
+            id=int(r.id),
+            title=str(r.track_name or "Untitled"),
+            artist=str(r.artist_name or ""),
+            duration=max(0, round(int(r.duration_ms or 0) / 1000)),
+            progress=0,
+            provider=str(r.platform or ""),
+            thumbnail=None,
+            status="played",
+            votes=0,
+        )
+        for r in history_rows
+    ]
+
+    settings_row = dal(dal.community_music_settings.community_id == community_id).select().first()
+    settings_dto = _settings_dto(settings_row, public_community_id) if settings_row else None
+
+    provider_rows = list(
+        dal(dal.community_music_providers.community_id == community_id).select(
+            orderby=dal.community_music_providers.provider_name
+        )
+    )
+    providers_by_name = {str(r.provider_name).lower(): r for r in provider_rows}
+    providers = [
+        DashboardProviderDTO(
+            name=name.capitalize(),
+            providerName=name,
+            status=(
+                "connected"
+                if (row := providers_by_name.get(name)) is not None and bool(row.is_connected)
+                else "disconnected"
+            ),
+            isConnected=(
+                (row := providers_by_name.get(name)) is not None and bool(row.is_connected)
+            ),
+            isActive=(row := providers_by_name.get(name)) is not None and bool(row.is_active),
+        )
+        for name in ("spotify", "youtube", "soundcloud")
+    ]
+
+    station_rows = list(
+        dal(dal.community_radio_stations.community_id == community_id).select(
+            orderby=~dal.community_radio_stations.is_default | dal.community_radio_stations.name
+        )
+    )
+    default_station_row = next((s for s in station_rows if bool(s.is_default)), None)
+    default_station_dto = (
+        _station_dto(default_station_row, public_community_id) if default_station_row else None
+    )
+
+    mode = "radio" if default_station_dto and not queue_dtos and current_track is None else "queue"
+    recent_requests: list[DashboardRequestDTO] = []
+    for r in queue_rows[:10]:
+        requester = "Member" if r.requested_by_user_id is not None else "System"
+        recent_requests.append(
+            DashboardRequestDTO(
+                title=str(r.track_name or "Untitled"),
+                artist=str(r.artist_name or ""),
+                requester=requester,
+                requestedAt=_iso(r.created_at),
+            )
+        )
+
+    dashboard = MusicDashboardDTO(
+        currentTrack=current_track,
+        mode=mode,
+        isPlaying=playback.isPlaying,
+        volume=playback.volume,
+        shuffle=playback.shuffle,
+        repeatMode=playback.repeatMode,
+        queue=queue_dtos,
+        recentRequests=recent_requests,
+        history=history_dtos,
+        providers=providers,
+        settings=settings_dto,
+        radioStationCount=len(station_rows),
+        defaultRadioStation=default_station_dto,
+        playbackState=playback,
+    )
+    return dashboard, [tenant_id, community_id]
+
+
+async def get_music_dashboard(
+    async_dal: Any, dal: Any, *, tenant_id: int, community_id: int
+) -> MusicDashboardDTO:
+    """Aggregate playback state, queue, history, providers, settings, and optional db-v2 queue."""
+    from services import community_music_service as v2_music
+
+    public_community_id = await lookup_public_id(community_id)
+    loop = asyncio.get_running_loop()
+    dashboard, _ = await loop.run_in_executor(
+        async_dal.executor,
+        lambda: _sync_get_dashboard(dal, community_id, public_community_id, tenant_id),
+    )
+
+    # Supplement from optional `music-requests` db-v2 tables when installed.
+    try:
+        v2_playing, v2_queue = await v2_music._read_requests(  # noqa: SLF001
+            async_dal, dal, tenant_id=tenant_id, community_id=community_id
+        )
+        v2_history = await v2_music._read_history(  # noqa: SLF001
+            async_dal, dal, tenant_id=tenant_id, community_id=community_id
+        )
+    except Exception as exc:  # noqa: BLE001 - optional bundle-data-v2 tables
+        logger.warning("music_dashboard_v2_read_failed error_type=%s", type(exc).__name__)
+        return dashboard
+
+    current_track = dashboard.currentTrack
+    queue = dashboard.queue
+    history = dashboard.history
+    recent = dashboard.recentRequests
+    if current_track is None and v2_playing is not None:
+        current_track = DashboardTrackDTO(
+            id=None,
+            title=v2_playing.title,
+            artist=v2_playing.artist,
+            duration=max(0, round(v2_playing.duration_ms / 1000)),
+            provider="music-requests",
+            status="playing",
+        )
+    if not queue and v2_queue:
+        queue = [
+            DashboardTrackDTO(
+                id=None,
+                title=item.title,
+                artist=item.artist,
+                duration=max(0, round(item.duration_ms / 1000)),
+                provider="music-requests",
+                status="queued",
+            )
+            for item in v2_queue
+        ]
+    if not recent and v2_queue:
+        recent = [
+            DashboardRequestDTO(
+                title=item.title,
+                artist=item.artist,
+                requester=item.kind,
+                requestedAt=None,
+            )
+            for item in v2_queue[:10]
+        ]
+    if not history and v2_history:
+        history = [
+            DashboardTrackDTO(
+                id=None,
+                title=item.title,
+                artist=item.artist,
+                duration=max(0, round(item.duration_ms / 1000)),
+                provider="music-requests",
+                status="played",
+            )
+            for item in v2_history
+        ]
+    return MusicDashboardDTO(
+        currentTrack=current_track,
+        mode=dashboard.mode,
+        isPlaying=dashboard.isPlaying,
+        volume=dashboard.volume,
+        shuffle=dashboard.shuffle,
+        repeatMode=dashboard.repeatMode,
+        queue=queue,
+        recentRequests=recent,
+        history=history,
+        providers=dashboard.providers,
+        settings=dashboard.settings,
+        radioStationCount=dashboard.radioStationCount,
+        defaultRadioStation=dashboard.defaultRadioStation,
+        playbackState=dashboard.playbackState,
+    )
+
+
+def _sync_control_playback(
+    dal: Any,
+    *,
+    community_id: int,
+    action: str,
+    platform: str | None,
+    volume: int | None,
+    shuffle: bool | None,
+    repeat_mode: str | None,
+) -> tuple[PlaybackStateDTO, DashboardTrackDTO | None]:
+    from services.schema import bind_music_playback_tables
+
+    bind_music_playback_tables(dal)
+    tbl = dal.music_playback_state
+    mq = dal.music_queue
+    resolved_platform = _resolve_playback_platform(dal, community_id, platform)
+    row = (
+        dal((tbl.community_id == community_id) & (tbl.platform == resolved_platform))
+        .select()
+        .first()
+    )
+    now = datetime.now(UTC)
+    if row is None:
+        state_id = int(
+            tbl.insert(
+                community_id=community_id,
+                platform=resolved_platform,
+                current_track=None,
+                queue=[],
+                is_playing=False,
+                volume=50,
+                repeat_mode="off",
+                shuffle=False,
+                browser_source_active=False,
+                updated_at=now,
+            )
+        )
+        dal.commit()
+        row = tbl[state_id]
+
+    is_playing = bool(row.is_playing)
+    cur_volume = max(0, min(100, int(row.volume if row.volume is not None else 50)))
+    cur_shuffle = bool(row.shuffle)
+    cur_repeat = str(row.repeat_mode or "off")
+    cur_track_json = row.current_track if isinstance(row.current_track, dict) else None
+
+    if action == "play":
+        is_playing = True
+        if cur_track_json is None:
+            next_item = (
+                dal((mq.community_id == community_id) & (mq.status == "queued"))
+                .select(orderby=mq.position | ~mq.votes | mq.created_at, limitby=(0, 1))
+                .first()
+            )
+            if next_item is not None:
+                dal(mq.id == next_item.id).update(status="playing", position=0)
+                cur_track_json = {
+                    "id": int(next_item.id),
+                    "title": str(next_item.track_name or "Untitled"),
+                    "artist": str(next_item.artist_name or ""),
+                    "duration_ms": int(next_item.duration_ms or 0),
+                    "provider": str(next_item.provider or ""),
+                }
+    elif action == "pause":
+        is_playing = False
+    elif action == "stop":
+        is_playing = False
+        cur_track_json = None
+        dal((mq.community_id == community_id) & (mq.status == "playing")).update(status="played")
+    elif action == "skip":
+        playing_rows = list(
+            dal((mq.community_id == community_id) & (mq.status == "playing")).select()
+        )
+        for pr in playing_rows:
+            dal(mq.id == pr.id).update(status="skipped")
+        next_item = (
+            dal((mq.community_id == community_id) & (mq.status == "queued"))
+            .select(orderby=mq.position | ~mq.votes | mq.created_at, limitby=(0, 1))
+            .first()
+        )
+        if next_item is not None:
+            dal(mq.id == next_item.id).update(status="playing", position=0)
+            cur_track_json = {
+                "id": int(next_item.id),
+                "title": str(next_item.track_name or "Untitled"),
+                "artist": str(next_item.artist_name or ""),
+                "duration_ms": int(next_item.duration_ms or 0),
+                "provider": str(next_item.provider or ""),
+            }
+            is_playing = True
+        else:
+            cur_track_json = None
+            is_playing = False
+    elif action == "volume":
+        if volume is None:
+            raise bad_request("volume (0..100) is required for action 'volume'")
+        cur_volume = max(0, min(100, int(volume)))
+    elif action == "shuffle":
+        cur_shuffle = (not cur_shuffle) if shuffle is None else bool(shuffle)
+    elif action == "repeat":
+        if repeat_mode is None:
+            cycle = {"off": "context", "context": "track", "track": "off"}
+            cur_repeat = cycle.get(cur_repeat, "off")
+        else:
+            norm_repeat = repeat_mode.strip().lower()
+            if norm_repeat not in _VALID_REPEAT_MODES:
+                raise bad_request("repeatMode must be 'off', 'track', or 'context'")
+            cur_repeat = norm_repeat
+
+    dal(tbl.id == row.id).update(
+        current_track=cur_track_json,
+        is_playing=is_playing,
+        volume=cur_volume,
+        shuffle=cur_shuffle,
+        repeat_mode=cur_repeat,
+        updated_at=now,
+    )
+    dal.commit()
+    return (
+        PlaybackStateDTO(
+            platform=resolved_platform,
+            isPlaying=is_playing,
+            volume=cur_volume,
+            shuffle=cur_shuffle,
+            repeatMode=cur_repeat,
+            browserSourceActive=bool(row.browser_source_active),
+            updatedAt=now.isoformat(),
+        ),
+        _track_from_json(cur_track_json),
+    )
+
+
+async def control_playback(
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    action: str,
+    platform: str | None = None,
+    volume: int | None = None,
+    shuffle: bool | None = None,
+    repeat_mode: str | None = None,
+) -> tuple[PlaybackStateDTO, DashboardTrackDTO | None]:
+    """Persist a playback control action (`play`/`pause`/`skip`/`stop`/`volume`/etc.)."""
+    clean_action = (action or "").strip().lower()
+    if clean_action not in _VALID_PLAYBACK_ACTIONS:
+        raise bad_request(f"action must be one of: {', '.join(sorted(_VALID_PLAYBACK_ACTIONS))}")
+    loop = asyncio.get_running_loop()
+    state, current_track = await loop.run_in_executor(
+        async_dal.executor,
+        lambda: _sync_control_playback(
+            dal,
+            community_id=community_id,
+            action=clean_action,
+            platform=platform,
+            volume=volume,
+            shuffle=shuffle,
+            repeat_mode=repeat_mode,
+        ),
+    )
+    _record(f"playback_{clean_action}", "ok")
+    return state, current_track

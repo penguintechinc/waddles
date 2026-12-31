@@ -94,7 +94,7 @@ class TestGetBrowserSources:
             f"/api/v1/admin/{public_id(overlay_db, cid)}/browser-sources",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert r.status_code == 404
+        assert r.status_code == 403
         assert "key=" not in await r.get_data(as_text=True)
 
     async def test_plan_without_feature_is_402(
@@ -158,7 +158,7 @@ class TestRegenerate:
             json={},
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert r.status_code == 404
+        assert r.status_code == 403
         after = await (
             await client.get(
                 f"/api/v1/admin/{public_id(overlay_db, cid)}/browser-sources", headers=headers

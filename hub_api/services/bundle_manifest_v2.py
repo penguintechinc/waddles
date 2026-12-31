@@ -320,6 +320,31 @@ class AdminTool:
 
 
 @dataclass(slots=True, frozen=True)
+class UserTool:
+    """One member-safe tool the community module page may invoke through the member gateway.
+
+    `name` is the stable gateway handle (URL segment); `tool` is the exported-tool name on
+    `target_app_id`; `kind` is `action` or `read`; `description` is optional member-facing copy.
+    """
+
+    name: str
+    tool: str
+    kind: str
+    target_app_id: str
+    description: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class UserPageMetadata:
+    """Optional metadata for `/community/:communityId/modules/:appId` and sidebar discovery."""
+
+    title: str
+    description: str | None = None
+    icon: str | None = None
+    category: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
 class BundleManifestV2:
     """A validated `bundle.yaml` v2 manifest -- the shape every downstream reader consumes."""
 
@@ -401,6 +426,10 @@ class BundleManifestV2:
     # Schema and the tools the admin UI may invoke. Both optional; defaulted last.
     community_config_schema: dict[str, Any] | None = None
     admin_tools: tuple[AdminTool, ...] = ()
+    # Standardized member module page (`/community/:communityId/modules/:appId`): member-safe
+    # tool subset and optional header/sidebar metadata. Both optional; defaulted last.
+    user_tools: tuple[UserTool, ...] = ()
+    user_page: UserPageMetadata | None = None
 
     def supports_platform(self, platform: str) -> bool:
         """Return True when this bundle may run on `platform` (absent field = every platform)."""
@@ -1057,6 +1086,184 @@ def _check_admin_tools_declared(
                 "admin_tool_undeclared",
                 f"admin tool {at.name!r}: {at.target_app_id}:{at.tool} is not in requested_tools",
             )
+
+
+#: Exported-tool `required_scope` values a `user_tools` entry may expose to community members.
+#: Admin, moderator, owner, and management scopes are rejected (fail closed).
+MEMBER_SAFE_TOOL_SCOPES = frozenset(
+    {
+        "community:member",
+        "music:requests.read",
+        "music:history.read",
+        "music:requests.write",
+        "music:stats.read",
+    }
+)
+_USER_PAGE_KEYS = frozenset({"title", "description", "icon", "category"})
+_USER_PAGE_ICON_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_MAX_USER_TOOL_DESCRIPTION_LEN = 280
+_MAX_USER_PAGE_TITLE_LEN = 80
+_MAX_USER_PAGE_CATEGORY_LEN = 64
+
+
+def parse_user_tools(raw_entries: Any, *, own_app_id: str) -> tuple[UserTool, ...]:
+    """Validate the optional `user_tools:` list; absent (`None`) parses to none.
+
+    Each entry is `{name, tool, kind[, description][, target_app_id]}`. `target_app_id` defaults
+    to `own_app_id`; `name` must be unique; `kind` is `read` or `action`. Raises
+    `ManifestV2Error` (`invalid_user_tools`) on any violation. Cross-checks against
+    `exported_tools` / `requested_tools` and member safety happen in `_check_user_tools_declared`.
+    """
+    if raw_entries is None:
+        return ()
+    _require(isinstance(raw_entries, list), "invalid_user_tools", "user_tools must be a list")
+    out: list[UserTool] = []
+    seen: set[str] = set()
+    for entry in raw_entries:
+        _require(
+            isinstance(entry, dict),
+            "invalid_user_tools",
+            "each user_tools entry must be a mapping",
+        )
+        name = entry.get("name")
+        _require(
+            isinstance(name, str) and bool(_TOOL_NAME_RE.fullmatch(name)),
+            "invalid_user_tools",
+            "user tool name must match [a-z][a-z0-9_.]{0,63}",
+        )
+        tool = entry.get("tool")
+        _require(
+            isinstance(tool, str) and bool(_TOOL_NAME_RE.fullmatch(tool)),
+            "invalid_user_tools",
+            "user tool `tool` must match [a-z][a-z0-9_.]{0,63}",
+        )
+        assert isinstance(name, str) and isinstance(tool, str)  # narrowed, for mypy
+        _require(name not in seen, "invalid_user_tools", f"user tool {name!r} declared twice")
+        seen.add(name)
+        kind = entry.get("kind")
+        _require(
+            kind in _ADMIN_TOOL_KINDS,
+            "invalid_user_tools",
+            f"user tool {name!r}: kind must be one of {sorted(_ADMIN_TOOL_KINDS)}",
+        )
+        target = entry.get("target_app_id", own_app_id)
+        _require(
+            is_valid_app_id(target),
+            "invalid_user_tools",
+            f"user tool {name!r}: target_app_id must be a valid app_id",
+        )
+        description = entry.get("description")
+        if description is not None:
+            _require(
+                isinstance(description, str)
+                and 1 <= len(description.strip()) <= _MAX_USER_TOOL_DESCRIPTION_LEN,
+                "invalid_user_tools",
+                f"user tool {name!r}: description must be 1-{_MAX_USER_TOOL_DESCRIPTION_LEN} chars",
+            )
+            description = description.strip()
+        out.append(
+            UserTool(
+                name=name,
+                tool=tool,
+                kind=kind,
+                target_app_id=target,
+                description=description,
+            )
+        )
+    return tuple(out)
+
+
+def _check_user_tools_declared(
+    user_tools: tuple[UserTool, ...],
+    *,
+    own_app_id: str,
+    exported: tuple[ExportedTool, ...],
+    requested: tuple[RequestedTool, ...],
+) -> None:
+    """Every user tool must reference a declared exported/requested tool and be member-safe.
+
+    For self-exported tools, `risk: dangerous` and non-member `required_scope` values are
+    rejected so a bundle cannot accidentally expose privileged operations to regular members.
+    """
+    exported_by_name = {t.name: t for t in exported}
+    requested_keys = {(r.target_app_id, r.tool) for r in requested}
+    for ut in user_tools:
+        if ut.target_app_id == own_app_id:
+            target_tool = exported_by_name.get(ut.tool)
+            _require(
+                target_tool is not None,
+                "user_tool_undeclared",
+                f"user tool {ut.name!r}: {ut.tool!r} is not in this bundle's exported_tools",
+            )
+            assert target_tool is not None  # narrowed, for mypy
+            _require(
+                target_tool.risk != "dangerous",
+                "user_tool_not_member_safe",
+                f"user tool {ut.name!r}: dangerous tool {ut.tool!r} cannot be member-exposed",
+            )
+            _require(
+                target_tool.required_scope is None
+                or target_tool.required_scope in MEMBER_SAFE_TOOL_SCOPES,
+                "user_tool_not_member_safe",
+                f"user tool {ut.name!r}: scope {target_tool.required_scope!r} is not member-safe",
+            )
+            _require(
+                ut.kind != "read" or target_tool.access == "read",
+                "user_tool_not_read",
+                f"user tool {ut.name!r}: read view must target a read-only tool",
+            )
+        else:
+            _require(
+                (ut.target_app_id, ut.tool) in requested_keys,
+                "user_tool_undeclared",
+                f"user tool {ut.name!r}: {ut.target_app_id}:{ut.tool} is not in requested_tools",
+            )
+
+
+def parse_user_page(raw: Any) -> UserPageMetadata | None:
+    """Validate the optional `user_page:` metadata mapping; absent (`None`) parses to `None`."""
+    if raw is None:
+        return None
+    _require(isinstance(raw, dict), "invalid_user_page", "user_page must be a mapping")
+    unknown = sorted(set(raw) - _USER_PAGE_KEYS)
+    _require(not unknown, "invalid_user_page", f"unknown user_page keys: {', '.join(unknown)}")
+    title = raw.get("title")
+    _require(
+        isinstance(title, str) and 1 <= len(title.strip()) <= _MAX_USER_PAGE_TITLE_LEN,
+        "invalid_user_page",
+        f"user_page.title must be 1-{_MAX_USER_PAGE_TITLE_LEN} chars",
+    )
+    assert isinstance(title, str)  # narrowed, for mypy
+    description = raw.get("description")
+    if description is not None:
+        _require(
+            isinstance(description, str)
+            and 1 <= len(description.strip()) <= _MAX_USER_TOOL_DESCRIPTION_LEN,
+            "invalid_user_page",
+            f"user_page.description must be 1-{_MAX_USER_TOOL_DESCRIPTION_LEN} chars",
+        )
+        description = description.strip()
+    icon = raw.get("icon")
+    if icon is not None:
+        _require(
+            isinstance(icon, str) and bool(_USER_PAGE_ICON_RE.fullmatch(icon)),
+            "invalid_user_page",
+            "user_page.icon must match [a-z0-9][a-z0-9-]{0,63}",
+        )
+    category = raw.get("category")
+    if category is not None:
+        _require(
+            isinstance(category, str) and 1 <= len(category.strip()) <= _MAX_USER_PAGE_CATEGORY_LEN,
+            "invalid_user_page",
+            f"user_page.category must be 1-{_MAX_USER_PAGE_CATEGORY_LEN} chars",
+        )
+        category = category.strip()
+    return UserPageMetadata(
+        title=title.strip(),
+        description=description,
+        icon=icon,
+        category=category,
+    )
 
 
 _WIDGET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,127}$")
@@ -1766,6 +1973,11 @@ def parse_bundle_manifest_v2(
     _check_admin_tools_declared(
         admin_tools, own_app_id=raw["app_id"], exported=exported_tools, requested=requested_tools
     )
+    user_tools = parse_user_tools(raw.get("user_tools"), own_app_id=raw["app_id"])
+    _check_user_tools_declared(
+        user_tools, own_app_id=raw["app_id"], exported=exported_tools, requested=requested_tools
+    )
+    user_page = parse_user_page(raw.get("user_page"))
     presentation_stage = stages.get("presentation")
     _require(
         presentation_stage is None or isinstance(presentation_stage, dict),
@@ -1858,4 +2070,6 @@ def parse_bundle_manifest_v2(
         community_config_schema=community_config_schema,
         admin_tools=admin_tools,
         overlay_widgets=overlay_widgets,
+        user_tools=user_tools,
+        user_page=user_page,
     )

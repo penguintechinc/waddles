@@ -2,7 +2,12 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { ArchiveBoxIcon, MagnifyingGlassIcon, ShoppingCartIcon } from '@heroicons/react/24/outline';
 import { inventoryApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui/UpgradeNotice';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui/UpgradeNotice';
 
 function InventoryBrowse() {
   const { communityId } = useParams();
@@ -11,6 +16,7 @@ function InventoryBrowse() {
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
   const [upgrade, setUpgrade] = useState(null);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [successMessage, setSuccessMessage] = useState('');
 
   const [showModal, setShowModal] = useState(false);
@@ -35,11 +41,13 @@ function InventoryBrowse() {
       setLoading(true);
       setError('');
       setUpgrade(null);
+      setDisabledMessage(null);
       const res = await inventoryApi.listAvailable(communityId, { search });
       setItems(res.data?.items || []);
     } catch (err) {
       console.error('Failed to load inventory:', err);
       if (isLicensedFeatureError(err)) setUpgrade(err.response?.data?.error?.message || '');
+      else if (isFeatureDisabledError(err)) setDisabledMessage(err.response?.data?.error?.message || '');
       else if (err.response?.status === 403) setError('Only active members of this community can use the Quartermaster.');
       else setError('Failed to load inventory items.');
     } finally {
@@ -112,6 +120,7 @@ function InventoryBrowse() {
       </div>
 
       {upgrade !== null && <UpgradeNotice feature="The Quartermaster" serverMessage={upgrade || undefined} />}
+      {disabledMessage !== null && <FeatureDisabledNotice feature="The Quartermaster" serverMessage={disabledMessage || undefined} />}
       {error && <div className="text-red-400 text-sm">{error}</div>}
 
       {loading ? (

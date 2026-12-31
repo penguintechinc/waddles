@@ -1,7 +1,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.giveaway
 name: Giveaway Bundle (Python)
-version: 1.0.9
+version: 1.0.10
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -45,10 +45,30 @@ permissions:
     justification: "persists the per-community active giveaway (giveaway.active: end time + hashed entrants)"
   - id: platform.clock
     justification: "reads the current time to enforce the giveaway deadline and seed the draw"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.0"
   min_version: "1.0.0"
   max_version: null
+community_config_schema:
+  type: object
+  description: Timed open-entry giveaways (!giveaway start/enter/draw/cancel).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    default_duration_seconds:
+      type: integer
+      title: Default Duration (seconds)
+      minimum: 1
+      maximum: 86400
+      default: 300
+    max_entries:
+      type: integer
+      title: Max Entries
+      minimum: 1
+      maximum: 5000
+      default: 5000

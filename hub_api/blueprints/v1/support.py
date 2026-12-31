@@ -35,7 +35,6 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from flask_core.authz import require_scope
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
 from quart_schema import validate_request
@@ -53,7 +52,10 @@ from services.public_ids import (
     lookup_public_ids,
     resolve_public_id_sync,
 )
-from services.route_guards import community_admin_guard, community_member_guard
+from services.route_guards import (
+    community_admin_scope,
+    community_member_guard,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -324,8 +326,7 @@ async def list_categories(community_id: int) -> tuple[dict[str, object], int]:
 
 @support_admin_bp.route("/<cuuid:community_id>/support/categories", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(CreateCategoryRequest)
 async def create_category(
     data: CreateCategoryRequest, community_id: int
@@ -353,8 +354,7 @@ async def create_category(
     "/<cuuid:community_id>/support/categories/<puuid:category_id>", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(UpdateCategoryRequest)
 async def update_category(
     data: UpdateCategoryRequest, community_id: int, category_id: int
@@ -384,8 +384,7 @@ async def update_category(
     "/<cuuid:community_id>/support/categories/<puuid:category_id>", methods=["DELETE"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 async def delete_category(community_id: int, category_id: int) -> tuple[dict[str, object], int]:
     """`DELETE /api/v1/admin/<id>/support/categories/<categoryId>`."""
     if not _tenant_ok(community_id):
@@ -405,8 +404,7 @@ async def delete_category(community_id: int, category_id: int) -> tuple[dict[str
 
 @support_admin_bp.route("/<cuuid:community_id>/support/tickets", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 async def list_tickets(community_id: int) -> tuple[dict[str, object], int]:
     """`GET /api/v1/admin/<id>/support/tickets` -- filters + pagination."""
     if not _tenant_ok(community_id):
@@ -441,8 +439,7 @@ async def list_tickets(community_id: int) -> tuple[dict[str, object], int]:
 
 @support_admin_bp.route("/<cuuid:community_id>/support/tickets/<puuid:ticket_id>", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 async def get_ticket(community_id: int, ticket_id: int) -> tuple[dict[str, object], int]:
     """`GET /api/v1/admin/<id>/support/tickets/<ticketId>` -- includes internal comments."""
     if not _tenant_ok(community_id):
@@ -465,8 +462,7 @@ async def get_ticket(community_id: int, ticket_id: int) -> tuple[dict[str, objec
     "/<cuuid:community_id>/support/tickets/<puuid:ticket_id>/status", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(UpdateStatusRequest)
 async def update_ticket_status(
     data: UpdateStatusRequest, community_id: int, ticket_id: int
@@ -487,8 +483,7 @@ async def update_ticket_status(
     "/<cuuid:community_id>/support/tickets/<puuid:ticket_id>/assign", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(AssignRequest)
 async def assign_ticket(
     data: AssignRequest, community_id: int, ticket_id: int
@@ -509,8 +504,7 @@ async def assign_ticket(
     "/<cuuid:community_id>/support/tickets/<puuid:ticket_id>/priority", methods=["PUT"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(UpdatePriorityRequest)
 async def update_ticket_priority(
     data: UpdatePriorityRequest, community_id: int, ticket_id: int
@@ -531,8 +525,7 @@ async def update_ticket_priority(
     "/<cuuid:community_id>/support/tickets/<puuid:ticket_id>/comments", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @validate_request(AddCommentRequest)
 async def add_comment(
     data: AddCommentRequest, community_id: int, ticket_id: int
@@ -561,8 +554,7 @@ async def add_comment(
 
 @support_admin_bp.route("/<cuuid:community_id>/support/stats", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.support:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.support:admin")  # type: ignore[misc]
 @reads_from_replica("support.get_ticket_stats")
 async def get_ticket_stats(community_id: int) -> tuple[dict[str, object], int]:
     """`GET /api/v1/admin/<id>/support/stats`."""

@@ -5,7 +5,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.keywordgiveaway
 name: Keyword Giveaway Bundle (Python)
-version: 1.0.6
+version: 1.0.7
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -45,3 +45,23 @@ permissions:
   - id: "chat.send:twitch"
     justification: "keywordgiveaway replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Keyword-triggered giveaways (!kgiveaway).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    max_entrants:
+      type: integer
+      title: Max Entrants
+      minimum: 1
+      maximum: 2000
+      default: 2000
+    default_keyword:
+      type: string
+      title: Default Keyword
+      maxLength: 32
+      default: enter

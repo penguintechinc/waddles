@@ -187,4 +187,42 @@ async def delete_media_byok_key(
     return MediaMessageResponse(success=True, message=f"{provider} key deactivated")
 
 
+@dataclass(slots=True, frozen=True)
+class MediaUsageResponse:
+    """Response DTO for `GET /api/v1/admin/<community_id>/media/usage`."""
+
+    success: bool
+    usage: media.MediaUsageSummaryDTO
+
+
+@media_byok_admin_bp.route("/<cuuid:community_id>/media/usage", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(MediaUsageResponse)
+async def get_media_usage(
+    community_id: int,
+) -> MediaUsageResponse | tuple[dict[str, object], int]:
+    """`GET .../media/usage` -- real usage summary from `workstream_usage_hourly`."""
+    async_dal, dal = _dal()
+    install_dal = current_app.config.get("install_dal")
+    raw_limit = request.args.get("limit", "48")
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        limit = 48
+    try:
+        tenant_id, _ = await _require_admin(community_id)
+        usage = await media.get_media_usage(
+            async_dal,
+            dal,
+            install_dal,
+            tenant_id=tenant_id,
+            community_id=community_id,
+            limit=limit,
+        )
+    except ApiError as exc:
+        logger.warning("%s refused: %s: %s", request.path, type(exc).__name__, exc.message)
+        return _err(exc)
+    return MediaUsageResponse(success=True, usage=usage)
+
+
 BLUEPRINTS = [media_byok_admin_bp]

@@ -16,6 +16,7 @@ docstring for why no dedicated WIT binding is needed.
 
 from __future__ import annotations
 
+import json
 import random
 import re
 from typing import Any
@@ -49,10 +50,45 @@ USAGE_TEXT = (
 )
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("dice.invalid_community_config")
+        return {}
+
+
 def _parse_spec(spec: str | None) -> tuple[int, int] | None:
     """Return `(count, sides)` for a valid spec (or the default), `None` if invalid/out of bounds."""
     if spec is None:
-        return DEFAULT_COUNT, DEFAULT_SIDES
+        cfg = _community_config()
+        raw_count = cfg.get("default_count", DEFAULT_COUNT)
+        raw_sides = cfg.get("default_sides", DEFAULT_SIDES)
+        count = (
+            raw_count
+            if isinstance(raw_count, int)
+            and not isinstance(raw_count, bool)
+            and MIN_COUNT <= raw_count <= MAX_COUNT
+            else DEFAULT_COUNT
+        )
+        sides = (
+            raw_sides
+            if isinstance(raw_sides, int)
+            and not isinstance(raw_sides, bool)
+            and MIN_SIDES <= raw_sides <= MAX_SIDES
+            else DEFAULT_SIDES
+        )
+        return count, sides
 
     match = DICE_SPEC_PATTERN.match(spec)
     if match is None:
@@ -77,6 +113,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
         return None
     command_match = COMMAND_PATTERN.match(text.strip())
     if command_match is None:
+        return None
+    if _community_config().get("enabled") is False:
         return None
 
     parsed = _parse_spec(command_match.group("spec"))

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { KeyIcon, ClipboardDocumentIcon } from '@heroicons/react/24/outline';
 import { adminApi } from '../../services/api';
+import { getErrorMessage } from '../../components/ui/errors';
 
 function AdminMembers() {
   const { communityId } = useParams();
@@ -23,8 +24,8 @@ function AdminMembers() {
       setLoading(true);
       try {
         const response = await adminApi.getMembers(communityId, { page, limit: 25, search });
-        setMembers(response.data.members);
-        setPagination(response.data.pagination);
+        setMembers(response.data?.members ?? []);
+        setPagination(response.data?.pagination ?? null);
       } catch (err) {
         console.error('Failed to fetch members:', err);
       } finally {
@@ -45,16 +46,17 @@ function AdminMembers() {
   };
 
   const handleResetPassword = async (member) => {
+    if (!member.username) return;
     setResetModal({ member });
     setTempPassword('');
     setResetError('');
     setCopied(false);
     setResetLoading(true);
     try {
-      const res = await adminApi.generateTempPassword(communityId, { userId: member.id });
-      setTempPassword(res.data?.temp_password || res.data?.password || '');
+      const res = await adminApi.generateTempPassword(communityId, { userIdentifier: member.username });
+      setTempPassword(res.data?.tempPassword || res.data?.temp_password || '');
     } catch (err) {
-      setResetError(err?.response?.data?.error || 'Failed to generate temporary password.');
+      setResetError(getErrorMessage(err, 'Failed to generate temporary password'));
     } finally {
       setResetLoading(false);
     }
@@ -94,19 +96,21 @@ function AdminMembers() {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan="4" className="p-12 text-center">
+                <td colSpan={5} className="p-12 text-center">
                   <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-gold-400 mx-auto"></div>
                 </td>
               </tr>
             ) : members.length === 0 ? (
               <tr>
-                <td colSpan="4" className="p-12 text-center text-navy-400">
+                <td colSpan={5} className="p-12 text-center text-navy-400">
                   No members found
                 </td>
               </tr>
             ) : (
-              members.map((member) => (
-                <tr key={member.id}>
+              members.map((member, idx) => {
+                const roleName = member.roleName || 'member';
+                return (
+                <tr key={member.userId ?? member.username ?? idx}>
                   <td>
                     <div className="flex items-center space-x-3">
                       {member.avatarUrl ? (
@@ -118,13 +122,12 @@ function AdminMembers() {
                       )}
                       <div>
                         <div className="font-medium text-sky-100">{member.username || 'Unknown'}</div>
-                        <div className="text-xs text-navy-500">{member.email}</div>
                       </div>
                     </div>
                   </td>
                   <td>
-                    <span className={`badge ${roleColor(member.role)}`}>
-                      {member.role.replace('community-', '')}
+                    <span className={`badge ${roleColor(roleName)}`}>
+                      {roleName.replace('community-', '')}
                     </span>
                   </td>
                   <td>
@@ -132,20 +135,22 @@ function AdminMembers() {
                     <div className="text-xs text-navy-500 capitalize">{member.reputation?.label || 'Fair'}</div>
                   </td>
                   <td className="text-sm text-navy-400">
-                    {new Date(member.joinedAt).toLocaleDateString()}
+                    {member.joinedAt ? new Date(member.joinedAt).toLocaleDateString() : '—'}
                   </td>
                   <td>
                     <button
                       onClick={() => handleResetPassword(member)}
+                      disabled={!member.username}
                       title="Reset Password"
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-navy-800 border border-navy-600 text-sky-200 rounded-lg hover:bg-navy-700 text-xs transition-colors"
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-navy-800 border border-navy-600 text-sky-200 rounded-lg hover:bg-navy-700 text-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <KeyIcon className="w-3.5 h-3.5" />
                       Reset Password
                     </button>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
@@ -209,7 +214,7 @@ function AdminMembers() {
               </div>
             )}
 
-            {resetError && <p className="text-red-400 text-sm mt-2">{resetError}</p>}
+            {resetError && <p className="text-red-400 text-sm mt-2">{getErrorMessage(resetError, 'Failed to generate temporary password')}</p>}
 
             <div className="flex justify-end mt-6">
               <button

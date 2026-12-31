@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 
 from .community_common import ensure_community_tables
+from .schema import bind_mirror_group_tables
 from .sql_util import execute_positional
 
 _RELAY_URLS = {
@@ -42,24 +43,7 @@ _RELAY_TIMEOUT_SECONDS = 5.0
 
 def _ensure_relay_tables(dal: Any, *, migrate: bool = False) -> None:
     ensure_community_tables(dal, migrate=migrate)
-    if "mirror_groups" not in dal.tables:
-        dal.define_table(
-            "mirror_groups",
-            dal.Field("community_id", "integer", notnull=True),
-            dal.Field("channel_type", "string", default="chat"),
-            dal.Field("is_active", "boolean", default=True),
-            migrate=migrate,
-        )
-    if "mirror_group_members" not in dal.tables:
-        dal.define_table(
-            "mirror_group_members",
-            dal.Field("mirror_group_id", "integer", notnull=True),
-            dal.Field("community_server_id", "integer", notnull=True),
-            dal.Field("community_server_channel_id", "integer"),
-            dal.Field("direction", "string", default="both"),
-            dal.Field("is_active", "boolean", default=True),
-            migrate=migrate,
-        )
+    bind_mirror_group_tables(dal, migrate=migrate)
 
 
 async def _dispatch_to_hub(

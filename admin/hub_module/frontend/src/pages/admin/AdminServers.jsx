@@ -277,8 +277,7 @@ function AdminServers() {
                       </span>
                     </td>
                     <td>
-                      <div className="text-sky-100">{request.requestedBy}</div>
-                      <div className="text-xs text-navy-500">{request.requestedByEmail}</div>
+                      <div className="text-sky-100">{request.requestedBy || 'Unknown'}</div>
                       {request.initiatedBy && (
                         <span className={`mt-1 inline-block text-xs px-2 py-0.5 rounded-full border ${
                           request.initiatedBy === 'community'

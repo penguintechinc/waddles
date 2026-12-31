@@ -144,7 +144,17 @@ describe('CommunityLeaderboard', () => {
   it('shows the empty state for a period with no activity', async () => {
     serve((url) => (url === '/api/v1/community/00000007-0000-4000-8000-000000000000/leaderboard/watch-time' ? board([]) : undefined));
     renderPage();
-    expect(await screen.findByText('No activity data yet for this period')).toBeInTheDocument();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+  });
+
+  it('shows the empty state on a 404 board response', async () => {
+    serve((url) => {
+      if (url === '/api/v1/community/00000007-0000-4000-8000-000000000000/leaderboard/watch-time') throw httpError(404, { error: 'not found' });
+      return undefined;
+    });
+    renderPage();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('shows a retryable error for a failed board, while stats failure stays inline', async () => {

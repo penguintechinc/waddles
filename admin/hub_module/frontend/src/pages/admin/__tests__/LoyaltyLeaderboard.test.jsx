@@ -123,7 +123,18 @@ describe('LoyaltyLeaderboard', () => {
 
     mount();
 
-    expect(await screen.findByText('No users found')).toBeInTheDocument();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+  });
+
+  it('shows the empty state without an error toast on a 404 response', async () => {
+    adminApi.getLoyaltyLeaderboard.mockRejectedValue({ response: { status: 404 } });
+    adminApi.getLoyaltyStats.mockRejectedValue({ response: { status: 404 } });
+    adminApi.getLoyaltyConfig.mockRejectedValue({ response: { status: 404 } });
+
+    mount();
+
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+    expect(screen.queryByTestId('loyalty-leaderboard-feedback')).not.toBeInTheDocument();
   });
 
   it('filters rows client-side by platform user id search', async () => {

@@ -95,7 +95,7 @@ describe('CommunityMembers', () => {
     // View-only: no role selects, no remove buttons.
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument();
-    expect(within(rows[0]!).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(rows[0]!).getByRole('link')).toHaveAttribute('href', `/users/${uid(1)}`);
   });
 
   it('links rows to profiles once hub-api serves them', async () => {

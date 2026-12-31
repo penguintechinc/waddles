@@ -986,6 +986,7 @@ def bind_streaming_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("platform", "string", length=50, notnull=True),
             Field("platform_server_id", "string", length=255, notnull=True),
             Field("platform_server_name", "string", length=255),
+            Field("name", "string", length=255),
             Field("link_type", "string", length=50, default="standard"),
             Field("status", "string", length=50, default="pending"),
             Field("is_primary", "boolean", default=False),
@@ -1834,6 +1835,7 @@ def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
         return
 
     bind_auth_tables(dal, migrate=migrate)
+    bind_community_domains_table(dal, migrate=migrate)
 
     dal.define_table(
         "platform_admins",
@@ -1985,6 +1987,7 @@ def bind_admin_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("platform", "string", length=50, notnull=True),
             Field("platform_server_id", "string", length=255, notnull=True),
             Field("platform_server_name", "string", length=255),
+            Field("name", "string", length=255),
             Field("link_type", "string", length=50, default="standard"),
             Field("status", "string", length=50, default="pending"),
             Field("is_primary", "boolean", default=False),
@@ -3642,5 +3645,488 @@ def bind_tenant_license_key_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("license_key_fingerprint", "string", length=16, notnull=True),
         Field("license_key_set_at", "datetime", notnull=True),
         Field("license_key_set_by", "integer"),
+        migrate=migrate,
+    )
+
+
+def bind_community_domains_table(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `community_domains` (migration `004_add_missing_tables.sql`). Idempotent."""
+    if "community_domains" in dal.tables:
+        return
+    dal.define_table(
+        "community_domains",
+        Field("community_id", "integer", notnull=True),
+        Field("domain", "string", length=255, notnull=True),
+        Field("is_verified", "boolean", default=False),
+        Field("verification_token", "string", length=255),
+        Field("verified_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_music_playback_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind legacy music playback tables (migrations `005` and `012`). Idempotent."""
+    if "music_playback_state" not in dal.tables:
+        dal.define_table(
+            "music_playback_state",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("current_track", "json"),
+            Field("queue", "json"),
+            Field("is_playing", "boolean", default=False),
+            Field("volume", "integer", default=50),
+            Field("repeat_mode", "string", length=20, default="off"),
+            Field("shuffle", "boolean", default=False),
+            Field("browser_source_active", "boolean", default=False),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "music_queue" not in dal.tables:
+        dal.define_table(
+            "music_queue",
+            Field("community_id", "integer", notnull=True),
+            Field("provider", "string", length=50, notnull=True),
+            Field("track_id", "string", length=255, notnull=True),
+            Field("track_name", "string", length=500),
+            Field("artist_name", "string", length=500),
+            Field("album_art_url", "string", length=500),
+            Field("duration_ms", "integer"),
+            Field("requested_by_user_id", "integer"),
+            Field("votes", "integer", default=0),
+            Field("position", "integer"),
+            Field("status", "string", length=20, default="queued"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+    if "music_playback_history" not in dal.tables:
+        dal.define_table(
+            "music_playback_history",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("track_id", "string", length=255, notnull=True),
+            Field("track_name", "string", length=500),
+            Field("artist_name", "string", length=500),
+            Field("album_name", "string", length=500),
+            Field("duration_ms", "integer"),
+            Field("played_at", "datetime"),
+            Field("played_by_username", "string", length=255),
+            Field("played_by_user_id", "integer"),
+            migrate=migrate,
+        )
+
+
+def bind_bot_detection_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind bot-detection tables (migrations `000` and `045`). Idempotent."""
+    if "bot_detection_results" not in dal.tables:
+        dal.define_table(
+            "bot_detection_results",
+            Field("community_id", "integer", notnull=True),
+            Field("user_id", "integer"),
+            Field("username", "string", length=255),
+            Field("confidence", "double", default=0.0),
+            Field("reasons", "json"),
+            Field("review_status", "string", length=20, default="pending"),
+            Field("review_action", "string", length=30),
+            Field("review_notes", "text"),
+            Field("detected_at", "datetime"),
+            Field("reviewed_at", "datetime"),
+            Field("reviewed_by", "integer"),
+            migrate=migrate,
+        )
+    if "analytics_bot_scores" not in dal.tables:
+        dal.define_table(
+            "analytics_bot_scores",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("score", "integer", notnull=True),
+            Field("grade", "string", length=1, notnull=True),
+            Field("bad_actor_score", "integer", default=0),
+            Field("reputation_score", "integer", default=0),
+            Field("security_score", "integer", default=0),
+            Field("ai_behavioral_score", "integer", default=0),
+            Field("suspected_bot_count", "integer", default=0),
+            Field("high_confidence_bot_count", "integer", default=0),
+            Field("total_users_analyzed", "integer", default=0),
+            Field("community_size_category", "string", length=20, default="small"),
+            Field("calculation_metadata", "json"),
+            Field("calculated_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "analytics_suspected_bots" not in dal.tables:
+        dal.define_table(
+            "analytics_suspected_bots",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("platform_user_id", "string", length=255, notnull=True),
+            Field("username", "string", length=255),
+            Field("confidence_score", "integer", notnull=True),
+            Field("detection_reasons", "json"),
+            Field("ai_analysis", "text"),
+            Field("behavioral_flags", "json"),
+            Field("first_detected_at", "datetime"),
+            Field("last_activity_at", "datetime"),
+            Field("is_confirmed_bot", "boolean", default=False),
+            Field("is_false_positive", "boolean", default=False),
+            Field("reviewed_by", "integer"),
+            Field("reviewed_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_mirror_group_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `mirror_groups` and `mirror_group_members` (migrations `046` & `057`). Idempotent."""
+    if "mirror_groups" not in dal.tables:
+        dal.define_table(
+            "mirror_groups",
+            Field("community_id", "integer", notnull=True),
+            Field("name", "string", length=100, notnull=True),
+            Field("description", "text", default=""),
+            Field("is_active", "boolean", default=True),
+            Field("config", "json"),
+            Field("channel_type", "string", length=30, default="chat"),
+            Field("created_by", "integer"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "mirror_group_members" not in dal.tables:
+        dal.define_table(
+            "mirror_group_members",
+            Field("mirror_group_id", "integer", notnull=True),
+            Field("community_server_id", "integer", notnull=True),
+            Field("community_server_channel_id", "integer"),
+            Field("direction", "string", length=20, default="both"),
+            Field("is_active", "boolean", default=True),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_community_security_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind community security / moderation tables (alembic `0008`, `000`, `072`). Idempotent."""
+    if "community_moderation_config" not in dal.tables:
+        dal.define_table(
+            "community_moderation_config",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("enabled_categories", "json"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            primarykey=["community_id"],
+            migrate=migrate,
+        )
+    _define_audit_log(dal, migrate=migrate)
+    if "music_moderation_log" not in dal.tables:
+        dal.define_table(
+            "music_moderation_log",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("actor_user_id", "integer"),
+            Field("action", "string", length=30, notnull=True),
+            Field("target_queue_id", "integer"),
+            Field("target_playlist_id", "string", length=64),
+            Field("reason", "text"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_ai_insights_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `ai_insights` (migration `004_add_missing_tables.sql`). Idempotent."""
+    if "ai_insights" in dal.tables:
+        return
+    dal.define_table(
+        "ai_insights",
+        Field("community_id", "integer", notnull=True),
+        Field("insight_type", "string", length=100, notnull=True),
+        Field("title", "string", length=255, notnull=True),
+        Field("summary", "text"),
+        Field("metadata", "json"),
+        Field("data", "json"),
+        Field("confidence_score", "double"),
+        Field("priority", "string", length=20, default="normal"),
+        Field("status", "string", length=50, default="active"),
+        Field("created_at", "datetime"),
+        Field("expires_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_workflow_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind all 8 workflow tables (`003_add_workflow_tables.sql`). Idempotent."""
+    _define_if_absent(
+        dal,
+        "workflows",
+        Field("workflow_id", "string", length=36, notnull=True, unique=True),
+        Field("community_id", "integer", notnull=True),
+        Field("entity_id", "integer", notnull=True),
+        Field("name", "string", length=255, notnull=True),
+        Field("description", "text"),
+        Field("version", "integer", notnull=True, default=1),
+        Field("status", "string", length=50, notnull=True, default="draft"),
+        Field("is_active", "boolean", notnull=True, default=False),
+        Field("nodes", "json"),
+        Field("connections", "json"),
+        Field("trigger_type", "string", length=100, notnull=True, default="manual"),
+        Field("trigger_config", "json"),
+        Field("max_execution_time", "integer", notnull=True, default=300),
+        Field("max_iterations", "integer", notnull=True, default=100),
+        Field("retry_config", "json"),
+        Field("execution_count", "integer", notnull=True, default=0),
+        Field("success_count", "integer", notnull=True, default=0),
+        Field("failure_count", "integer", notnull=True, default=0),
+        Field("last_executed_at", "datetime"),
+        Field("created_by", "integer"),
+        Field("updated_by", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_executions",
+        Field("execution_id", "string", length=36, notnull=True, unique=True),
+        Field("workflow_id", "string", length=36, notnull=True),
+        Field("status", "string", length=50, notnull=True, default="pending"),
+        Field("trigger_source", "string", length=100, notnull=True, default="manual"),
+        Field("trigger_data", "json"),
+        Field("execution_path", "json"),
+        Field("node_states", "json"),
+        Field("variables", "json"),
+        Field("current_node_id", "string", length=255),
+        Field("entity_id", "integer", notnull=True),
+        Field("user_id", "integer"),
+        Field("session_id", "string", length=255),
+        Field("platform", "string", length=50),
+        Field("channel_name", "string", length=255),
+        Field("started_at", "datetime"),
+        Field("completed_at", "datetime"),
+        Field("duration_ms", "integer"),
+        Field("nodes_executed", "integer", default=0),
+        Field("error_message", "text"),
+        Field("error_node_id", "string", length=255),
+        Field("error_stack", "text"),
+        Field("retry_count", "integer", notnull=True, default=0),
+        Field("parent_execution_id", "string", length=36),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_node_executions",
+        Field("execution_id", "string", length=36, notnull=True),
+        Field("node_id", "string", length=255, notnull=True),
+        Field("node_type", "string", length=100, notnull=True),
+        Field("status", "string", length=50, notnull=True, default="pending"),
+        Field("input_data", "json"),
+        Field("output_data", "json"),
+        Field("variables_before", "json"),
+        Field("variables_after", "json"),
+        Field("started_at", "datetime"),
+        Field("completed_at", "datetime"),
+        Field("duration_ms", "integer"),
+        Field("error_message", "text"),
+        Field("error_stack", "text"),
+        Field("retry_count", "integer", default=0),
+        Field("execution_order", "integer", notnull=True),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_schedules",
+        Field("schedule_id", "string", length=36, notnull=True, unique=True),
+        Field("workflow_id", "string", length=36, notnull=True),
+        Field("schedule_type", "string", length=50, notnull=True),
+        Field("cron_expression", "string", length=255),
+        Field("interval_seconds", "integer"),
+        Field("scheduled_time", "datetime"),
+        Field("timezone", "string", length=100, default="UTC"),
+        Field("is_active", "boolean", notnull=True, default=True),
+        Field("next_execution_at", "datetime"),
+        Field("last_execution_at", "datetime"),
+        Field("last_execution_id", "string", length=36),
+        Field("max_executions", "integer"),
+        Field("execution_count", "integer", notnull=True, default=0),
+        Field("context_data", "json"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_permissions",
+        Field("workflow_id", "string", length=36, notnull=True),
+        Field("permission_type", "string", length=50, notnull=True),
+        Field("target_id", "integer", notnull=True),
+        Field("can_view", "boolean", notnull=True, default=False),
+        Field("can_edit", "boolean", notnull=True, default=False),
+        Field("can_execute", "boolean", notnull=True, default=False),
+        Field("can_delete", "boolean", notnull=True, default=False),
+        Field("can_manage_permissions", "boolean", notnull=True, default=False),
+        Field("granted_by", "integer"),
+        Field("granted_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_webhooks",
+        Field("webhook_id", "string", length=36, notnull=True, unique=True),
+        Field("workflow_id", "string", length=36, notnull=True),
+        Field("webhook_token", "string", length=255, notnull=True, unique=True),
+        Field("webhook_url", "string", length=500),
+        Field("hmac_secret", "string", length=255),
+        Field("ip_allowlist", "json"),
+        Field("require_signature", "boolean", notnull=True, default=False),
+        Field("is_active", "boolean", notnull=True, default=True),
+        Field("trigger_count", "integer", notnull=True, default=0),
+        Field("last_triggered_at", "datetime"),
+        Field("last_trigger_ip", "string", length=100),
+        Field("rate_limit_per_minute", "integer", default=60),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_audit_log",
+        Field("workflow_id", "string", length=36, notnull=True),
+        Field("action", "string", length=100, notnull=True),
+        Field("action_by", "integer", notnull=True),
+        Field("changes", "json"),
+        Field("metadata", "json"),
+        Field("ip_address", "string", length=100),
+        Field("user_agent", "text"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "workflow_templates",
+        Field("template_id", "string", length=36, notnull=True, unique=True),
+        Field("name", "string", length=255, notnull=True),
+        Field("description", "text"),
+        Field("category", "string", length=100),
+        Field("tags", "json"),
+        Field("template_data", "json"),
+        Field("is_public", "boolean", notnull=True, default=False),
+        Field("created_by", "integer"),
+        Field("use_count", "integer", notnull=True, default=0),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_discovery_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind software & service discovery tables (`019`, `020`). Idempotent."""
+    _define_if_absent(
+        dal,
+        "software_repositories",
+        Field("provider", "string", length=50, notnull=True, default="github"),
+        Field("url", "string", length=500, notnull=True, unique=True),
+        Field("name", "string", length=255, notnull=True),
+        Field("branch", "string", length=100, default="main"),
+        Field("auto_scan", "boolean", default=True),
+        Field("scan_interval_hours", "integer", default=24),
+        Field("auth_encrypted", "text"),
+        Field("status", "string", length=50, default="pending"),
+        Field("last_scanned", "datetime"),
+        Field("error_message", "text"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "software_dependencies",
+        Field("repository_id", "integer", notnull=True),
+        Field("name", "string", length=255, notnull=True),
+        Field("version", "string", length=100),
+        Field("type", "string", length=50, notnull=True),
+        Field("file_path", "string", length=500),
+        Field("is_dev", "boolean", default=False),
+        Field("license", "string", length=100),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "services",
+        Field("name", "string", length=255, notnull=True, unique=True),
+        Field("description", "text"),
+        Field("category", "string", length=50, notnull=True, default="core"),
+        Field("url", "string", length=500, notnull=True),
+        Field("port", "integer"),
+        Field("protocol", "string", length=10, default="http"),
+        Field("health_endpoint", "string", length=255, default="/health"),
+        Field("status", "string", length=20, default="unknown"),
+        Field("response_time", "integer"),
+        Field("uptime", "double"),
+        Field("version", "string", length=50),
+        Field("last_checked", "datetime"),
+        Field("dependencies", "json"),
+        Field("environment", "json"),
+        Field("recent_events", "json"),
+        Field("is_active", "boolean", default=True),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "service_events",
+        Field("service_id", "integer", notnull=True),
+        Field("event_type", "string", length=20, notnull=True),
+        Field("message", "text", notnull=True),
+        Field("metadata", "json"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_server_link_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `community_servers` (`000`/`063`) and `server_link_requests` (`046`/`052`)."""
+    _define_if_absent(
+        dal,
+        "community_servers",
+        Field("community_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_server_id", "string", length=255, notnull=True),
+        Field("platform_server_name", "string", length=255),
+        Field("name", "string", length=255),
+        Field("link_type", "string", length=50, default="standard"),
+        Field("status", "string", length=50, default="pending"),
+        Field("is_primary", "boolean", default=False),
+        Field("config", "json"),
+        Field("added_by", "integer"),
+        Field("approved_by", "integer"),
+        Field("verified_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    _define_if_absent(
+        dal,
+        "server_link_requests",
+        Field("community_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_server_id", "string", length=255, notnull=True),
+        Field("platform_server_name", "string", length=255),
+        Field("requested_by", "integer"),
+        Field("reviewed_by", "integer"),
+        Field("status", "string", length=20, default="pending"),
+        Field("review_note", "text"),
+        Field("initiated_by", "string", length=20, default="community"),
+        Field("platform_channel_id", "string", length=255),
+        Field("link_type", "string", length=30, default="standard"),
+        Field("initiator_platform_user_id", "string", length=255),
+        Field("initiator_platform_username", "string", length=255),
+        Field("created_at", "datetime"),
+        Field("reviewed_at", "datetime"),
         migrate=migrate,
     )

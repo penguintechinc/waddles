@@ -29,6 +29,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** What a failed calls request means to the UI. */
 export type CallsErrorKind =
   | 'feature-disabled'
+  | 'deployment-disabled'
   | 'unavailable'
   | 'not-found'
   | 'forbidden'
@@ -56,6 +57,7 @@ export class CallsApiError extends Error {
 /** Maps status + code to the UI-facing failure kind. */
 function classify(status: number, code: string): CallsErrorKind {
   if (status === 402 || code === 'FEATURE_NOT_ENABLED') return 'feature-disabled';
+  if (status === 403 && code === 'FEATURE_DISABLED') return 'deployment-disabled';
   if (status === 404) return 'not-found';
   if (status === 403) return 'forbidden';
   if (status === 429) return 'rate-limited';

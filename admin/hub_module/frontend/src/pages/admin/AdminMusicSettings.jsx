@@ -1,7 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui/UpgradeNotice';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui/UpgradeNotice';
+import { getErrorMessage } from '../../components/ui/errors';
 import { MusicalNoteIcon, AdjustmentsHorizontalIcon, ExclamationTriangleIcon, TrashIcon, PlusIcon } from '@heroicons/react/24/outline';
 
 /** Defaults shown until the community's saved settings load (mirrors hub-api's DTO fields). */
@@ -28,6 +34,7 @@ function AdminMusicSettings() {
   const [message, setMessage] = useState(null);
   const [newArtist, setNewArtist] = useState('');
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -41,6 +48,8 @@ function AdminMusicSettings() {
         if (!cancelled && isLicensedFeatureError(err)) {
           // 402 = licensed feature not available on this tier: an upsell, not an error.
           setGated(true);
+        } else if (!cancelled && isFeatureDisabledError(err)) {
+          setDisabledMessage(getErrorMessage(err, ''));
         } else if (!cancelled) {
           setConfig({ ...DEFAULTS });
           setMessage({ type: 'error', text: err.response?.data?.error?.message || 'Failed to load music settings' });
@@ -83,6 +92,15 @@ function AdminMusicSettings() {
 
   if (gated) {
     return <UpgradeNotice feature="Music Station" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Music Station"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   if (loading) {

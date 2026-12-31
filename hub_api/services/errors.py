@@ -62,6 +62,16 @@ def unprocessable(message: str = "Unprocessable") -> ApiError:
     return ApiError(message, 422, "UNPROCESSABLE")
 
 
+FEATURE_DISABLED_CODE = "FEATURE_DISABLED"
+
+
+def feature_disabled(
+    message: str = "This feature is not enabled for this environment",
+) -> ApiError:
+    """403 -- feature flag is OFF for this environment (rollout/kill-switch, not a plan upsell)."""
+    return ApiError(message, 403, FEATURE_DISABLED_CODE)
+
+
 def payment_required(message: str = "This feature requires a higher plan") -> ApiError:
     """402 -- the two-gate `feature_enabled(...)` check denied the request.
 

@@ -131,7 +131,8 @@ class TestTenantApp:
     ) -> None:
         entitlements.flag_off("waddles.integrations.provider_connections")
         response = await self._put(yt_client, self._tenant_admin(yt_db), OWN_APP)
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
 
 def _set_cookie(response: Any) -> str:

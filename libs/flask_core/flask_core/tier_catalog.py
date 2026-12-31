@@ -94,7 +94,7 @@ def required_level(tier: str) -> int:
     return TIER_LEVELS.get(normalize_tier(tier), UNKNOWN_REQUIRED_LEVEL)
 
 
-#: ``flag -> min_tier`` for every non-free Feature contract (26 as of the
+#: ``flag -> min_tier`` for every non-free Feature contract (16 as of the
 #: eight-module catalog). Keep alphabetical by flag within each tier so a
 #: drift-test failure diff is easy to read.
 _FEATURE_MIN_TIERS: dict[str, str] = {
@@ -105,17 +105,7 @@ _FEATURE_MIN_TIERS: dict[str, str] = {
     "waddles.analytics.retention_cohorts": TIER_PROFESSIONAL,
     "waddles.analytics.user_journey": TIER_PROFESSIONAL,
     "waddles.auth.sso_custom": TIER_PROFESSIONAL,
-    "waddles.community.inventory": TIER_PROFESSIONAL,
-    "waddles.community.loyalty": TIER_PROFESSIONAL,
-    "waddles.community.raffles": TIER_PROFESSIONAL,
-    "waddles.community.virtual_stages": TIER_PROFESSIONAL,
-    "waddles.integrations.provider_connections": TIER_PROFESSIONAL,
-    "waddles.integrations.static_connections": TIER_PROFESSIONAL,
-    "waddles.marketing.publishing": TIER_PROFESSIONAL,
-    "waddles.marketing.scheduling": TIER_PROFESSIONAL,
-    "waddles.streaming.broadcast": TIER_PROFESSIONAL,
     "waddles.tenancy.whitelabel": TIER_PROFESSIONAL,
-    "waddles.video_proxy.premium_limits": TIER_PROFESSIONAL,
     # -- enterprise --------------------------------------------------------
     "waddles.analytics.advanced": TIER_ENTERPRISE,
     "waddles.auth.sso_saml": TIER_ENTERPRISE,
@@ -133,7 +123,9 @@ _FEATURE_MIN_TIERS: dict[str, str] = {
 FEATURE_MIN_TIERS: Mapping[str, str] = MappingProxyType(_FEATURE_MIN_TIERS)
 
 
-def tier_requirements_from_contracts(contracts: Iterable[FeatureContract]) -> dict[str, str]:
+def tier_requirements_from_contracts(
+    contracts: Iterable[FeatureContract],
+) -> dict[str, str]:
     """Derive a ``flag -> min_tier`` map from validated Feature contracts.
 
     Includes every contract (``"free"`` ones too) so the result is a complete
@@ -145,6 +137,8 @@ def tier_requirements_from_contracts(contracts: Iterable[FeatureContract]) -> di
     derived: dict[str, str] = {}
     for contract in contracts:
         current = derived.get(contract.flag)
-        if current is None or required_level(contract.min_tier) > required_level(current):
+        if current is None or required_level(contract.min_tier) > required_level(
+            current
+        ):
             derived[contract.flag] = contract.min_tier
     return derived

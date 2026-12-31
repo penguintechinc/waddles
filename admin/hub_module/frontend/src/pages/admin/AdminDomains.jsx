@@ -253,11 +253,11 @@ function AdminDomains() {
                     <div className="flex items-center justify-between bg-navy-800 rounded p-3">
                       <div className="flex-1 mr-4">
                         <span className="text-xs text-navy-400">Name/Host:</span>
-                        <p className="font-mono text-sm text-gold-400 break-all">_waddlebot.{domain.domain}</p>
+                        <p className="font-mono text-sm text-gold-400 break-all">{domain.verificationHost || `_waddles-verify.${domain.domain}`}</p>
                       </div>
                       <button
                         aria-label={`Copy DNS record name for ${domain.domain}`}
-                        onClick={() => copyToClipboard(`_waddlebot.${domain.domain}`, `name-${domain.id}`)}
+                        onClick={() => copyToClipboard(domain.verificationHost || `_waddles-verify.${domain.domain}`, `name-${domain.id}`)}
                         className="p-2 text-navy-400 hover:text-sky-300 rounded"
                       >
                         {copied === `name-${domain.id}` ? (

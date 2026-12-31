@@ -62,7 +62,6 @@ from services.community_authz import (
     resolve_community_membership_scoped,
 )
 from services.errors import ApiError
-from services.workflow_service import ProxyResult
 from tests.community_ids import install_community_ids, public_id
 from tests.conftest import TENANT_SLUG, insert_global_admin
 
@@ -151,18 +150,12 @@ class TestAuthorizeCommunityMissingTenantContext:
         assert exc_info.value.status_code == 403
 
 
-class _StubWorkflowCore:
-    """Just enough of `WorkflowCoreProxyClient` for `list_workflows` to succeed without real I/O."""
-
-    async def request(
-        self, method: str, path: str, *, json_body: object = None, params: object = None
-    ) -> ProxyResult:
-        return ProxyResult(ok=True, status_code=200, body={"workflows": [], "pagination": {}})
-
-
 @pytest.fixture(autouse=True)
 def _stub_workflow_core(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(workflow_module, "_client", _StubWorkflowCore())
+    async def _empty_list(*_args: Any, **_kwargs: Any) -> tuple[list[Any], dict[str, int]]:
+        return [], {"page": 1, "limit": 25, "total": 0, "totalPages": 0}
+
+    monkeypatch.setattr(workflow_module.svc, "list_workflows", _empty_list)
 
 
 class TestJwtScopesDirect:

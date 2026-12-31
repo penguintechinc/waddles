@@ -144,6 +144,22 @@ describe('LoyaltySettings', () => {
     );
   });
 
+  it('renders FeatureDisabledNotice (not upsell) on 403 FEATURE_DISABLED', async () => {
+    adminApi.getLoyaltyConfig.mockRejectedValue({
+      response: {
+        status: 403,
+        data: { error: { code: 'FEATURE_DISABLED', message: 'Community loyalty is not enabled for this environment' } },
+      },
+    });
+
+    mount();
+
+    expect(await screen.findByTestId('feature-disabled-notice')).toBeInTheDocument();
+    expect(screen.getByText('Loyalty is currently disabled for this deployment')).toBeInTheDocument();
+    expect(screen.getByText('Community loyalty is not enabled for this environment')).toBeInTheDocument();
+    expect(screen.queryByText('Upgrade to Premium for this feature')).not.toBeInTheDocument();
+  });
+
   it('shows the server error message on a failed save', async () => {
     adminApi.getLoyaltyConfig.mockResolvedValue({ data: { data: BASE_CONFIG } });
     adminApi.updateLoyaltyConfig.mockRejectedValue({

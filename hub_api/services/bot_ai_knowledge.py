@@ -992,3 +992,153 @@ def record_feedback(
         is_auto_posted=bool(row.is_auto_posted),
         created_at=_iso(row.created_at),
     )
+
+
+# ── Community AI Knowledge settings & health ─────────────────────────────
+
+_DEFAULT_AI_KNOWLEDGE_SETTINGS: dict[str, Any] = {
+    "confidenceThreshold": 0.7,
+    "autoReply": False,
+    "notifyOnNoMatch": True,
+}
+
+_REFRESH_MAX_AGE_HOURS: dict[str, float] = {
+    "daily": 48.0,
+    "weekly": 24.0 * 10.0,
+}
+
+
+@dataclass(slots=True, frozen=True)
+class AIKnowledgeSettings:
+    """Persisted per-community AI knowledge settings (in `communities.config`)."""
+
+    confidenceThreshold: float
+    autoReply: bool
+    notifyOnNoMatch: bool
+
+
+@dataclass(slots=True, frozen=True)
+class AIKnowledgeHealth:
+    """Computed health snapshot from `ai_knowledge_sources` and `ai_ticket_suggestions`."""
+
+    indexFreshness: float
+    helpfulnessScore: float
+    matchRate: float
+    noMatchCount: int
+    sourceCount: int
+    indexedSourceCount: int
+    feedbackCount: int
+
+
+def get_ai_knowledge_settings(dal: Any, community_id: int) -> AIKnowledgeSettings:
+    """Read AI knowledge settings from `communities.config['ai_knowledge']`."""
+    row = dal(dal.communities.id == community_id).select().first()
+    if row is None:
+        raise KnowledgeServiceError("Community not found", status=404)
+    cfg = row.config if isinstance(row.config, dict) else {}
+    raw_cfg = cfg.get("ai_knowledge")
+    raw: dict[str, Any] = raw_cfg if isinstance(raw_cfg, dict) else {}
+    merged: dict[str, Any] = {**_DEFAULT_AI_KNOWLEDGE_SETTINGS, **raw}
+    threshold = float(merged["confidenceThreshold"])
+    threshold = max(0.5, min(1.0, threshold))
+    return AIKnowledgeSettings(
+        confidenceThreshold=round(threshold, 2),
+        autoReply=bool(merged["autoReply"]),
+        notifyOnNoMatch=bool(merged["notifyOnNoMatch"]),
+    )
+
+
+def update_ai_knowledge_settings(
+    dal: Any,
+    community_id: int,
+    *,
+    confidence_threshold: float | None = None,
+    auto_reply: bool | None = None,
+    notify_on_no_match: bool | None = None,
+) -> AIKnowledgeSettings:
+    """Merge and persist AI knowledge settings in `communities.config['ai_knowledge']`."""
+    row = dal(dal.communities.id == community_id).select().first()
+    if row is None:
+        raise KnowledgeServiceError("Community not found", status=404)
+    cfg: dict[str, Any] = dict(row.config) if isinstance(row.config, dict) else {}
+    raw_cur = cfg.get("ai_knowledge")
+    cur: dict[str, Any] = dict(raw_cur) if isinstance(raw_cur, dict) else {}
+    merged: dict[str, Any] = {**_DEFAULT_AI_KNOWLEDGE_SETTINGS, **cur}
+    if confidence_threshold is not None:
+        if not (0.5 <= float(confidence_threshold) <= 1.0):
+            raise KnowledgeServiceError(
+                "confidenceThreshold must be between 0.5 and 1.0", status=400
+            )
+        merged["confidenceThreshold"] = round(float(confidence_threshold), 2)
+    if auto_reply is not None:
+        merged["autoReply"] = bool(auto_reply)
+    if notify_on_no_match is not None:
+        merged["notifyOnNoMatch"] = bool(notify_on_no_match)
+    cfg["ai_knowledge"] = merged
+    dal(dal.communities.id == community_id).update(config=cfg)
+    dal.commit()
+    return AIKnowledgeSettings(
+        confidenceThreshold=float(merged["confidenceThreshold"]),
+        autoReply=bool(merged["autoReply"]),
+        notifyOnNoMatch=bool(merged["notifyOnNoMatch"]),
+    )
+
+
+def get_ai_knowledge_health(dal: Any, community_id: int) -> AIKnowledgeHealth | None:
+    """Compute real health metrics from sources and ticket suggestions (`None` when empty)."""
+    from datetime import UTC
+
+    sources = list(
+        dal(
+            (dal.ai_knowledge_sources.community_id == community_id)
+            & (dal.ai_knowledge_sources.is_active == True)  # noqa: E712
+        ).select()
+    )
+    suggestions = list(dal(dal.ai_ticket_suggestions.community_id == community_id).select())
+    if not sources and not suggestions:
+        return None
+
+    now = datetime.now(UTC)
+    indexed_count = 0
+    fresh_count = 0
+    for src in sources:
+        if src.last_indexed_at is None:
+            continue
+        indexed_count += 1
+        max_hours = _REFRESH_MAX_AGE_HOURS.get(str(src.refresh_interval or "weekly"))
+        if max_hours is None:
+            fresh_count += 1
+            continue
+        ts = src.last_indexed_at
+        if isinstance(ts, str):
+            try:
+                ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        age_hours = (now - ts).total_seconds() / 3600.0
+        if age_hours <= max_hours:
+            fresh_count += 1
+
+    index_freshness = round(fresh_count / len(sources), 3) if sources else 0.0
+    helpful = sum(1 for s in suggestions if s.feedback == "helpful")
+    not_helpful = sum(1 for s in suggestions if s.feedback == "not_helpful")
+    feedback_total = helpful + not_helpful
+    helpfulness = round(helpful / feedback_total, 3) if feedback_total > 0 else 0.0
+
+    matched = sum(
+        1 for s in suggestions if float(s.confidence_score or 0) >= _SUGGESTION_CONFIDENCE_THRESHOLD
+    )
+    match_rate = round(matched / len(suggestions), 3) if suggestions else 0.0
+    no_match_count = len(suggestions) - matched
+
+    return AIKnowledgeHealth(
+        indexFreshness=index_freshness,
+        helpfulnessScore=helpfulness,
+        matchRate=match_rate,
+        noMatchCount=no_match_count,
+        sourceCount=len(sources),
+        indexedSourceCount=indexed_count,
+        feedbackCount=feedback_total,
+    )

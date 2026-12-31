@@ -262,16 +262,17 @@ async def get_community(async_dal: Any, dal: Any, *, community_id: int) -> dict[
     module_count = await async_dal.count_async(
         dal.hub_module_installations.community_id == community_id
     )
+    domain_count = 0
+    if "community_domains" in dal.tables:
+        domain_count = await async_dal.count_async(
+            dal.community_domains.community_id == community_id
+        )
 
     return {
         "community": community,
         "owner": owner,
         "module_count": module_count,
-        # community_domains isn't bound by this group (owned by the
-        # Tenancy/community-entity group's own port); Node's own
-        # domain_count is 0 for any community with no bound table to
-        # query here yet, rather than a fabricated non-zero value.
-        "domain_count": 0,
+        "domain_count": domain_count,
     }
 
 

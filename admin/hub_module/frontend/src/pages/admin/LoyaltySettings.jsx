@@ -1,7 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 
 /**
  * Admin config editor for one community's MVP core-currency loyalty system
@@ -18,6 +24,7 @@ function LoyaltySettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [message, setMessage] = useState(null);
 
   useEffect(() => {
@@ -32,6 +39,7 @@ function LoyaltySettings() {
       setConfig(response.data.data);
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       console.error('[LoyaltySettings] Load config failed', { communityId, status: err.response?.status });
       setMessage({ type: 'error', text: 'Failed to load loyalty configuration' });
     } finally {
@@ -110,6 +118,10 @@ function LoyaltySettings() {
 
   if (gated) {
     return <UpgradeNotice feature="Loyalty" />;
+  }
+
+  if (disabledMessage !== null) {
+    return <FeatureDisabledNotice feature="Loyalty" serverMessage={disabledMessage || undefined} />;
   }
 
   if (loading) {

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from services.errors import bad_request, unauthorized
+from services.errors import bad_request, forbidden, unauthorized
 from services.storage_service import (
     MAX_AVATAR_SIZE_BYTES,
     delete_object,
@@ -209,3 +209,122 @@ def require_user_id(user_id: int | None) -> int:
     if user_id is None:
         raise unauthorized("Authentication required")
     return user_id
+
+
+def _public_profile_payload(u: Any, p: Any) -> dict[str, Any]:
+    """Build the strict PII-safe public profile payload (never email/phone/numeric PK)."""
+    return {
+        "userId": str(u.uuid),
+        "username": u.username,
+        "displayName": p.display_name if p else None,
+        "avatarUrl": (p.custom_avatar_url if p else None) or u.avatar_url,
+        "bio": p.bio if p else None,
+        "createdAt": u.created_at.isoformat() if u.created_at else None,
+    }
+
+
+async def _shares_community(
+    async_dal: Any,
+    dal: Any,
+    *,
+    viewer_user_id: int,
+    target_user_id: int,
+    require_leader: bool = False,
+) -> bool:
+    """Return True if viewer and target share an active community (optionally as admin)."""
+    target_rows = await async_dal.select_async(
+        dal(
+            (dal.community_members.user_id == str(target_user_id))
+            & (dal.community_members.is_active == True)  # noqa: E712
+        ),
+        dal.community_members.community_id,
+    )
+    target_cids = {int(r.community_id) for r in target_rows if r.community_id is not None}
+    if not target_cids:
+        return False
+    viewer_rows = await async_dal.select_async(
+        dal(
+            (dal.community_members.user_id == str(viewer_user_id))
+            & (dal.community_members.is_active == True)  # noqa: E712
+            & dal.community_members.community_id.belongs(list(target_cids))
+        )
+    )
+    if not viewer_rows:
+        return False
+    if not require_leader:
+        return True
+    from services.community_authz import _ADMIN_SCOPES, get_caller_community_role
+
+    for vr in viewer_rows:
+        role = await get_caller_community_role(
+            async_dal, dal, community_id=int(vr.community_id), user_id=viewer_user_id
+        )
+        if role is not None and bool(role.scopes & _ADMIN_SCOPES):
+            return True
+    return False
+
+
+async def get_public_profile(
+    async_dal: Any,
+    dal: Any,
+    *,
+    target_user_id: int,
+    viewer_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Fetch a user's public profile respecting visibility settings and strict PII boundaries."""
+    rows = await async_dal.select_async(
+        dal((dal.hub_users.id == target_user_id) & (dal.hub_users.is_active == True)),  # noqa: E712
+        dal.hub_users.ALL,
+        dal.hub_user_profiles.ALL,
+        left=dal.hub_user_profiles.on(dal.hub_users.id == dal.hub_user_profiles.hub_user_id),
+    )
+    if not rows:
+        return None
+    u, p = rows[0].hub_users, rows[0].hub_user_profiles
+    visibility = (p.visibility if p and p.visibility else "public") or "public"
+    if viewer_user_id != target_user_id:
+        if visibility == "public":
+            pass
+        elif visibility == "registered":
+            if viewer_user_id is None:
+                raise forbidden("Profile is restricted")
+        elif visibility == "shared_communities":
+            if viewer_user_id is None or not await _shares_community(
+                async_dal, dal, viewer_user_id=viewer_user_id, target_user_id=target_user_id
+            ):
+                raise forbidden("Profile is restricted")
+        elif visibility == "community_leaders":
+            if viewer_user_id is None or not await _shares_community(
+                async_dal,
+                dal,
+                viewer_user_id=viewer_user_id,
+                target_user_id=target_user_id,
+                require_leader=True,
+            ):
+                raise forbidden("Profile is restricted")
+        else:
+            raise forbidden("Profile is restricted")
+    return _public_profile_payload(u, p)
+
+
+async def get_community_member_profile(
+    async_dal: Any,
+    dal: Any,
+    *,
+    community_id: int,
+    target_user_id: int,
+    viewer_user_id: int,
+) -> dict[str, Any] | None:
+    """Fetch a community member's profile (caller membership verified by route guard)."""
+    membership = await async_dal.select_async(
+        dal(
+            (dal.community_members.community_id == community_id)
+            & (dal.community_members.user_id == str(target_user_id))
+            & (dal.community_members.is_active == True)  # noqa: E712
+        )
+    )
+    if not membership:
+        return None
+    return await get_public_profile(
+        async_dal, dal, target_user_id=target_user_id, viewer_user_id=viewer_user_id
+    )

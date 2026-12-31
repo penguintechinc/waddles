@@ -8,10 +8,65 @@ import { apiClient } from '../lib/apiClient';
 /** One admin tool the bundle manifest declares, and whether the caller may use it. */
 export interface BundleAdminTool {
   name: string;
-  kind: string;
+  kind: 'read' | 'action' | string;
   scope: string;
   permitted: boolean;
   targetAppId: string;
+  inputSchema?: Record<string, unknown> | null;
+  outputSchema?: Record<string, unknown> | null;
+}
+
+/** `GET .../admin-actions/<tool>` / `GET .../data/<view>` / member equivalents. */
+export interface BundleToolResult {
+  success: boolean;
+  result: Record<string, unknown>;
+  limit?: number | null;
+  nextCursor?: string | null;
+}
+
+/** Member-facing metadata for `/community/:communityId/modules/:appId`. */
+export interface UserPageMeta {
+  title: string;
+  description: string | null;
+  icon: string | null;
+  category: string | null;
+}
+
+/** One member-safe tool declared under `user_tools`. */
+export interface UserTool {
+  name: string;
+  kind: 'read' | 'action' | string;
+  description: string | null;
+  targetAppId: string;
+  inputSchema?: Record<string, unknown> | null;
+  outputSchema?: Record<string, unknown> | null;
+}
+
+/** One summary entry returned by `GET .../member-modules`. */
+export interface MemberModuleSummary {
+  appId: string;
+  version: string;
+  title: string;
+  description: string | null;
+  icon: string | null;
+  category: string | null;
+  toolCount: number;
+}
+
+/** `GET .../bundles/<appId>/member`. */
+export interface MemberDescriptor {
+  success: boolean;
+  appId: string;
+  version: string;
+  userPage: UserPageMeta | null;
+  publicConfig: Record<string, unknown>;
+  tools: UserTool[];
+}
+
+export interface DataViewParams {
+  limit?: number;
+  cursor?: string | null;
+  args?: Record<string, unknown>;
 }
 
 /** `GET .../admin` -- the bundle's declared config schema + admin tools. */
@@ -123,4 +178,108 @@ export const bundleAdminApi = {
       )
       .then((res) => res.data.versions)
       .catch(rethrow),
+
+  /** `POST .../admin-actions/<tool>` -- invokes a manifest-declared admin action tool. */
+  invokeAdminAction: (
+    communityId: string,
+    appId: string,
+    toolName: string,
+    args: Record<string, unknown> = {},
+  ) =>
+    apiClient
+      .post<BundleToolResult>(
+        `${base(communityId, appId)}/admin-actions/${encodeURIComponent(toolName)}`,
+        { args },
+      )
+      .then((res) => res.data)
+      .catch(rethrow),
+
+  /** `GET .../data/<view>` -- invokes a manifest-declared read data view with optional paging/filter args. */
+  fetchAdminData: (
+    communityId: string,
+    appId: string,
+    viewName: string,
+    params: DataViewParams = {},
+  ) => {
+    const query: Record<string, string | number> = {};
+    if (params.limit !== undefined) query.limit = params.limit;
+    if (params.cursor) query.cursor = params.cursor;
+    if (params.args && Object.keys(params.args).length > 0) {
+      query.args = JSON.stringify(params.args);
+    }
+    return apiClient
+      .get<BundleToolResult>(
+        `${base(communityId, appId)}/data/${encodeURIComponent(viewName)}`,
+        { params: query },
+      )
+      .then((res) => res.data)
+      .catch(rethrow);
+  },
+
+  /** `GET /api/v1/apps/community/<id>/member-modules` -- lists activated bundles exposing user pages/tools. */
+  listMemberModules: (communityId: string) =>
+    apiClient
+      .get<{ success: boolean; modules: MemberModuleSummary[] }>(
+        `/api/v1/apps/community/${communityId}/member-modules`,
+      )
+      .then((res) => res.data.modules)
+      .catch(rethrow),
+
+  /** `GET .../bundles/<appId>/member` -- member descriptor (`userPage`, `publicConfig`, `tools`). */
+  memberDescriptor: (communityId: string, appId: string) =>
+    apiClient
+      .get<MemberDescriptor>(`${base(communityId, appId)}/member`)
+      .then((res) => res.data)
+      .catch(rethrow),
+
+  /** `GET .../member/data/<view>` -- invokes a member-safe read tool. */
+  fetchMemberData: (
+    communityId: string,
+    appId: string,
+    viewName: string,
+    params: DataViewParams = {},
+  ) => {
+    const query: Record<string, string | number> = {};
+    if (params.limit !== undefined) query.limit = params.limit;
+    if (params.cursor) query.cursor = params.cursor;
+    if (params.args && Object.keys(params.args).length > 0) {
+      query.args = JSON.stringify(params.args);
+    }
+    return apiClient
+      .get<BundleToolResult>(
+        `${base(communityId, appId)}/member/data/${encodeURIComponent(viewName)}`,
+        { params: query },
+      )
+      .then((res) => res.data)
+      .catch(rethrow);
+  },
+
+  /** `POST .../member/actions/<tool>` -- invokes a member-safe action tool. */
+  invokeMemberAction: (
+    communityId: string,
+    appId: string,
+    toolName: string,
+    args: Record<string, unknown> = {},
+  ) =>
+    apiClient
+      .post<BundleToolResult>(
+        `${base(communityId, appId)}/member/actions/${encodeURIComponent(toolName)}`,
+        { args },
+      )
+      .then((res) => res.data)
+      .catch(rethrow),
 };
+
+export const invokeBundleAdminAction = (
+  communityId: string,
+  appId: string,
+  toolName: string,
+  args: Record<string, unknown> = {},
+) => bundleAdminApi.invokeAdminAction(communityId, appId, toolName, args);
+
+export const fetchBundleAdminData = (
+  communityId: string,
+  appId: string,
+  viewName: string,
+  params: DataViewParams = {},
+) => bundleAdminApi.fetchAdminData(communityId, appId, viewName, params);

@@ -26,8 +26,9 @@ import {
   KeyIcon,
   LockClosedIcon,
   ArrowDownTrayIcon,
+  PuzzlePieceIcon,
 } from '@heroicons/react/24/outline';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import GlobalBanner from '../components/GlobalBanner';
 import { SidebarMenu, SidebarMenuTrigger } from '@penguintechinc/react-libs';
 import UserDropdown from '../components/UserDropdown';
@@ -35,6 +36,7 @@ import { MAIN_CONTENT_ID, RouteAnnouncer, RouteOutlet, SkipLink } from '../compo
 import { WADDLES_SIDEBAR_COLORS } from '../theme/sidebarTheme';
 import { useSidebarNav } from './useSidebarNav';
 import { useFeatureFlag } from '../lib/useFeatureFlag';
+import { bundleAdminApi } from '../services/bundleAdminApi';
 
 function DashboardLayout() {
   const { user, isSuperAdmin, isVendor, isAnalyticsConsumer, isCommunityAdmin, hasScope, tenantSlug } = useAuth();
@@ -43,11 +45,32 @@ function DashboardLayout() {
   // KMS (BYOK) is gated by its own scope; it can be held without tenant:admin.
   const canKms = Boolean(hasScope?.('compliance.kms:admin') && tenantSlug);
   const location = useLocation();
-  const { id: communityId } = useParams();
+  const { id, communityId: paramCommunityId } = useParams();
+  const communityId = id || paramCommunityId;
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [memberModules, setMemberModules] = useState([]);
   // Music page is feature-flagged (defaults OFF); only advertise it when the page will render.
   const musicEnabled = useFeatureFlag('waddles.music.queue-page');
+
+  useEffect(() => {
+    if (!communityId || location.pathname.startsWith('/admin')) {
+      setMemberModules([]);
+      return;
+    }
+    let active = true;
+    bundleAdminApi
+      .listMemberModules(communityId)
+      .then((mods) => {
+        if (active && Array.isArray(mods)) setMemberModules(mods);
+      })
+      .catch(() => {
+        if (active) setMemberModules([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [communityId, location.pathname]);
 
   const activeGroupKey = useMemo(() => {
     if (location.pathname.startsWith('/superadmin') || location.pathname.startsWith('/admin/platform')) {
@@ -104,6 +127,23 @@ function DashboardLayout() {
           { name: 'Support', href: `/community/${communityId}/support/submit`, icon: TicketIcon },
         ],
       });
+
+      if (memberModules.length > 0) {
+        cats.push({
+          key: 'modules',
+          header: 'Modules',
+          collapsible: true,
+          defaultOpen: true,
+          items: [
+            { name: 'All Modules', href: `/community/${communityId}/modules`, icon: PuzzlePieceIcon },
+            ...memberModules.map((mod) => ({
+              name: mod.title,
+              href: `/community/${communityId}/modules/${encodeURIComponent(mod.appId)}`,
+              icon: PuzzlePieceIcon,
+            })),
+          ],
+        });
+      }
 
       if (isCommunityAdmin(communityId)) {
         cats.push({
@@ -192,7 +232,7 @@ function DashboardLayout() {
     }
 
     return cats;
-  }, [communityId, activeGroupKey, isTenantAdmin, canKms, tenantSlug, isSuperAdmin, isVendor, isAnalyticsConsumer, isCommunityAdmin, musicEnabled]);
+  }, [communityId, activeGroupKey, isTenantAdmin, canKms, tenantSlug, isSuperAdmin, isVendor, isAnalyticsConsumer, isCommunityAdmin, musicEnabled, memberModules]);
 
   const footer = useMemo(
     () => [

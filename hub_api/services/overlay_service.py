@@ -379,35 +379,31 @@ async def _ensure_overlay_code(async_dal: Any, dal: Any, community_id: int) -> s
 async def get_or_create_overlay(
     async_dal: Any, dal: Any, cfg: HubAPIConfig, *, community_id: int
 ) -> OverlayRecord:
-    """Get the overlay token for `community_id`, creating one on first access.
+    """Get the overlay token for `community_id`, atomically creating one on first access.
 
-    Port of `getOverlay` (`GET /:communityId/overlay`) -- Node's
-    `SELECT ... ; if no rows, INSERT ... RETURNING`.
+    Uses `INSERT ... ON CONFLICT ("community_id") DO NOTHING` followed by a re-SELECT inside one
+    atomic job so parallel first visits (`GET /overlay` alongside `GET /browser-sources`) converge
+    on the single winning row instead of raising `UniqueViolation` / `IntegrityError`.
     """
     _bind(dal)
     code = await _ensure_overlay_code(async_dal, dal, community_id)
-    rows = await async_dal.select_async(
-        dal(dal.community_overlay_tokens.community_id == community_id)
-    )
-    if rows:
-        existing = rows.first()
-        await _run_atomic(
-            async_dal,
-            dal,
-            lambda: _heal_credentials(
+    overlay_key = secrets.token_hex(32)
+    now = datetime.now(UTC)
+
+    def _get_or_insert() -> Any:
+        rows = dal(dal.community_overlay_tokens.community_id == community_id).select()
+        if rows:
+            existing = rows.first()
+            _heal_credentials(
                 dal,
                 community_id=community_id,
                 token_row=existing,
                 is_active=bool(existing.is_active),
-            ),
-        )
-        return _to_record(existing, cfg, code)
+            )
+            return existing
 
-    overlay_key = secrets.token_hex(32)
-    now = datetime.now(UTC)
-
-    def _create() -> int:
-        new = dal.community_overlay_tokens.insert(
+        table = dal.community_overlay_tokens
+        insert_sql = table._insert(  # noqa: SLF001 -- pydal SQL builder, values escaped by pydal
             community_id=community_id,
             overlay_key=overlay_key,
             previous_key=None,
@@ -418,33 +414,25 @@ async def get_or_create_overlay(
             created_at=now,
             updated_at=now,
         )
+        insert_sql = _strip_returning(insert_sql)
+        dal.executesql(f'{insert_sql} ON CONFLICT ("community_id") DO NOTHING')  # noqa: S608
+        winner = dal(table.community_id == community_id).select().first()
+        if winner is None:
+            raise RuntimeError("community_overlay_tokens upsert returned no row")
         _upsert_credentials(
             dal,
             community_id=community_id,
-            key_hash=_hash_key(overlay_key),
-            previous_key_hash=None,
-            is_active=True,
-            rotated_at=None,
+            key_hash=_hash_key(winner.overlay_key),
+            previous_key_hash=_hash_key(winner.previous_key) if winner.previous_key else None,
+            is_active=bool(winner.is_active),
+            rotated_at=winner.rotated_at,
             now=now,
+            overwrite=False,
         )
-        return int(new)
+        return winner
 
-    new_id = await _run_atomic(async_dal, dal, _create)
-    return OverlayRecord(
-        id=new_id,
-        community_id=community_id,
-        overlay_key=overlay_key,
-        previous_key=None,
-        is_active=True,
-        theme_config={},
-        enabled_sources=list(_DEFAULT_ENABLED_SOURCES),
-        last_accessed=None,
-        access_count=0,
-        created_at=_iso(now),
-        updated_at=_iso(now),
-        rotated_at=None,
-        overlayUrl=_overlay_url(cfg, code, overlay_key),
-    )
+    row = await _run_atomic(async_dal, dal, _get_or_insert)
+    return _to_record(row, cfg, code)
 
 
 async def update_overlay(

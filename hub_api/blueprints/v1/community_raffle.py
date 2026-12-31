@@ -19,7 +19,7 @@ from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, Response, current_app, request
 
-from services.community_common import community_in_tenant, feature_not_enabled
+from services.community_common import community_in_tenant, feature_disabled_response
 from services.community_raffle import (
     MAX_FILE_SIZE_BYTES,
     VALID_EVENT_TYPES,
@@ -29,7 +29,11 @@ from services.community_raffle import (
     store_sound,
     upsert_customization,
 )
-from services.route_guards import community_admin_guard, community_member_guard
+from services.route_guards import (
+    community_admin_guard,
+    community_admin_scope,
+    community_member_guard,
+)
 
 raffle_bp = Blueprint("v1_community_raffle", __name__, url_prefix="/api/v1/admin")
 
@@ -60,7 +64,7 @@ async def list_route(community_id: int) -> tuple[dict[str, object], int]:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_RAFFLES, tenant=ctx.tenant_slug):
-        return feature_not_enabled("Community raffles require a Professional plan or higher")
+        return feature_disabled_response("Community raffles are not enabled for this environment")
     if not _tenant_ok(community_id):
         return {"success": False, "error": {"message": "Community not found"}}, 404
     customizations = get_customizations(current_app.config["dal"], community_id)
@@ -72,8 +76,7 @@ async def list_route(community_id: int) -> tuple[dict[str, object], int]:
 
 @raffle_bp.route("/<cuuid:community_id>/raffle-customization/<event_type>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.raffle:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.raffle:write")  # type: ignore[misc]
 async def upsert_route(community_id: int, event_type: str) -> tuple[dict[str, object], int]:
     """`PUT /api/v1/admin/<id>/raffle-customization/<eventType>`."""
     if not _tenant_ok(community_id):
@@ -93,8 +96,7 @@ async def upsert_route(community_id: int, event_type: str) -> tuple[dict[str, ob
 
 @raffle_bp.route("/<cuuid:community_id>/raffle-customization/<event_type>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.raffle:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.raffle:write")  # type: ignore[misc]
 async def delete_route(community_id: int, event_type: str) -> tuple[dict[str, object], int]:
     """`DELETE /api/v1/admin/<id>/raffle-customization/<eventType>`."""
     if not _tenant_ok(community_id):
@@ -107,8 +109,7 @@ async def delete_route(community_id: int, event_type: str) -> tuple[dict[str, ob
 
 @raffle_bp.route("/<cuuid:community_id>/raffle-customization/<event_type>/upload", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.raffle:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.raffle:write")  # type: ignore[misc]
 async def upload_route(community_id: int, event_type: str) -> tuple[dict[str, object], int]:
     """`POST /api/v1/admin/<id>/raffle-customization/<eventType>/upload` -- max 2MB, mp3/ogg/wav."""
     if not _tenant_ok(community_id):

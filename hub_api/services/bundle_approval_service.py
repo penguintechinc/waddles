@@ -139,6 +139,8 @@ from services.bundle_manifest_v2 import (
     parse_presentation_widgets,
     parse_requested_tools,
     parse_schedule,
+    parse_user_page,
+    parse_user_tools,
     requested_tool_declarations,
 )
 from services.bundle_storage_access import parse_storage_access, storage_access_permission_ids
@@ -267,6 +269,8 @@ def _reparse_trusted(raw: dict[str, Any]) -> BundleManifestV2:
         community_config_schema=parse_config_schema(raw.get("community_config_schema")),
         admin_tools=parse_admin_tools(raw.get("admin_tools"), own_app_id=raw["app_id"]),
         overlay_widgets=parse_presentation_widgets(stages.get("presentation"), raw["app_id"]),
+        user_tools=parse_user_tools(raw.get("user_tools"), own_app_id=raw["app_id"]),
+        user_page=parse_user_page(raw.get("user_page")),
     )
 
 

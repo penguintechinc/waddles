@@ -133,15 +133,74 @@ def _url(overlay_db: Any, community_id: int, suffix: str = "") -> str:
     return cpath(overlay_db, "/api/v1/admin/{community_id}/overlay", community_id) + suffix
 
 
+def _non_builtin(widgets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip always-present built-in core widgets when asserting bundle-specific lists."""
+    return [w for w in widgets if w["bundle_app_id"] != overlay_scene_service.BUILTIN_BUNDLE_APP_ID]
+
+
 class TestWidgets:
-    async def test_lists_enabled_bundle_widgets(self, client: Any, overlay_db: Any) -> None:
+    async def test_lists_builtin_and_enabled_bundle_widgets(
+        self, client: Any, overlay_db: Any
+    ) -> None:
         headers, cid, _ = _owner_headers(overlay_db)
         _activate_bundle(overlay_db, cid, "penguintechinc.waddles.overlay-alerts", [WIDGET])
         res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
         assert res.status_code == 200
         widgets = (await res.get_json())["widgets"]
-        assert [w["widget_id"] for w in widgets] == ["alerts.stream.event_box"]
-        assert widgets[0]["bundle_app_id"] == "penguintechinc.waddles.overlay-alerts"
+        builtin_ids = sorted(
+            w["widget_id"]
+            for w in widgets
+            if w["bundle_app_id"] == overlay_scene_service.BUILTIN_BUNDLE_APP_ID
+        )
+        assert builtin_ids == ["alert_box", "chat_box", "event_ticker", "media_share"]
+        bundle_widgets = _non_builtin(widgets)
+        assert [w["widget_id"] for w in bundle_widgets] == ["alerts.stream.event_box"]
+        assert bundle_widgets[0]["bundle_app_id"] == "penguintechinc.waddles.overlay-alerts"
+
+    async def test_discovers_v3_active_version_manifest_widgets(
+        self, client: Any, overlay_db: Any
+    ) -> None:
+        import json
+
+        headers, cid, _ = _owner_headers(overlay_db)
+        dal = overlay_db.dal
+        tid = _tenant_id(overlay_db, cid)
+        dal.executesql(
+            "CREATE TABLE IF NOT EXISTS app_versions "
+            "(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT, version TEXT)"
+        )
+        dal.executesql(
+            "CREATE TABLE IF NOT EXISTS app_active_versions "
+            "(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT, tenant_id INTEGER, "
+            "community_id INTEGER, version_id INTEGER)"
+        )
+        dal.executesql(
+            "CREATE TABLE IF NOT EXISTS app_version_uploads "
+            "(id INTEGER PRIMARY KEY AUTOINCREMENT, app_version_id INTEGER, manifest_json TEXT)"
+        )
+        dal.executesql(
+            "INSERT INTO app_versions (id, app_id, version) VALUES (1, 'v3.bundle', '1.0.0')"
+        )
+        dal.executesql(
+            "INSERT INTO app_active_versions (app_id, tenant_id, community_id, version_id) "
+            "VALUES ('v3.bundle', ?, ?, 1)",
+            placeholders=[tid, cid],
+        )
+        manifest = json.dumps(
+            {"stages": {"presentation": {"overlay_widgets": [WIDGET], "owned_surfaces": []}}}
+        )
+        dal.executesql(
+            "INSERT INTO app_version_uploads (app_version_id, manifest_json) VALUES (1, ?)",
+            placeholders=[manifest],
+        )
+        dal.commit()
+
+        res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
+        assert res.status_code == 200
+        bundle_widgets = _non_builtin((await res.get_json())["widgets"])
+        assert [(w["bundle_app_id"], w["widget_id"]) for w in bundle_widgets] == [
+            ("v3.bundle", WIDGET["widget_id"])
+        ]
 
     async def test_disabled_bundle_is_not_listed(self, client: Any, overlay_db: Any) -> None:
         headers, cid, _ = _owner_headers(overlay_db)
@@ -152,7 +211,7 @@ class TestWidgets:
         )
         dal.commit()
         res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
-        assert (await res.get_json())["widgets"] == []
+        assert _non_builtin((await res.get_json())["widgets"]) == []
 
     async def test_registry_widgets_are_tenant_isolated(self, client: Any, overlay_db: Any) -> None:
         headers, cid, _ = _owner_headers(overlay_db)
@@ -161,7 +220,7 @@ class TestWidgets:
         _register_widget(overlay_db, cid, "mine.widget")
         _register_widget(overlay_db, other, "theirs.widget")
         res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
-        ids = [w["widget_id"] for w in (await res.get_json())["widgets"]]
+        ids = [w["widget_id"] for w in _non_builtin((await res.get_json())["widgets"])]
         assert ids == ["mine.widget"]
 
     async def test_flag_off_is_402(
@@ -188,9 +247,13 @@ class TestBundleIsolation:
         second = {**WIDGET, "display_name": "Second", "default_x": 200}
         _activate_bundle(overlay_db, cid, "a.bundle", [first])
         _activate_bundle(overlay_db, cid, "b.bundle", [second])
-        listed = (
-            await (await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)).get_json()
-        )["widgets"]
+        listed = _non_builtin(
+            (
+                await (
+                    await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
+                ).get_json()
+            )["widgets"]
+        )
         assert [(w["bundle_app_id"], w["display_name"]) for w in listed] == [
             ("a.bundle", "First"),
             ("b.bundle", "Second"),
@@ -236,9 +299,13 @@ class TestBundleIsolation:
             overlay_db, cid, "owner.bundle", [owner], owned_surfaces=["owner.bundle.now"]
         )
         _activate_bundle(overlay_db, cid, "thief.bundle", [thief])
-        listed = (
-            await (await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)).get_json()
-        )["widgets"]
+        listed = _non_builtin(
+            (
+                await (
+                    await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
+                ).get_json()
+            )["widgets"]
+        )
         assert [w["widget_id"] for w in listed] == ["music.card"]
         res = await client.post(
             _url(overlay_db, cid, "/layout/components"),
@@ -269,9 +336,13 @@ class TestBundleIsolation:
             surface_id="owner.bundle.now",
             output_kind_code=4,
         )
-        listed = (
-            await (await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)).get_json()
-        )["widgets"]
+        listed = _non_builtin(
+            (
+                await (
+                    await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
+                ).get_json()
+            )["widgets"]
+        )
         assert [w["widget_id"] for w in listed] == ["music.card"]
 
     async def test_contested_surface_withholds_only_its_own_widgets(
@@ -292,7 +363,8 @@ class TestBundleIsolation:
         res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
         assert res.status_code == 200
         ids = sorted(
-            (w["bundle_app_id"], w["widget_id"]) for w in (await res.get_json())["widgets"]
+            (w["bundle_app_id"], w["widget_id"])
+            for w in _non_builtin((await res.get_json())["widgets"])
         )
         assert ids == [("a.bundle", WIDGET["widget_id"]), ("c.bundle", "c.text")]
 
@@ -302,7 +374,7 @@ class TestBundleIsolation:
         headers, cid, _ = _owner_headers(overlay_db)
         _register_widget(overlay_db, cid, "orphan.widget", bundle_app_id="gone.bundle")
         res = await client.get(_url(overlay_db, cid, "/widgets"), headers=headers)
-        assert (await res.get_json())["widgets"] == []
+        assert _non_builtin((await res.get_json())["widgets"]) == []
 
 
 class TestLayout:

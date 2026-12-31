@@ -2,8 +2,6 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import api, { communityApi, oauthApi, userApi } from '../../services/api';
 import useAuthProviders from '../../hooks/useAuthProviders';
-import { ServedFeature } from '../../components/ui';
-import { isFeatureServed } from '../../lib/unservedFeatures';
 import {
   LinkIcon,
   XMarkIcon,
@@ -67,9 +65,6 @@ const STATUS_BADGE = {
 };
 
 
-/** Member server-link requests have no hub-api route yet; see unservedFeatures.json. */
-const LINK_REQUESTS_FEATURE = 'member-server-link-requests';
-
 /**
  * Lists the signed-in user's linked platforms and lets them connect more. Account linking
  * asks hub-api for the provider authorize URL (no provider URLs or client ids live here).
@@ -101,7 +96,7 @@ function MyChannels() {
       setError(null);
       const [platformsRes, requestsRes] = await Promise.all([
         userApi.getLinkedPlatforms(),
-        isFeatureServed(LINK_REQUESTS_FEATURE) ? communityApi.getMyServerLinkRequests() : null,
+        communityApi.getMyServerLinkRequests(),
       ]);
       setLinkedPlatforms(platformsRes.data.platforms || []);
       setMyRequests(requestsRes?.data.requests || []);
@@ -255,7 +250,6 @@ function MyChannels() {
                 </div>
 
                 {isLinked ? (
-                  isFeatureServed(LINK_REQUESTS_FEATURE) && (
                   <button
                     onClick={() => openJoinModal(key)}
                     className="w-full px-3 py-2 bg-navy-700 hover:bg-navy-600 text-sky-100 rounded-lg text-sm transition-colors flex items-center justify-center space-x-2"
@@ -263,7 +257,6 @@ function MyChannels() {
                     <LinkIcon className="w-4 h-4" />
                     <span>Request to Join a Community</span>
                   </button>
-                  )
                 ) : (
                   <button
                     onClick={() => handleConnectPlatform(key)}
@@ -282,7 +275,6 @@ function MyChannels() {
       {/* Pending requests */}
       <section>
         <h2 className="text-lg font-semibold text-sky-100 mb-4">My Community Link Requests</h2>
-        <ServedFeature feature={LINK_REQUESTS_FEATURE}>
         {myRequests.length === 0 ? (
           <div className="bg-navy-800 border border-navy-700 rounded-lg p-8 text-center">
             <LinkIcon className="w-10 h-10 text-navy-500 mx-auto mb-3" />
@@ -345,7 +337,6 @@ function MyChannels() {
             </table>
           </div>
         )}
-        </ServedFeature>
       </section>
 
       {/* Join Request Modal */}

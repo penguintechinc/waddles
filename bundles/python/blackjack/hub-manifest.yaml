@@ -4,7 +4,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.blackjack
 name: Blackjack Bundle (Python)
-version: 1.0.6
+version: 1.0.7
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -51,3 +51,30 @@ permissions:
   - id: "chat.send:twitch"
     justification: "blackjack replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Economy-backed blackjack game (!blackjack).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    min_bet:
+      type: integer
+      title: Minimum Bet
+      minimum: 1
+      maximum: 500
+      default: 1
+    max_bet:
+      type: integer
+      title: Maximum Bet
+      minimum: 1
+      maximum: 500
+      default: 100
+    timeout_seconds:
+      type: integer
+      title: Hand Timeout (seconds)
+      minimum: 30
+      maximum: 3600
+      default: 180

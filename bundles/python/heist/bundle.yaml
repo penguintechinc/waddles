@@ -3,7 +3,7 @@ app_id: penguintechinc.waddles.heist
 name: Heist Bundle (Python)
 # 1.0.1: strict-boolean is_mod/is_broadcaster badge reads -- a string badge ("false") no longer passes the mod gate (fix/bundle-defects-wave).
 # 1.0.2: activation-gated only -- removed the in-bundle waddles.command-heist feature-flag guard (activation is the sole gate; see docs/reference/command-bundles.md).
-version: 1.0.9
+version: 1.0.10
 module: core
 provider: builtin
 # Attribution: concept credit only (see `notice`); original code, no MIT notice.
@@ -56,10 +56,36 @@ permissions:
     justification: "heist replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "heist replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.4"
   min_version: "1.0.4"
   max_version: null
+community_config_schema:
+  type: object
+  description: Cooperative crew heist game (!heist).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    window_seconds:
+      type: integer
+      title: Join Window (seconds)
+      minimum: 30
+      maximum: 600
+      default: 120
+    base_success_percent:
+      type: integer
+      title: Base Success (%)
+      minimum: 1
+      maximum: 95
+      default: 35
+    payout_multiplier:
+      type: number
+      title: Payout Multiplier
+      minimum: 1.0
+      maximum: 10.0
+      default: 1.5

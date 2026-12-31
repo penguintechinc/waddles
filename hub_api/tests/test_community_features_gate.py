@@ -205,7 +205,8 @@ class TestLoyaltyFeatureGateIsProfessionalTier:
             headers=auth_headers(scope="community.loyalty:read"),
         )
 
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
         assert gate.await_args.args[0] == "waddles.community.loyalty"
 
 

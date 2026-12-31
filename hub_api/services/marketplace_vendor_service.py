@@ -545,3 +545,63 @@ def create_vendor_request(
         "requestedAt": row.requested_at.isoformat() if row.requested_at else None,
         "companyName": row.company_name,
     }
+
+
+_VENDOR_SUBMISSION_STATUSES = frozenset(
+    {"pending", "under-review", "approved", "rejected", "suspended"}
+)
+
+
+def get_vendor_submissions(
+    dal: Any,
+    *,
+    user_id: int,
+    tenant_id: int,
+    status: str | None = None,
+    sort_by: str = "newest",
+) -> list[dict[str, Any]]:
+    """List `vendor_submissions` belonging to the authenticated caller within `tenant_id`.
+
+    Matches `vendor_email` strictly when the caller's email is verified (fail closed against
+    unverified-email takeover) and never returns contact PII, payment details, or webhook secrets.
+    """
+    hub_user = dal(dal.hub_users.id == user_id).select().first()
+    if hub_user is None or not getattr(hub_user, "email_verified", False):
+        return []
+    email = str(getattr(hub_user, "email", "") or "").strip().lower()
+    if not email:
+        return []
+
+    t = dal.vendor_submissions
+    query = (t.tenant_id == tenant_id) & (t.vendor_email.lower() == email)
+    if status and status != "all":
+        if status not in _VENDOR_SUBMISSION_STATUSES:
+            raise bad_request("Invalid submission status filter")
+        query &= t.status == status
+
+    if sort_by == "oldest":
+        orderby: Any = t.submitted_at
+    elif sort_by == "name":
+        orderby = t.module_name
+    else:
+        orderby = ~t.submitted_at
+
+    rows = dal(query).select(orderby=orderby)
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        scopes = row.scopes if isinstance(row.scopes, list) else []
+        result.append(
+            {
+                "id": str(row.submission_id),
+                "moduleName": row.module_name,
+                "moduleDescription": row.module_description,
+                "moduleCategory": row.module_category,
+                "moduleVersion": row.module_version,
+                "status": row.status,
+                "rejectionReason": row.rejection_reason,
+                "adminNotes": row.admin_notes,
+                "submittedAt": row.submitted_at.isoformat() if row.submitted_at else None,
+                "scopeCount": len(scopes),
+            }
+        )
+    return result

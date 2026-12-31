@@ -1,8 +1,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLeaderboard } from '../../hooks/useCommunityActivity';
-import type { LeaderboardEntry, LeaderboardPeriod, LeaderboardType } from '../../services/communityActivityApi';
+import type {
+  LeaderboardEntry,
+  LeaderboardPage,
+  LeaderboardPeriod,
+  LeaderboardType,
+} from '../../services/communityActivityApi';
 import { PanelState } from '../ui';
+import { isNotFoundError } from '../ui/errors';
 import { avatarInitial, formatEntryValue } from './leaderboardFormat';
 import { PeriodSelector } from './PeriodSelector';
 
@@ -52,6 +58,11 @@ function EntryRow({ entry, type }: { entry: LeaderboardEntry; type: LeaderboardT
 export function LeaderboardCard({ communityId, type = 'watch-time', title, limit = 5, connectTo }: LeaderboardCardProps) {
   const [period, setPeriod] = useState<LeaderboardPeriod>('weekly');
   const query = useLeaderboard(communityId, type, { period, limit, offset: 0 });
+  const emptyPage: LeaderboardPage = { entries: [], offset: 0, limit, total: 0, hasMore: false, period };
+  const panelQuery =
+    query.isError && isNotFoundError(query.error)
+      ? { data: emptyPage, isPending: false, isError: false, error: null, refetch: query.refetch }
+      : query;
   const heading = title ?? (type === 'watch-time' ? 'Watch Time' : 'Messages');
 
   return (
@@ -61,10 +72,10 @@ export function LeaderboardCard({ communityId, type = 'watch-time', title, limit
         <PeriodSelector value={period} onChange={setPeriod} compact />
       </div>
       <PanelState
-        query={query}
+        query={panelQuery}
         feature={heading}
         isEmpty={(page) => page.entries.length === 0}
-        emptyTitle="No data yet for this period"
+        emptyTitle="Nobody here yet"
         emptyDescription={type === 'watch-time' ? 'Watch time is recorded once a streaming platform is connected.' : 'Messages are counted once a chat platform is connected.'}
         {...(connectTo ? { emptyAction: { to: connectTo, label: 'Connect a platform' } } : {})}
         className="py-8"

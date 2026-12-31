@@ -186,7 +186,7 @@ class TestScopeAndTenant:
         )
         assert response.status_code == 404
 
-    async def test_feature_disabled_is_402(
+    async def test_feature_disabled_is_403(
         self, client: Any, auth_headers: Any, loyalty_db: Any, monkeypatch: Any
     ) -> None:
         async_dal, community_id = loyalty_db
@@ -195,7 +195,7 @@ class TestScopeAndTenant:
             cpath(async_dal, "/api/v1/admin/{community_id}/loyalty/config", community_id),
             headers=auth_headers(scope="community.loyalty:read"),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
 
 
 class TestConfig:
@@ -522,7 +522,7 @@ class TestInternalRoutes:
                 "points": 5,
             },
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
 
     async def test_adjust_via_internal_route(self, client: Any, loyalty_db: Any) -> None:
         async_dal, community_id = loyalty_db
@@ -589,7 +589,7 @@ class TestInternalRoutes:
                 "sku": "hat",
             },
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
 
     async def test_redeem_missing_fields_is_400(self, client: Any, loyalty_db: Any) -> None:
         async_dal, community_id = loyalty_db
