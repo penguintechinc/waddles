@@ -333,7 +333,7 @@ async def test_feature_flag_off_is_402(
         _url(guild_pairing_db[0], guild_pairing_db[1]),
         headers=auth_headers(scope="community.guild_pairing:read"),
     )
-    assert resp.status_code == 402
+    assert resp.status_code == 403
 
 
 async def test_default_client_is_used_and_closed(

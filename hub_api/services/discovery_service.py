@@ -33,9 +33,8 @@ from services.errors import ApiError, bad_request, conflict, not_found
 from services.platform_integrations_crypto import (
     PlatformCredentialCryptoError,
     PlatformCredentialKeyError,
-    decrypt_value,
-    encrypt_token,
 )
+from services.provider_connections.vault import SEAL_AAD, open_secret, seal_secret
 from services.schema import bind_discovery_tables
 from services.url_guard import SSRFError, validate_url
 
@@ -64,7 +63,7 @@ def _encrypt_auth(auth: dict[str, Any] | None, url: str) -> str | None:
     if not auth:
         return None
     try:
-        return encrypt_token(json.dumps(auth), aad=_repo_aad(url))
+        return seal_secret(json.dumps(auth), aad=_repo_aad(url))
     except PlatformCredentialKeyError as exc:
         logger.error("software_repo_encryption_key_missing error_type=%s", type(exc).__name__)
         raise ApiError(
@@ -76,7 +75,7 @@ def _decrypt_auth(encrypted: str | None, url: str) -> dict[str, Any] | None:
     if not encrypted:
         return None
     try:
-        raw = decrypt_value(encrypted, aad=_repo_aad(url))
+        raw = open_secret(encrypted, aad=_repo_aad(url), seal_version=SEAL_AAD)
         parsed = json.loads(raw)
         return parsed if isinstance(parsed, dict) else None
     except (PlatformCredentialCryptoError, ValueError):
