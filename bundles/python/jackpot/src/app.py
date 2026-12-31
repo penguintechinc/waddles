@@ -68,6 +68,7 @@ as does every other typed echo.
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import re
 from typing import Any, NoReturn
@@ -173,6 +174,24 @@ def _recognize(event: PlatformEvent) -> dict[str, Any] | None:
     return payload
 
 
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("jackpot.invalid_community_config")
+        return {}
+
+
 async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """Implement `process-stage.transform`: recognize `!jackpot [stake]` and play the command.
 
@@ -183,6 +202,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """
     intent = _recognize(event)
     if intent is None:
+        return None
+    if _community_config().get("enabled") is False:
         return None
     return await _settle(intent, event, community=get_bundle_context().community)
 

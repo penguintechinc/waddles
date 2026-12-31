@@ -1,27 +1,27 @@
-/**
- * Placeholder for the loyalty games admin page (gh-317). The MVP
- * core-currency schema (`services.community_loyalty`) has no
- * gambling/games tables or routes — that feature belonged to the separate
- * `loyalty-interaction` deployment being retired; see
- * `hub_api/blueprints/v1/community_loyalty.py`'s module docstring. Route
- * is kept so sidebar/tab navigation doesn't 404.
- */
-import { CubeIcon } from '@heroicons/react/24/outline';
-import { Card, EmptyState, PageHeader } from '../../components/ui';
+import BundleCategoryHub from '../../components/bundles/BundleCategoryHub';
+
+const GAME_BUNDLES = [
+  { appId: 'penguintechinc.waddles.slots', description: 'Slot machine chat game (!slots).' },
+  { appId: 'penguintechinc.waddles.coinflip', description: 'Coinflip wagering game (!flip).' },
+  { appId: 'penguintechinc.waddles.roulette', description: 'Six-chamber chat roulette (!roulette).' },
+  { appId: 'penguintechinc.waddles.gamble', description: 'Odds-based currency gamble (!gamble).' },
+  { appId: 'penguintechinc.waddles.blackjack', description: 'Economy-backed blackjack (!blackjack).' },
+  { appId: 'penguintechinc.waddles.dice', description: 'Polyhedral dice roller (!dice NdM).' },
+  { appId: 'penguintechinc.waddles.duel', description: 'Head-to-head chat duels (!duel).' },
+  { appId: 'penguintechinc.waddles.heist', description: 'Cooperative crew heist (!heist).' },
+  { appId: 'penguintechinc.waddles.jackpot', description: 'Community jackpot pool (!jackpot).' },
+  { appId: 'penguintechinc.waddles.lottery', description: 'Scheduled ticket lottery rounds (!lottery).' },
+  { appId: 'penguintechinc.waddles.wheel', description: 'Custom wheel spinner (!wheel).' },
+];
 
 function LoyaltyGames() {
   return (
-    <div>
-      <PageHeader title="Loyalty Games" />
-      <Card>
-        <EmptyState
-          testId="loyalty-games-empty"
-          icon={<CubeIcon />}
-          title="Coming after the MVP launch"
-          description="Currency games (slots, coinflip, roulette) are not part of the core-currency loyalty MVP (gh-317) yet. This page will return once games are rebuilt on the new schema."
-        />
-      </Card>
-    </div>
+    <BundleCategoryHub
+      title="Loyalty Games"
+      subtitle="Activate and configure chat games and wagering modules for this community."
+      testId="loyalty-games-hub"
+      bundles={GAME_BUNDLES}
+    />
   );
 }
 

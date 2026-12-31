@@ -155,6 +155,7 @@ def test_non_alpha_targets_are_refused(url: str) -> None:
     [
         "http://127.0.0.1:18080",
         "http://localhost:1",
+        "https://waddles-alpha.penguintech.cloud",
         "https://waddles-alpha.penguintech.cloud:8443",
     ],
 )

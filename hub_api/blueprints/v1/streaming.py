@@ -26,19 +26,25 @@ Contract highlights:
 
 from __future__ import annotations
 
+import json
+import logging
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
-from quart import Blueprint, current_app, request
+from quart import Blueprint, Response, after_this_request, current_app, request
 from quart_schema import validate_response
 
+from services import install_state_binding as state_binding
 from services import stream_keys_service as svc
+from services import stream_oauth_autofill as autofill_svc
+from services import stream_presets_service as presets_svc
 from services.community_authz import authorize_community
 from services.community_public_id import UNKNOWN_COMMUNITY_ID
+from services.current_user import get_current_user_id
 from services.errors import ApiError, bad_request, not_found
 from services.schema import bind_stream_keys_tables
 from services.scope_registry import (
@@ -56,6 +62,8 @@ from services.stream_keys_service import (
     StreamDestinationDTO,
     StreamStatusDTO,
 )
+from services.stream_oauth_autofill import YoutubeCandidateDTO
+from services.stream_presets_service import StreamPlatformPresetDTO
 from services.stream_relay_client import RelayClient, RelayUnavailableError
 from services.stream_relay_policy import (
     FEATURE_DISABLED_CODE,
@@ -63,7 +71,12 @@ from services.stream_relay_policy import (
     validate_relay_url,
 )
 
+logger = logging.getLogger(__name__)
+
 streaming_bp = Blueprint("v1_streaming", __name__, url_prefix="/api/v1/admin")
+streaming_oauth_callback_bp = Blueprint(
+    "v1_streaming_oauth_callback", __name__, url_prefix="/api/v1"
+)
 
 _relay_client = RelayClient(
     issuer_provider=lambda: current_app.config.get("SERVICE_JWT_ISSUER"),
@@ -430,4 +443,304 @@ async def get_stream_status(
     return StatusResponse(success=True, status=status)
 
 
-BLUEPRINTS: list[Blueprint] = [streaming_bp]
+@dataclass(slots=True, frozen=True)
+class PresetsResponse:
+    """Response DTO for `GET .../streams/presets`."""
+
+    success: bool
+    platforms: list[StreamPlatformPresetDTO]
+    youtube_import_available: bool
+
+
+@dataclass(slots=True, frozen=True)
+class OAuthAuthorizeResponse:
+    """Response DTO for `POST .../streams/destinations/oauth/<platform>/authorize`."""
+
+    success: bool
+    authorizeUrl: str  # noqa: N815
+
+
+@dataclass(slots=True, frozen=True)
+class YoutubeImportResponse:
+    """Response DTO for `POST .../streams/destinations/import/youtube`."""
+
+    success: bool
+    destination: StreamDestinationDTO | None
+    selectionToken: str | None  # noqa: N815
+    candidates: list[YoutubeCandidateDTO]
+
+
+def _oauth_callback_html(
+    *,
+    platform: str,
+    ok: bool,
+    destination_id: str | None = None,
+    selection_token: str | None = None,
+    candidates: list[YoutubeCandidateDTO] | None = None,
+    error: str | None = None,
+) -> Response:
+    """Render popup-closing HTML that posts non-secret outcome to `window.opener` (same origin)."""
+    message: dict[str, Any] = {
+        "type": "STREAM_DEST_OAUTH_CALLBACK",
+        "platform": platform,
+        "ok": ok,
+    }
+    if destination_id is not None:
+        message["destinationId"] = destination_id
+    if selection_token is not None:
+        message["selectionToken"] = selection_token
+    if candidates is not None:
+        message["candidates"] = [asdict(c) for c in candidates]
+    if error is not None:
+        message["error"] = error
+    safe_platform = (
+        platform if platform in autofill_svc.SUPPORTED_AUTOFILL_PLATFORMS else "platform"
+    )
+    body = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Connecting {safe_platform}...</title></head>
+<body>
+<p>You can close this window.</p>
+<script>
+(function () {{
+  var message = {json.dumps(message)};
+  if (window.opener) {{
+    window.opener.postMessage(message, window.location.origin);
+  }}
+  window.close();
+}})();
+</script>
+</body>
+</html>"""
+    return Response(
+        body,
+        mimetype="text/html",
+        headers={
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'",
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@streaming_bp.route("/<cuuid:community_id>/streams/presets", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(PresetsResponse)
+async def get_stream_presets_route(
+    community_id: int,
+) -> PresetsResponse | tuple[dict[str, object], int]:
+    """Return structured ingest-server presets and OAuth autofill availability."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_READ, relay=True
+    )
+    ctx = get_tenant_context(request)
+    assert ctx is not None  # nosec B101
+    twitch_ok = await autofill_svc.is_platform_oauth_configured(
+        dal, tenant_id=ctx.tenant_id, platform="twitch"
+    )
+    youtube_ok = await autofill_svc.is_platform_oauth_configured(
+        dal, tenant_id=ctx.tenant_id, platform="youtube"
+    )
+    platforms = await presets_svc.get_stream_presets(
+        twitch_oauth_configured=twitch_ok,
+        youtube_oauth_configured=youtube_ok,
+    )
+    import_available = await autofill_svc.has_connected_youtube(
+        async_dal,
+        tenant_id=ctx.tenant_id,
+        community_id=community_id,
+        provider_service=current_app.config.get("provider_connection_service"),
+    )
+    return PresetsResponse(
+        success=True,
+        platforms=platforms,
+        youtube_import_available=import_available,
+    )
+
+
+@streaming_bp.route(
+    "/<cuuid:community_id>/streams/destinations/oauth/<platform>/authorize", methods=["POST"]
+)
+@tenant_middleware  # type: ignore[misc]
+@validate_response(OAuthAuthorizeResponse)
+async def authorize_destination_oauth(
+    community_id: int, platform: str
+) -> OAuthAuthorizeResponse | tuple[dict[str, object], int]:
+    """Start OBS-style one-shot OAuth autofill for Twitch or YouTube (Free-tier eligible)."""
+    _async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
+    ctx = get_tenant_context(request)
+    assert ctx is not None  # nosec B101
+    body = await _json_body()
+    raw_url = body.get("ingestUrl", body.get("ingest_url"))
+    if raw_url is not None and not isinstance(raw_url, str):
+        raise bad_request("ingestUrl must be a string")
+    raw_res = body.get("maxResolution", body.get("max_resolution"))
+    if raw_res is not None and not isinstance(raw_res, str):
+        raise bad_request("maxResolution must be a string")
+    platform_key = platform.lower()
+    authorize_url, nonce = await autofill_svc.begin_autofill(
+        dal,
+        platform=platform_key,
+        tenant_id=ctx.tenant_id,
+        community_id=community_id,
+        user_id=get_current_user_id(request),
+        ingest_url=raw_url,
+        max_resolution=raw_res,
+    )
+
+    cookie = autofill_svc.binding_cookie(platform_key)
+
+    @after_this_request
+    def _bind_browser(response: Any) -> Any:
+        state_binding.set_binding_cookie(response, cookie, nonce, autofill_svc.ttl_seconds())
+        return response
+
+    return OAuthAuthorizeResponse(success=True, authorizeUrl=authorize_url)
+
+
+@streaming_oauth_callback_bp.route(
+    "/streams/destinations/oauth/<platform>/callback", methods=["GET"]
+)
+async def destination_oauth_callback(platform: str) -> tuple[Response, int] | Response:
+    """PUBLIC callback for one-shot stream-key autofill; CSRF-bound via `__Host-` cookie."""
+    platform_key = platform.lower()
+    try:
+        cookie_name = autofill_svc.binding_cookie(platform_key)
+    except ValueError as exc:
+        logger.warning(
+            "stream oauth callback rejected unsupported platform (%s)", type(exc).__name__
+        )
+        return (
+            _oauth_callback_html(platform=platform_key, ok=False, error=autofill_svc.ERR_STATE),
+            400,
+        )
+    relay = relay_crypto_from_config(current_app.config)
+    if relay is None:
+        return (
+            _oauth_callback_html(platform=platform_key, ok=False, error=autofill_svc.ERR_SAVE),
+            503,
+        )
+    async_dal, dal = _dal()
+    try:
+        outcome = await autofill_svc.complete_autofill(
+            async_dal,
+            dal,
+            platform=platform_key,
+            state=request.args.get("state", ""),
+            binding_nonce=request.cookies.get(cookie_name),
+            code=request.args.get("code"),
+            provider_error=request.args.get("error"),
+            relay=relay,
+        )
+    except autofill_svc.AutofillError as exc:
+        status = (
+            400
+            if exc.code
+            in (autofill_svc.ERR_STATE, state_binding.ERR_BINDING, autofill_svc.ERR_NO_CODE)
+            else 200
+        )
+        page = _oauth_callback_html(platform=platform_key, ok=False, error=exc.code)
+        if exc.code not in (autofill_svc.ERR_STATE, state_binding.ERR_BINDING):
+            state_binding.clear_binding_cookie(page, cookie_name)
+        return page, status
+    page = _oauth_callback_html(
+        platform=outcome.platform,
+        ok=True,
+        destination_id=outcome.destination_id,
+        selection_token=outcome.selection_token,
+        candidates=outcome.candidates,
+    )
+    state_binding.clear_binding_cookie(page, cookie_name)
+    return page
+
+
+@streaming_bp.route(
+    "/<cuuid:community_id>/streams/destinations/oauth/youtube/select", methods=["POST"]
+)
+@tenant_middleware  # type: ignore[misc]
+@validate_response(DestinationResponse, 201)
+async def select_youtube_stream_destination(
+    community_id: int,
+) -> tuple[DestinationResponse, int] | tuple[dict[str, object], int]:
+    """Seal the chosen YouTube reusable stream from an opaque short-TTL selection token."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
+    ctx = get_tenant_context(request)
+    assert ctx is not None  # nosec B101
+    body = await _json_body()
+    token = body.get("selectionToken", body.get("selection_token"))
+    candidate_id = body.get("candidateId", body.get("candidate_id"))
+    max_res = body.get("maxResolution", body.get("max_resolution"))
+    if not isinstance(token, str) or not isinstance(candidate_id, str):
+        raise bad_request("selectionToken and candidateId are required")
+    if max_res is not None and not isinstance(max_res, str):
+        raise bad_request("maxResolution must be a string")
+    relay = _relay_crypto()
+    try:
+        destination = await autofill_svc.select_youtube_candidate(
+            async_dal,
+            dal,
+            tenant_id=ctx.tenant_id,
+            community_id=community_id,
+            user_id=get_current_user_id(request),
+            selection_token=token,
+            candidate_id=candidate_id,
+            max_resolution=max_res,
+            relay=relay,
+        )
+    except StreamRelayKeyUnavailableError as exc:
+        raise _key_unavailable(exc) from exc
+    return DestinationResponse(success=True, destination=destination), 201
+
+
+@streaming_bp.route("/<cuuid:community_id>/streams/destinations/import/youtube", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(YoutubeImportResponse, 200)
+@validate_response(YoutubeImportResponse, 201)
+async def import_youtube_stream_destination(
+    community_id: int,
+) -> tuple[YoutubeImportResponse, int] | tuple[dict[str, object], int]:
+    """1-click import YouTube stream destination from an existing YouTube connection."""
+    async_dal, dal = await _authorize(
+        community_id, scope=SCOPE_STREAM_DESTINATIONS_MANAGE, relay=True
+    )
+    ctx = get_tenant_context(request)
+    assert ctx is not None  # nosec B101
+    body = await _json_body()
+    raw_url = body.get("ingestUrl", body.get("ingest_url"))
+    raw_res = body.get("maxResolution", body.get("max_resolution"))
+    if raw_url is not None and not isinstance(raw_url, str):
+        raise bad_request("ingestUrl must be a string")
+    if raw_res is not None and not isinstance(raw_res, str):
+        raise bad_request("maxResolution must be a string")
+    relay = _relay_crypto()
+    try:
+        dest, token, candidates = await autofill_svc.import_from_connected_youtube(
+            async_dal,
+            dal,
+            tenant_id=ctx.tenant_id,
+            community_id=community_id,
+            user_id=get_current_user_id(request),
+            ingest_url=raw_url,
+            max_resolution=raw_res,
+            relay=relay,
+            provider_service=current_app.config.get("provider_connection_service"),
+        )
+    except StreamRelayKeyUnavailableError as exc:
+        raise _key_unavailable(exc) from exc
+    status_code = 201 if dest is not None else 200
+    return (
+        YoutubeImportResponse(
+            success=True,
+            destination=dest,
+            selectionToken=token,
+            candidates=candidates,
+        ),
+        status_code,
+    )
+
+
+BLUEPRINTS: list[Blueprint] = [streaming_bp, streaming_oauth_callback_bp]

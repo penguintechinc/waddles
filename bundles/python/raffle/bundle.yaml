@@ -6,7 +6,7 @@ name: Raffle / Giveaway Bundle (Python)
 # announcement design note.
 # 1.0.3: strict-boolean is_mod/is_broadcaster badge reads -- a string badge ("false") no longer passes the mod gate (fix/bundle-defects-wave).
 # 1.0.4: activation-gated only -- removed the in-bundle waddles.command-raffle feature-flag guard (activation is the sole gate; see docs/reference/command-bundles.md).
-version: 1.0.11
+version: 1.0.12
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -54,10 +54,30 @@ permissions:
     justification: "raffle replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "raffle replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.6"
   min_version: "1.0.6"
   max_version: null
+community_config_schema:
+  type: object
+  description: Moderator-managed raffles (!raffle open/close/draw).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    max_entrants:
+      type: integer
+      title: Max Entrants
+      minimum: 1
+      maximum: 5000
+      default: 5000
+    ticket_cost:
+      type: integer
+      title: Default Ticket Cost
+      minimum: 0
+      maximum: 100000
+      default: 0

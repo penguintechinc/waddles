@@ -35,6 +35,8 @@ _RAISING = (
     ("services.community_access", "require_community_member"),
     ("services.route_guards", "community_admin_guard"),
     ("services.route_guards", "community_member_guard"),
+    ("services.route_guards", "community_admin_scope"),
+    ("services.route_guards", "community_member_scope"),
     # DB-authoritative: a `tenant_admins` row of the request tenant (or a global admin), 403 else.
     ("services.route_guards", "tenant_admin_guard"),
 )
@@ -101,6 +103,8 @@ def _trusted_guard_codes() -> frozenset[Any]:
         wrappers = (
             route_guards.community_admin_guard(_dummy),
             route_guards.community_member_guard(_dummy),
+            route_guards.community_admin_scope("x:admin")(_dummy),
+            route_guards.community_member_scope("x:write")(_dummy),
             route_guards.tenant_admin_guard(_dummy),
             route_guards.platform_analytics_guard(_dummy),
         )

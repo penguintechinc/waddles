@@ -122,7 +122,8 @@ def test_inventory_queries_with_every_filter_shape(dal: Any) -> None:
 
 def test_relay_fan_out_queries(dal: Any) -> None:
     dal.executesql(
-        "INSERT INTO mirror_groups (community_id, channel_type, is_active) VALUES (1, 'chat', true)"
+        "INSERT INTO mirror_groups (community_id, name, channel_type, is_active) "
+        "VALUES (1, 'relay-test', 'chat', true)"
     )
     dal.executesql(
         "INSERT INTO mirror_group_members (mirror_group_id, community_server_id, "

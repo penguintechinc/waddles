@@ -429,11 +429,18 @@ def api_error(
 
 #: Wire `error.code` of every licensed-feature 402; hub-webui keys its upsell state on it.
 FEATURE_NOT_ENABLED_CODE = "FEATURE_NOT_ENABLED"
+#: Wire `error.code` of every flag-OFF 403; distinct from paid-tier 402 upsells.
+FEATURE_DISABLED_CODE = "FEATURE_DISABLED"
 
 
 def feature_not_enabled(message: str) -> tuple[dict[str, object], int]:
     """Standard 402 licensed-feature envelope (`FEATURE_NOT_ENABLED`), as `payment_required`."""
     return api_error(message, 402, FEATURE_NOT_ENABLED_CODE)
+
+
+def feature_disabled_response(message: str) -> tuple[dict[str, object], int]:
+    """Standard 403 flag-OFF envelope (`FEATURE_DISABLED`), distinct from 402 plan gates."""
+    return api_error(message, 403, FEATURE_DISABLED_CODE)
 
 
 from .sql_util import (  # noqa: E402,F401  (re-export for #1462 callers)

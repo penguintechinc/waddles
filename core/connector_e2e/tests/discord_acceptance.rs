@@ -1330,40 +1330,68 @@ async fn an_exhausted_budget_sends_no_identify() {
     ctx.cleanup().await;
 }
 
+/// Open a short-lived loopback TCP tunnel to `upstream_url`, build a
+/// `ConnectionManager` through it so initial connection + `SCRIPT LOAD`
+/// succeed, then shut the listener and tunnel down so all subsequent budget
+/// commands and automatic reconnect attempts fail like a real Valkey outage.
+async fn dead_valkey_connection_manager(upstream_url: &str) -> redis::aio::ConnectionManager {
+    let without_scheme = upstream_url
+        .strip_prefix("redis://")
+        .or_else(|| upstream_url.strip_prefix("rediss://"))
+        .unwrap_or(upstream_url);
+    let authority_and_path = without_scheme
+        .rsplit_once('@')
+        .map_or(without_scheme, |(_, rest)| rest);
+    let upstream_addr = authority_and_path
+        .split('/')
+        .next()
+        .unwrap_or(authority_and_path)
+        .to_owned();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_addr = listener.local_addr().unwrap();
+    let proxy_task = tokio::spawn(async move {
+        struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                for task in &self.0 {
+                    task.abort();
+                }
+            }
+        }
+        let mut active = AbortOnDrop(Vec::new());
+        while let Ok((mut client_stream, _)) = listener.accept().await {
+            let Ok(mut upstream) = tokio::net::TcpStream::connect(&upstream_addr).await else {
+                break;
+            };
+            active.0.push(tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut client_stream, &mut upstream).await;
+            }));
+        }
+    });
+
+    let proxy_url = format!("redis://{local_addr}");
+    let conn = redis::Client::open(proxy_url.as_str())
+        .unwrap()
+        .get_connection_manager()
+        .await
+        .unwrap();
+
+    // Kill the proxy and yield so accepted sockets close and the listener unbinds.
+    // Every subsequent budget command AND ConnectionManager reconnect now fails.
+    proxy_task.abort();
+    let _ = proxy_task.await;
+    tokio::task::yield_now().await;
+    conn
+}
+
 /// A dead budget store fails CLOSED: no IDENTIFY, never an unchecked one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dead_valkey_fails_closed_and_sends_no_identify() {
     let ctx = Ctx::new(4, Script::Hold, 1000).await;
-    // A connection to the real Valkey, named, then killed server-side: every
-    // budget command on it fails like an outage.
-    let mut budget_conn = ctx.kc().await;
-    let name = format!("discord-budget-{}", ctx.slug);
-    let _: () = redis::cmd("CLIENT")
-        .arg("SETNAME")
-        .arg(&name)
-        .query_async(&mut budget_conn)
-        .await
-        .unwrap();
-    let mut admin = ctx.kc().await;
-    let list: String = redis::cmd("CLIENT")
-        .arg("LIST")
-        .query_async(&mut admin)
-        .await
-        .unwrap();
-    let id = list
-        .lines()
-        .find(|l| l.contains(&format!("name={name} ")) || l.ends_with(&format!("name={name}")))
-        .and_then(|l| l.split_whitespace().find_map(|f| f.strip_prefix("id=")))
-        .expect("the named budget connection is listed")
-        .to_owned();
-    let killed: i64 = redis::cmd("CLIENT")
-        .arg("KILL")
-        .arg("ID")
-        .arg(&id)
-        .query_async(&mut admin)
-        .await
-        .unwrap();
-    assert_eq!(killed, 1, "the budget connection was killed");
+    // A connection manager pointed at a black-holed proxy: every budget
+    // command AND every ConnectionManager reconnect fails like an outage.
+    let budget_conn = dead_valkey_connection_manager(&ctx.valkey).await;
 
     let mut rig = Rig::boot(&ctx, one_bind(&ctx), budget_conn).await;
     eventually("the gate failed closed on the store", || {

@@ -26,7 +26,21 @@ from tests.conftest import (
 
 CALLER = 7
 CREATE_SCOPE = "communities:create"
-ITEM_KEYS = {"kind", "at", "actorId", "actorName", "title"}
+ITEM_KEYS = {
+    "kind",
+    "at",
+    "createdAt",
+    "actorId",
+    "actorName",
+    "title",
+    "excerpt",
+    "isPinned",
+    "announcementType",
+    "channelId",
+    "channelName",
+    "postId",
+    "replyCount",
+}
 
 
 @pytest.fixture
@@ -310,7 +324,9 @@ class TestActivity:
         dal.announcements.insert(
             community_id=cid,
             title="Hello",
-            content="c",
+            content="Welcome to our brand new community announcement!",
+            announcement_type="important",
+            is_pinned=True,
             status="published",
             created_by=1,
             created_at=now - timedelta(days=2),
@@ -318,6 +334,22 @@ class TestActivity:
         )
         dal.announcements.insert(
             community_id=cid, title="Draft", content="c", status="draft", created_at=now
+        )
+        ch_id = dal.hub_channels.insert(
+            community_id=cid,
+            name="general-chat",
+            channel_type="forum",
+            is_active=True,
+        )
+        dal.hub_forum_posts.insert(
+            hub_channel_id=ch_id,
+            community_id=cid,
+            title="Best loadout?",
+            body="Share your favorite starter setup for Friday raid night.",
+            author_hub_user_id=2,
+            author_username="user2",
+            reply_count=4,
+            created_at=now - timedelta(hours=12),
         )
         dal.commit()
         return cid
@@ -329,9 +361,26 @@ class TestActivity:
         resp = await app.test_client().get(url, headers=_hdr(user_id=1))
         assert resp.status_code == 200
         items = (await resp.get_json())["items"]
-        assert [i["kind"] for i in items] == [1, 2, 1]
+        assert [i["kind"] for i in items] == [3, 1, 2, 1]
         assert all(set(i) == ITEM_KEYS for i in items)
-        assert items[1]["title"] == "Hello" and items[0]["title"] is None
+        # Forum post entry (kind=3)
+        forum_item = items[0]
+        assert forum_item["title"] == "Best loadout?"
+        assert forum_item["channelName"] == "general-chat"
+        assert forum_item["replyCount"] == 4
+        assert forum_item["excerpt"] == "Share your favorite starter setup for Friday raid night."
+        assert len(forum_item["channelId"]) == 36
+        assert len(forum_item["postId"]) == 36
+        assert forum_item["createdAt"] == forum_item["at"]
+        # Announcement entry (kind=2)
+        ann_item = items[2]
+        assert ann_item["title"] == "Hello"
+        assert ann_item["excerpt"] == "Welcome to our brand new community announcement!"
+        assert ann_item["isPinned"] is True
+        assert ann_item["announcementType"] == "important"
+        assert ann_item["createdAt"]
+        # Member joined entry (kind=1)
+        assert items[1]["title"] is None
         assert [i["at"] for i in items] == sorted((i["at"] for i in items), reverse=True)
         assert all(i["actorId"] is None or len(i["actorId"]) == 36 for i in items)
 
@@ -343,7 +392,7 @@ class TestActivity:
         zero = await (await client.get(url + "?limit=0", headers=_hdr(user_id=1))).get_json()
         assert len(zero["items"]) == 1  # clamped up to 1
         over = await (await client.get(url + "?limit=999", headers=_hdr(user_id=1))).get_json()
-        assert len(over["items"]) == 3
+        assert len(over["items"]) == 4
 
     async def test_non_member_is_403(self, app: Quart, automation_db: Any, seeded: int) -> None:
         url = cpath(automation_db, "/api/v1/communities/{community_id}/activity", seeded)

@@ -15,12 +15,12 @@ namespaceLabels:
 
 webui:
   publicHostnames: ["waddles-alpha.penguintech.cloud"]
-  publicUrl: "https://waddles-alpha.penguintech.cloud:8443"
+  publicUrl: "https://waddles-alpha.penguintech.cloud"
   # #320 Connections: Google/Spotify only accept http (non-TLS) redirect URIs on
   # `localhost` -- the LAN-IP publicUrl above is rejected by their OAuth consent screens.
-  connectionsCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud:8443"
-  identityCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud:8443"
-  frontendOrigin: "https://waddles-alpha.penguintech.cloud:8443"
+  connectionsCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud"
+  identityCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud"
+  frontendOrigin: "https://waddles-alpha.penguintech.cloud"
 
 global:
   # fix/alpha-helm-deploy -- was "" (empty), which (a) rendered every
@@ -214,15 +214,20 @@ pipeline:
       FLAG_WADDLES_TENANT_DISCORD_INSTALL: "true"
       # Community pages 402 on alpha (no PostHog key on hub-api -> flag unresolved -> default OFF).
       # All free-tier flags (not in flask_core.tier_catalog), so the ENV baseline applies; bypass
-      # domains never force flags on. Do NOT add licensed keys (inventory/loyalty/raffles/...).
+      # domains never force flags on.
       FLAG_WADDLES_COMMUNITY_ACTIVITY: "true"
       FLAG_WADDLES_COMMUNITY_ANNOUNCEMENTS: "true"
       FLAG_WADDLES_COMMUNITY_POLLS: "true"
       FLAG_WADDLES_COMMUNITY_FORMS: "true"
+      FLAG_WADDLES_COMMUNITY_LOYALTY: "true"
+      FLAG_WADDLES_COMMUNITY_INVENTORY: "true"
+      FLAG_WADDLES_COMMUNITY_RAFFLES: "true"
+      FLAG_WADDLES_INTEGRATIONS_PROVIDER_CONNECTIONS: "true"
+      FLAG_WADDLES_WEBUI_COMMUNITY_BUNDLES: "true"
       FLAG_WADDLES_STREAMING_STREAM: "true"
       # Remaining alpha 402s (#1466 sweep): free-tier flags (absent from flask_core.tier_catalog),
-      # so the ENV baseline applies. Licensed flags (loyalty/raffles/inventory/community_health)
-      # are NOT here: env can never stand in for them (entitlement.py) -- PostHog must define them.
+      # so the ENV baseline applies. Licensed flags (e.g. community_health) are NOT here: env can
+      # never stand in for them (entitlement.py) -- PostHog must define them.
       FLAG_WADDLES_STREAMING_OVERLAYS: "true"
       FLAG_WADDLES_STREAMING_OVERLAY_BUILDER: "true"
       FLAG_WADDLES_STREAMING_RTC: "true"

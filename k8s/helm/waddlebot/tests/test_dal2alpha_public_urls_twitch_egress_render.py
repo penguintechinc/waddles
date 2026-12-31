@@ -1,8 +1,8 @@
-"""dal2alpha renders :8443 public/callback URLs and a scoped Twitch egress CNP.
+"""dal2alpha renders standard :443 public/callback URLs and a scoped Twitch egress CNP.
 
-Regression: alpha's public origin is https://waddles-alpha.penguintech.cloud:8443 (plain :443 is
-beta's); the callback base URLs lacked the port so OAuth redirects hit the wrong env. Also no CNP
-allowed Twitch hosts. Zero matching documents is a failure, never a silent pass.
+Regression: dal2alpha is fronted by cloudflared and gateway-system/shared on standard :443, so
+public/callback/CORS URLs must use https://waddles-alpha.penguintech.cloud with no :8443 suffix.
+Also no CNP allowed Twitch hosts. Zero matching documents is a failure, never a silent pass.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 _CHART_DIR = Path(__file__).resolve().parents[1]
-_ORIGIN = "https://waddles-alpha.penguintech.cloud:8443"
+_ORIGIN = "https://waddles-alpha.penguintech.cloud"
 _HELM = shutil.which("helm") or shutil.which("helm3") or str(Path.home() / ".local/bin/helm3")
 
 pytestmark = pytest.mark.skipif(not Path(_HELM).exists(), reason="helm not installed")
@@ -32,8 +32,8 @@ def _render() -> list[dict[str, Any]]:
     return [d for d in yaml.safe_load_all(result.stdout) if d]
 
 
-def test_public_urls_carry_port() -> None:
-    """Every public/callback value in the configmap includes :8443."""
+def test_public_urls_use_standard_https_port() -> None:
+    """Every public/callback value in the configmap uses standard :443 with no :8443 suffix."""
     cms = [d for d in _render() if d["kind"] == "ConfigMap" and "IDENTITY_CALLBACK_BASE_URL" in d.get("data", {})]
     assert len(cms) == 1, f"expected 1 config ConfigMap, got {len(cms)}"
     data = cms[0]["data"]
@@ -41,6 +41,10 @@ def test_public_urls_carry_port() -> None:
             "FRONTEND_ORIGIN")
     for k in keys:
         assert data.get(k) == _ORIGIN, f"{k}={data.get(k)!r}"
+        assert ":8443" not in str(data.get(k, "")), f"{k} must not include :8443: {data.get(k)!r}"
+    dsar_verify_base = data.get("DSAR_VERIFY_URL_BASE")
+    assert dsar_verify_base == f"{_ORIGIN}/privacy-request/verify", f"DSAR_VERIFY_URL_BASE={dsar_verify_base!r}"
+    assert ":8443" not in str(dsar_verify_base), f"DSAR_VERIFY_URL_BASE must not include :8443: {dsar_verify_base!r}"
 
 
 def test_twitch_egress_policy_rendered() -> None:

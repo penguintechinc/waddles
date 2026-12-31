@@ -867,3 +867,222 @@ async def retry_failed_syncs(async_dal: Any, dal: Any) -> RetryResult:
             )
 
     return RetryResult(retried=len(records), succeeded=succeeded, failed=failed, errors=errors)
+
+
+# ---------------------------------------------------------------------------
+# Vendor-scoped GitHub repository connections (`vendor_id == user_id`, `community_id IS NULL`)
+# ---------------------------------------------------------------------------
+
+
+def _serialize_vendor_connection(
+    row: Any, *, token_masked: str, revealed_secret: str | None = None
+) -> dict[str, Any]:
+    updated = row.updated_at or row.created_at
+    payload: dict[str, Any] = {
+        "id": int(row.id),
+        "repoOwner": row.repo_owner,
+        "repoName": row.repo_name,
+        "authType": row.auth_type,
+        "syncMode": row.sync_mode,
+        "defaultLabels": list(row.default_labels or [])
+        if isinstance(row.default_labels, list)
+        else [],
+        "autoClose": bool(row.auto_close_on_github_close),
+        "status": "active" if (bool(row.is_active) and row.sync_mode != "off") else "off",
+        "isActive": bool(row.is_active),
+        "tokenMasked": token_masked,
+        "webhookSecretSet": bool(row.webhook_secret),
+        "lastSynced": updated.isoformat() if updated else None,
+    }
+    if revealed_secret is not None:
+        payload["webhookSecret"] = revealed_secret
+    return payload
+
+
+def _mask_stored_token(encrypted_token: str) -> str:
+    try:
+        return mask_token(decrypt_token(encrypted_token))
+    except ApiError as exc:
+        logger.warning("failed to decrypt stored github token for masking: %s", type(exc).__name__)
+        return "****"
+
+
+async def _get_owned_vendor_connection(
+    async_dal: Any, dal: Any, *, vendor_id: int, connection_id: int
+) -> Any:
+    bind_github_sync_tables(dal)
+    rows = await async_dal.select_async(
+        dal(
+            (dal.github_repo_connections.id == connection_id)
+            & (dal.github_repo_connections.vendor_id == vendor_id)
+            & (dal.github_repo_connections.community_id == None)  # noqa: E711
+            & (dal.github_repo_connections.is_active == True)  # noqa: E712
+        )
+    )
+    row = rows.first() if rows else None
+    if row is None:
+        raise not_found("Repo connection not found")
+    return row
+
+
+async def list_vendor_repo_connections(
+    async_dal: Any, dal: Any, *, vendor_id: int
+) -> list[dict[str, Any]]:
+    """List active GitHub repo connections owned by `vendor_id` (masked tokens only)."""
+    bind_github_sync_tables(dal)
+    rows = await async_dal.select_async(
+        dal(
+            (dal.github_repo_connections.vendor_id == vendor_id)
+            & (dal.github_repo_connections.community_id == None)  # noqa: E711
+            & (dal.github_repo_connections.is_active == True)  # noqa: E712
+        ),
+        orderby=~dal.github_repo_connections.created_at,
+    )
+    return [
+        _serialize_vendor_connection(r, token_masked=_mask_stored_token(r.encrypted_token))
+        for r in rows
+    ]
+
+
+async def create_vendor_repo_connection(
+    async_dal: Any,
+    dal: Any,
+    *,
+    vendor_id: int,
+    repo_owner: str,
+    repo_name: str,
+    auth_type: str,
+    token: str,
+    sync_mode: str = "tickets_only",
+    default_labels: list[str] | None = None,
+    auto_close: bool = False,
+) -> dict[str, Any]:
+    """Create a vendor-owned GitHub connection with encrypted token storage."""
+    bind_github_sync_tables(dal)
+    clean_owner, clean_name = repo_owner.strip(), repo_name.strip()
+    if not clean_owner or not clean_name:
+        raise bad_request("repoOwner and repoName are required")
+    _validate_repo_coordinates(clean_owner, clean_name)
+    if auth_type not in _VALID_AUTH_TYPES:
+        raise bad_request("authType must be 'github_app' or 'pat'")
+    if not token or not token.strip():
+        raise bad_request("token is required")
+    if sync_mode not in _VALID_SYNC_MODES:
+        raise bad_request(
+            "syncMode must be one of 'tickets_only', 'tickets_and_discussions', 'off'"
+        )
+    encrypted_token = encrypt_token(token.strip())
+    webhook_secret = generate_webhook_secret()
+    now = datetime.now(UTC)
+    labels = [str(lbl).strip() for lbl in (default_labels or []) if str(lbl).strip()]
+    new_id = await async_dal.insert_async(
+        dal.github_repo_connections,
+        community_id=None,
+        vendor_id=vendor_id,
+        module_id=None,
+        repo_owner=clean_owner,
+        repo_name=clean_name,
+        sync_mode=sync_mode,
+        default_labels=labels,
+        auto_close_on_github_close=bool(auto_close),
+        auth_type=auth_type,
+        encrypted_token=encrypted_token,
+        webhook_secret=webhook_secret,
+        is_active=True,
+        created_at=now,
+        updated_at=now,
+    )
+    rows = await async_dal.select_async(dal(dal.github_repo_connections.id == new_id))
+    return _serialize_vendor_connection(
+        rows.first(), token_masked=mask_token(token.strip()), revealed_secret=webhook_secret
+    )
+
+
+async def update_vendor_repo_connection(
+    async_dal: Any,
+    dal: Any,
+    *,
+    vendor_id: int,
+    connection_id: int,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Update a vendor-owned GitHub connection; rotates encrypted token only if supplied."""
+    existing = await _get_owned_vendor_connection(
+        async_dal, dal, vendor_id=vendor_id, connection_id=connection_id
+    )
+    updates: dict[str, Any] = {"updated_at": datetime.now(UTC)}
+    repo_owner = payload.get("repoOwner", payload.get("repo_owner"))
+    repo_name = payload.get("repoName", payload.get("repo_name"))
+    next_owner = str(repo_owner).strip() if repo_owner is not None else existing.repo_owner
+    next_name = str(repo_name).strip() if repo_name is not None else existing.repo_name
+    _validate_repo_coordinates(next_owner, next_name)
+    updates["repo_owner"] = next_owner
+    updates["repo_name"] = next_name
+
+    auth_type = payload.get("authType", payload.get("auth_type"))
+    if auth_type is not None:
+        if auth_type not in _VALID_AUTH_TYPES:
+            raise bad_request("authType must be 'github_app' or 'pat'")
+        updates["auth_type"] = auth_type
+
+    sync_mode = payload.get("syncMode", payload.get("sync_mode"))
+    if sync_mode is not None:
+        if sync_mode not in _VALID_SYNC_MODES:
+            raise bad_request(
+                "syncMode must be one of 'tickets_only', 'tickets_and_discussions', 'off'"
+            )
+        updates["sync_mode"] = sync_mode
+
+    labels = payload.get("defaultLabels", payload.get("default_labels"))
+    if isinstance(labels, list):
+        updates["default_labels"] = [str(lbl).strip() for lbl in labels if str(lbl).strip()]
+
+    auto_close = payload.get("autoClose", payload.get("auto_close_on_github_close"))
+    if auto_close is not None:
+        updates["auto_close_on_github_close"] = bool(auto_close)
+
+    raw_token = payload.get("token")
+    if isinstance(raw_token, str) and raw_token.strip():
+        updates["encrypted_token"] = encrypt_token(raw_token.strip())
+
+    await async_dal.update_async(dal.github_repo_connections.id == connection_id, **updates)
+    refreshed = await _get_owned_vendor_connection(
+        async_dal, dal, vendor_id=vendor_id, connection_id=connection_id
+    )
+    return _serialize_vendor_connection(
+        refreshed, token_masked=_mask_stored_token(refreshed.encrypted_token)
+    )
+
+
+async def delete_vendor_repo_connection(
+    async_dal: Any, dal: Any, *, vendor_id: int, connection_id: int
+) -> None:
+    """Soft-delete a vendor-owned GitHub connection."""
+    await _get_owned_vendor_connection(
+        async_dal, dal, vendor_id=vendor_id, connection_id=connection_id
+    )
+    await async_dal.update_async(
+        dal.github_repo_connections.id == connection_id,
+        is_active=False,
+        updated_at=datetime.now(UTC),
+    )
+
+
+async def test_vendor_repo_connection(
+    async_dal: Any, dal: Any, *, vendor_id: int, connection_id: int
+) -> dict[str, Any]:
+    """Verify a vendor-owned GitHub connection against `https://api.github.com`."""
+    row = await _get_owned_vendor_connection(
+        async_dal, dal, vendor_id=vendor_id, connection_id=connection_id
+    )
+    token = decrypt_token(row.encrypted_token)
+    try:
+        ok, status_code, _ = await _github_request(
+            "GET", f"/repos/{row.repo_owner}/{row.repo_name}", token
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("vendor_github_sync_test_failed error_type=%s", type(exc).__name__)
+        raise ApiError("Unable to reach GitHub API", 502, "GITHUB_API_ERROR") from exc
+    if not ok:
+        raise ApiError(f"GitHub API returned HTTP {status_code}", 502, "GITHUB_API_ERROR")
+    return {"ok": True, "statusCode": status_code, "message": "Connection test passed"}

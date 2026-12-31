@@ -33,9 +33,11 @@ from sqlalchemy.exc import IntegrityError
 from services import bundle_audit, bundle_install_dal
 from services.bundle_approval_service import _reparse_trusted
 from services.bundle_manifest_v2 import (
+    MEMBER_SAFE_TOOL_SCOPES,
     AdminTool,
     BundleManifestV2,
     ExportedTool,
+    UserTool,
 )
 from services.bundle_tool_transport import (
     ToolCall,
@@ -549,3 +551,367 @@ async def read_data_view(
 def _props(tool: ExportedTool) -> dict[str, Any]:
     props = tool.input_schema.get("properties")
     return props if isinstance(props, dict) else {}
+
+
+# --------------------------------------------------------------------------- descriptor + schemas
+
+
+async def describe_with_schemas(
+    install_dal: AsyncDB,
+    bundle: ActiveBundle,
+    membership: CommunityMembership,
+    *,
+    tenant_id: int,
+    community_id: int,
+) -> dict[str, Any]:
+    """Like `describe`, also resolving each admin tool's target input/output JSON Schemas."""
+    base = describe(bundle, membership)
+    tools: list[dict[str, Any]] = []
+    for admin, entry in zip(bundle.manifest.admin_tools, base["tools"], strict=True):
+        input_schema: dict[str, Any] | None = None
+        output_schema: dict[str, Any] | None = None
+        try:
+            target = await _resolve_tool(
+                install_dal, bundle, admin, tenant_id=tenant_id, community_id=community_id
+            )
+            input_schema = target.input_schema
+            output_schema = target.output_schema
+        except ApiError:
+            logger.debug(
+                "bundle_admin.schema_unavailable app_id=%s tool=%s",
+                admin.target_app_id,
+                admin.tool,
+            )
+        tools.append({**entry, "inputSchema": input_schema, "outputSchema": output_schema})
+    return {**base, "tools": tools}
+
+
+# --------------------------------------------------------------------------- member modules
+
+
+AUDIT_MEMBER_TOOL_INVOKED = "bundle_member.tool_invoked"
+
+
+def _find_user_tool(bundle: ActiveBundle, name: str, kind: str) -> UserTool:
+    for tool in bundle.manifest.user_tools:
+        if tool.name == name and tool.kind == kind:
+            return tool
+    raise _err(404, "user_tool_not_found", f"no {kind} user tool {name!r} on this bundle")
+
+
+def _assert_member_safe(tool: ExportedTool) -> None:
+    if tool.risk == "dangerous":
+        raise _err(403, "tool_not_member_safe", "tool is not available to community members")
+    if tool.required_scope is not None and tool.required_scope not in MEMBER_SAFE_TOOL_SCOPES:
+        raise _err(403, "tool_not_member_safe", "tool requires elevated community scope")
+
+
+async def _resolve_user_tool(
+    install_dal: AsyncDB,
+    bundle: ActiveBundle,
+    user_tool: UserTool,
+    *,
+    tenant_id: int,
+    community_id: int,
+) -> ExportedTool:
+    """Resolve the exported tool referenced by a `user_tools` entry and enforce member safety."""
+    if user_tool.target_app_id == bundle.app_id:
+        target = bundle.manifest
+    else:
+        target = (
+            await load_active_bundle(
+                install_dal,
+                tenant_id=tenant_id,
+                community_id=community_id,
+                app_id=user_tool.target_app_id,
+            )
+        ).manifest
+    for tool in target.exported_tools:
+        if tool.name == user_tool.tool:
+            _assert_member_safe(tool)
+            return tool
+    raise _err(502, "user_tool_target_missing", "the target bundle no longer exports this tool")
+
+
+def _public_config_subset(schema: dict[str, Any] | None, saved: dict[str, Any]) -> dict[str, Any]:
+    """Return only properties explicitly annotated `x-public: true` (defaults overlaid by saved)."""
+    if not isinstance(schema, dict):
+        return {}
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key, sub in props.items():
+        if not isinstance(sub, dict) or sub.get("x-public") is not True:
+            continue
+        if key in saved:
+            out[key] = saved[key]
+        elif "default" in sub:
+            out[key] = sub["default"]
+    return out
+
+
+def _user_page_dict(bundle: ActiveBundle) -> dict[str, Any] | None:
+    page = bundle.manifest.user_page
+    if page is None:
+        return None
+    return {
+        "title": page.title,
+        "description": page.description,
+        "icon": page.icon,
+        "category": page.category,
+    }
+
+
+async def list_member_modules(
+    install_dal: AsyncDB, *, tenant_id: int, community_id: int
+) -> list[dict[str, Any]]:
+    """List activated bundles for a community that expose `user_tools` or `user_page`."""
+    rows = await bundle_install_dal.raw_sql_rows(
+        install_dal,
+        """
+        SELECT a.app_id AS app_id, a.community_id AS scope_cid,
+               v.version AS version, u.manifest_json AS manifest_json
+        FROM app_active_versions a
+        JOIN app_versions v ON v.id = a.version_id
+        JOIN app_version_uploads u ON u.app_version_id = v.id
+        WHERE a.tenant_id = :tenant_id
+          AND a.community_id IN (:community_id, 0)
+        ORDER BY a.app_id ASC, a.community_id DESC
+        """,
+        {"tenant_id": tenant_id, "community_id": community_id},
+    )
+    seen: set[str] = set()
+    modules: list[dict[str, Any]] = []
+    for row in rows:
+        app_id = str(row["app_id"])
+        if app_id in seen:
+            continue
+        seen.add(app_id)
+        try:
+            manifest = _reparse_trusted(_as_dict(row["manifest_json"]))
+        except Exception as exc:  # noqa: BLE001 - skip malformed catalog row without crashing nav
+            logger.warning(
+                "bundle_member.manifest_skipped app_id=%s error_type=%s",
+                app_id,
+                type(exc).__name__,
+            )
+            continue
+        if not manifest.user_tools and manifest.user_page is None:
+            continue
+        page = manifest.user_page
+        modules.append(
+            {
+                "appId": app_id,
+                "version": str(row["version"]),
+                "title": page.title if page is not None else app_id.rsplit(".", 1)[-1].title(),
+                "description": page.description if page is not None else None,
+                "icon": page.icon if page is not None else None,
+                "category": page.category if page is not None else None,
+                "toolCount": len(manifest.user_tools),
+            }
+        )
+    return modules
+
+
+async def describe_member(
+    install_dal: AsyncDB,
+    bundle: ActiveBundle,
+    *,
+    tenant_id: int,
+    community_id: int,
+) -> dict[str, Any]:
+    """Member descriptor: `userPage`, member-safe `tools` with schemas, and public config."""
+    m = bundle.manifest
+    if not m.user_tools and m.user_page is None:
+        raise _err(404, "bundle_has_no_member_page", "bundle exposes no member module page")
+    t = install_dal.bundle_community_config
+    cfg_rows = await install_dal(
+        (t.tenant_id == tenant_id) & (t.community_id == community_id) & (t.app_id == bundle.app_id)
+    ).select(orderby=~t.version, limitby=(0, 1))
+    saved_cfg = _as_dict(cfg_rows[0].config) if cfg_rows else {}
+    tools: list[dict[str, Any]] = []
+    for ut in m.user_tools:
+        input_schema: dict[str, Any] | None = None
+        output_schema: dict[str, Any] | None = None
+        try:
+            target = await _resolve_user_tool(
+                install_dal, bundle, ut, tenant_id=tenant_id, community_id=community_id
+            )
+            input_schema = target.input_schema
+            output_schema = target.output_schema
+        except ApiError:
+            logger.debug(
+                "bundle_member.schema_unavailable app_id=%s tool=%s", ut.target_app_id, ut.tool
+            )
+            continue
+        tools.append(
+            {
+                "name": ut.name,
+                "kind": ut.kind,
+                "description": ut.description,
+                "targetAppId": ut.target_app_id,
+                "inputSchema": input_schema,
+                "outputSchema": output_schema,
+            }
+        )
+    return {
+        "appId": bundle.app_id,
+        "version": bundle.version,
+        "userPage": _user_page_dict(bundle),
+        "publicConfig": _public_config_subset(m.community_config_schema, saved_cfg),
+        "tools": tools,
+    }
+
+
+async def _invoke_member(
+    install_dal: AsyncDB,
+    transport: ToolTransport,
+    bundle: ActiveBundle,
+    user_tool: UserTool,
+    *,
+    tenant_id: int,
+    community_id: int,
+    actor_id: int,
+    args: dict[str, Any],
+    read_only: bool,
+) -> dict[str, Any]:
+    tool = await _resolve_user_tool(
+        install_dal, bundle, user_tool, tenant_id=tenant_id, community_id=community_id
+    )
+    if read_only and tool.access != "read":
+        raise _err(502, "user_tool_not_read", "a data view must target a read-only tool")
+    args_json = canonical_args(args)
+    if len(args_json) > MAX_ARGS_BYTES:
+        raise _err(413, "args_too_large", f"args exceed {MAX_ARGS_BYTES} bytes")
+    errors = _schema_errors(tool.input_schema, args)
+    if errors:
+        raise _err(422, "args_invalid", "args do not match the tool schema", {"errors": errors})
+
+    base = {
+        "app_id": bundle.app_id,
+        "tool": user_tool.name,
+        "community_id": community_id,
+        "access": tool.access,
+    }
+    audited = tool.access == "write"
+    if audited:
+        await bundle_audit.record(
+            install_dal,
+            actor_id=actor_id,
+            action=AUDIT_MEMBER_TOOL_INVOKED,
+            target_type="bundle_tool",
+            target_id=bundle.app_id,
+            details={**base, "phase": "attempt"},
+            tenant_id=tenant_id,
+        )
+    call = ToolCall(
+        tenant_id=tenant_id,
+        community_id=community_id,
+        actor_user_id=actor_id,
+        actor_scope="community:member",
+        caller_app_id=bundle.app_id,
+        target_app_id=user_tool.target_app_id,
+        tool=user_tool.tool,
+        args_json=args_json,
+    )
+    outcome = "ok"
+    try:
+        result = await transport.invoke(call)
+        out_errors = _schema_errors(tool.output_schema, result)
+        if out_errors:
+            outcome = "bad_output"
+            logger.error(
+                "bundle_member.bad_output app_id=%s tool=%s",
+                user_tool.target_app_id,
+                user_tool.tool,
+            )
+            raise _err(502, "bundle_tool_bad_output", "the bundle tool returned an invalid result")
+        return result
+    except ToolTransportError as exc:
+        outcome = exc.code
+        raise _err(exc.status, exc.code, exc.message) from exc
+    finally:
+        if audited:
+            await bundle_audit.try_record(
+                install_dal,
+                actor_id=actor_id,
+                action=AUDIT_MEMBER_TOOL_INVOKED,
+                target_type="bundle_tool",
+                target_id=bundle.app_id,
+                details={**base, "phase": "result", "outcome": outcome},
+                tenant_id=tenant_id,
+            )
+
+
+async def invoke_member_action(
+    install_dal: AsyncDB,
+    transport: ToolTransport,
+    bundle: ActiveBundle,
+    *,
+    tool_name: str,
+    tenant_id: int,
+    community_id: int,
+    actor_id: int,
+    args: dict[str, Any],
+) -> ToolResult:
+    """Invoke a manifest-declared `kind: action` user tool for a community member."""
+    ut = _find_user_tool(bundle, tool_name, "action")
+    result = await _invoke_member(
+        install_dal,
+        transport,
+        bundle,
+        ut,
+        tenant_id=tenant_id,
+        community_id=community_id,
+        actor_id=actor_id,
+        args=args,
+        read_only=False,
+    )
+    return ToolResult(result=result, limit=None, next_cursor=None)
+
+
+async def read_member_data_view(
+    install_dal: AsyncDB,
+    transport: ToolTransport,
+    bundle: ActiveBundle,
+    *,
+    view_name: str,
+    tenant_id: int,
+    community_id: int,
+    actor_id: int,
+    args: dict[str, Any],
+    limit: int | None,
+    cursor: str | None,
+) -> ToolResult:
+    """Invoke a `kind: read` user tool as a paginated member data view."""
+    ut = _find_user_tool(bundle, view_name, "read")
+    props = _props(
+        await _resolve_user_tool(
+            install_dal, bundle, ut, tenant_id=tenant_id, community_id=community_id
+        )
+    )
+    call_args = dict(args)
+    used_limit: int | None = None
+    if "limit" in props:
+        used_limit = min(MAX_PAGE_LIMIT, max(1, limit if limit is not None else DEFAULT_PAGE_LIMIT))
+        call_args["limit"] = used_limit
+    if cursor is not None and "cursor" in props:
+        call_args["cursor"] = cursor
+    result = await _invoke_member(
+        install_dal,
+        transport,
+        bundle,
+        ut,
+        tenant_id=tenant_id,
+        community_id=community_id,
+        actor_id=actor_id,
+        args=call_args,
+        read_only=True,
+    )
+    next_cursor = result.get("next_cursor")
+    return ToolResult(
+        result=result,
+        limit=used_limit,
+        next_cursor=next_cursor if isinstance(next_cursor, str) else None,
+    )

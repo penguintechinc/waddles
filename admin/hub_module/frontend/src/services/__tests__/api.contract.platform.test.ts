@@ -16,7 +16,7 @@ const PUBLICAPI_ROWS: readonly ContractRow[] = [
   ['getCommunity(id)', 'GET /api/v1/public/communities/{id}'],
   ['getCommunityProfile(id)', 'GET /api/v1/public/communities/{id}/profile'],
   ['getLiveStreams(params)', 'GET /api/v1/public/live'],
-  ['getStreamDetails(entityId)', 'GET /api/v1/public/streams/{entityId}'],
+  ['getStreamDetails(entityId)', 'GET /api/v1/public/live/{entityId}'],
   ['getSignupSettings()', 'GET /api/v1/signup-settings'],
   ['getBanner()', 'GET /api/v1/public/banner'],
 ];

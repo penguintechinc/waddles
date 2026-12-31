@@ -77,6 +77,7 @@ decides whether this bundle runs.
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 from typing import Any, NoReturn
 
@@ -197,6 +198,25 @@ def _normalize_alias(stripped: str, head: str) -> str:
     return f"!flip {rest}" if rest else "!flip"
 
 
+
+def _community_config() -> dict[str, Any]:
+    """Read live per-community settings from `wit_world.imports.context.get_context()`."""
+    try:
+        import wit_world
+
+        ctx_mod = getattr(getattr(wit_world, "imports", None), "context", None)
+        if ctx_mod is None or not hasattr(ctx_mod, "get_context"):
+            return {}
+        raw_json = getattr(ctx_mod.get_context(), "config_json", "") or ""
+        if not raw_json.strip():
+            return {}
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError, ImportError, AttributeError):
+        log.warn("coinflip.invalid_community_config")
+        return {}
+
+
 async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """Implement `process-stage.transform`: recognize `!coinflip`/`!flip`, via `parse_command`.
 
@@ -209,6 +229,8 @@ async def transform(event: PlatformEvent) -> PlatformEvent | None:
     """
     text = event.payload.get("text")
     if not isinstance(text, str):
+        return None
+    if _community_config().get("enabled") is False:
         return None
 
     stripped = text.strip()

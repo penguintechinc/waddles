@@ -16,6 +16,7 @@ export interface VoiceChannel {
   communityId: string | string;
   name?: string;
   allowAdHocVoice?: boolean;
+  allow_ad_hoc_voice?: boolean;
 }
 
 /** People currently in a room: speakers (publishers) plus listeners (subscribers). */
@@ -64,6 +65,7 @@ function VoiceRooms({
   }
 
   const flagOff = rooms.isError && rooms.error.kind === 'feature-disabled';
+  const allowAdHocVoice = Boolean(channel.allow_ad_hoc_voice ?? channel.allowAdHocVoice);
 
   return (
     <div className="flex h-full flex-col">
@@ -76,7 +78,7 @@ function VoiceRooms({
           <Button size="sm" variant="ghost" loading={rooms.isFetching && !rooms.isPending} onClick={() => void rooms.refetch()}>
             Refresh
           </Button>
-          {channel.allowAdHocVoice === true && !flagOff ? (
+          {allowAdHocVoice && !flagOff ? (
             <Button size="sm" leadingIcon={<PlusIcon className="h-4 w-4" />} onClick={() => setShowCreate(true)} disabled={showCreate}>
               Create room
             </Button>
@@ -102,7 +104,7 @@ function VoiceRooms({
           <EmptyState
             icon={<SpeakerWaveIcon />}
             title="No voice rooms available"
-            description={channel.allowAdHocVoice === true ? 'Create a room to start a conversation.' : 'A moderator can open a room for the community.'}
+            description={allowAdHocVoice ? 'Create a room to start a conversation.' : 'A moderator can open a room for the community.'}
             testId="voice-no-rooms"
           />
         ) : (

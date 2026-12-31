@@ -38,7 +38,6 @@ from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
 from flask_core.api_utils import error_response
-from flask_core.authz import require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from pydantic import ConfigDict
@@ -47,7 +46,7 @@ from quart_schema import validate_request, validate_response
 
 from services.community_authz import authorize_community
 from services.current_user import get_current_user_id
-from services.errors import ApiError, forbidden, payment_required
+from services.errors import ApiError, feature_disabled, forbidden
 from services.provider_connections import (
     AdapterSpec,
     PlatformKeyVault,
@@ -62,6 +61,7 @@ from services.provider_connections.service import (
     ConnectionView,
 )
 from services.provider_connections.telemetry import log_failure
+from services.route_guards import any_community_admin_scope, community_admin_scope
 from services.scope_registry import SCOPE_PROVIDER_CONNECTIONS
 from services.youtube_install import make_app_credentials
 
@@ -374,7 +374,7 @@ def _err(exc: ApiError) -> tuple[dict[str, object], int]:
 #: 500 with the generic code -- an unmapped error is a bug to be seen, never an implicit 4xx.
 _STATUS_BY_ERROR: dict[type[pc_errors.ProviderConnectionError], tuple[int, str]] = {
     pc_errors.UnknownProvider: (400, "UNKNOWN_PROVIDER"),
-    pc_errors.FeatureNotEnabled: (402, "FEATURE_NOT_ENABLED"),
+    pc_errors.FeatureNotEnabled: (403, "FEATURE_DISABLED"),
     pc_errors.InvalidConnectionInput: (400, "BAD_REQUEST"),
     pc_errors.CredentialsRejected: (422, "CREDENTIALS_REJECTED"),
     pc_errors.InsufficientScopes: (422, "INSUFFICIENT_SCOPES"),
@@ -485,7 +485,7 @@ async def _admin_guard(community_id: int) -> tuple[int, int | None]:
         scope=SCOPE_PROVIDER_CONNECTIONS,
     )
     if not await feature_enabled(FEATURE_PROVIDER_CONNECTIONS, tenant=ctx.tenant_slug):
-        raise payment_required("Provider connections are not enabled for this plan")
+        raise feature_disabled("Provider connections are not enabled for this environment")
     return ctx.tenant_id, get_current_user_id(request)
 
 
@@ -499,7 +499,7 @@ _ONE = _BASE + "/<puuid:connection_id>"
 
 @provider_connections_bp.route("/connection-providers", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@any_community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderListResponse)
 @_guarded("providers")
 async def list_connection_providers() -> ProviderListResponse:
@@ -507,7 +507,7 @@ async def list_connection_providers() -> ProviderListResponse:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101 - tenant_middleware guarantees this
     if not await feature_enabled(FEATURE_PROVIDER_CONNECTIONS, tenant=ctx.tenant_slug):
-        raise payment_required("Provider connections are not enabled for this plan")
+        raise feature_disabled("Provider connections are not enabled for this environment")
     static_on = await feature_enabled(FEATURE_STATIC_CONNECTIONS, tenant=ctx.tenant_slug)
     return ProviderListResponse(
         success=True,
@@ -521,7 +521,7 @@ async def list_connection_providers() -> ProviderListResponse:
 
 @provider_connections_bp.route(_BASE, methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderConnectionListResponse)
 @_guarded("list")
 async def list_provider_connections(community_id: int) -> ProviderConnectionListResponse:
@@ -535,7 +535,7 @@ async def list_provider_connections(community_id: int) -> ProviderConnectionList
 
 @provider_connections_bp.route(_BASE, methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_request(CreateConnectionRequest)
 @validate_response(ProviderConnectionResponse, 201)
 @_guarded("create")
@@ -563,7 +563,7 @@ async def create_provider_connection(
         ctx = get_tenant_context(request)
         assert ctx is not None  # nosec B101 - _admin_guard just resolved it
         if not await feature_enabled(FEATURE_STATIC_CONNECTIONS, tenant=ctx.tenant_slug):
-            raise payment_required("Static-secret connections are not enabled for this plan")
+            raise feature_disabled("Static-secret connections are not enabled for this environment")
         if data.secret is None or data.credentials is not None or data.api_credential is not None:
             raise pc_errors.InvalidConnectionInput("this provider takes 'secret' only")
         view = await service.create_static(
@@ -582,7 +582,7 @@ async def create_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(ProviderConnectionResponse)
 @_guarded("get")
 async def get_provider_connection(
@@ -598,7 +598,7 @@ async def get_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["PATCH"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_request(UpdateConnectionRequest)
 @validate_response(ProviderConnectionResponse)
 @_guarded("update")
@@ -623,7 +623,7 @@ async def update_provider_connection(
 
 @provider_connections_bp.route(_ONE, methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN, community_scope=SCOPE_PROVIDER_CONNECTIONS)  # type: ignore[misc]
 @validate_response(DeleteResponse)
 @_guarded("delete")
 async def delete_provider_connection(community_id: int, connection_id: int) -> DeleteResponse:

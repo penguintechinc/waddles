@@ -991,7 +991,7 @@ class TestMemberRoutesAuthorizeThroughTheCommunity:
             assert resp.status_code == 200
 
     @pytest.mark.parametrize("method,suffix,body", MEMBER_ROUTES + [("POST", "checkin", {})])
-    async def test_flag_off_is_402_with_standard_body(
+    async def test_flag_off_is_403_feature_disabled_with_standard_body(
         self,
         client: Any,
         auth_headers: Any,
@@ -1006,10 +1006,11 @@ class TestMemberRoutesAuthorizeThroughTheCommunity:
         monkeypatch.setattr(inventory_module, "feature_enabled", AsyncMock(return_value=False))
         dal, cid = community_db
         resp = await _call(client, method, _url(dal, cid, suffix), _hdr(auth_headers, MEMBER), body)
-        assert resp.status_code == 402
+        assert resp.status_code == 403
         payload = await resp.get_json()
+        assert payload["error"]["code"] == "FEATURE_DISABLED"
         assert payload["error"]["message"] == (
-            "Community inventory requires a Professional plan or higher"
+            "Community inventory is not enabled for this environment"
         )
 
 
@@ -1067,7 +1068,7 @@ class TestAdminReadsRequireCommunityAdmin:
         assert resp.status_code == 200
 
     @pytest.mark.parametrize("method,suffix", ADMIN_READ_ROUTES)
-    async def test_flag_off_is_402(
+    async def test_flag_off_is_403_feature_disabled(
         self,
         client: Any,
         auth_headers: Any,
@@ -1085,7 +1086,8 @@ class TestAdminReadsRequireCommunityAdmin:
             method=method,
             headers=auth_headers(scope="community.inventory:read", user_id=str(ADMIN)),
         )
-        assert resp.status_code == 402
+        assert resp.status_code == 403
+        assert (await resp.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
 
 class TestCheckinQuantityValidation:
@@ -1185,7 +1187,7 @@ class TestWriteRoutesRequireCommunityAdmin:
         assert resp.status_code == 403
 
     @pytest.mark.parametrize("method,suffix,body", WRITE_ROUTES)
-    async def test_flag_off_is_402(
+    async def test_flag_off_is_403_feature_disabled(
         self,
         client: Any,
         auth_headers: Any,
@@ -1201,7 +1203,8 @@ class TestWriteRoutesRequireCommunityAdmin:
         dal, cid = community_db
         headers = auth_headers(scope="community.inventory:write", user_id=str(ADMIN))
         resp = await _write_call(client, method, _url(dal, cid, suffix), headers, body)
-        assert resp.status_code == 402
+        assert resp.status_code == 403
+        assert (await resp.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
 
 class TestSoftBanExpiryBoundary:

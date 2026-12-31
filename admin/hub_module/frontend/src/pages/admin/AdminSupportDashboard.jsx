@@ -5,6 +5,7 @@ import {
   TagIcon, Cog6ToothIcon,
 } from '@heroicons/react/24/outline';
 import { adminApi } from '../../services/api';
+import { getErrorMessage } from '../../components/ui/errors';
 import { FormModalBuilder } from '../../components/FormModal';
 import { WADDLES_COLORS } from '../../theme/waddlebotTheme';
 
@@ -37,7 +38,8 @@ function AdminSupportDashboard() {
   const [filterPriority, setFilterPriority] = useState('');
   const [search, setSearch] = useState('');
   const [showCategoryModal, setShowCategoryModal] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: '', description: '', sort_order: 0 });
+  const [showCreateCategoryModal, setShowCreateCategoryModal] = useState(false);
+  const [categoryError, setCategoryError] = useState(null);
 
   useEffect(() => {
     loadData();
@@ -75,14 +77,31 @@ function AdminSupportDashboard() {
     );
   }, [tickets, search]);
 
-  const handleCreateCategory = async () => {
+  const handleCreateCategory = async (values) => {
+    setCategoryError(null);
     try {
-      await adminApi.createSupportCategory(communityId, categoryForm);
-      setCategoryForm({ name: '', description: '', sort_order: 0 });
-      setShowCategoryModal(false);
-      loadData();
+      await adminApi.createSupportCategory(communityId, {
+        name: values.name?.trim(),
+        description: values.description || '',
+        sort_order: Number(values.sort_order) || 0,
+      });
+      setShowCreateCategoryModal(false);
+      await loadData();
     } catch (err) {
       console.error('Failed to create category:', err);
+      setCategoryError(getErrorMessage(err, 'Failed to create category'));
+      throw err;
+    }
+  };
+
+  const handleDeleteCategory = async (categoryId) => {
+    setCategoryError(null);
+    try {
+      await adminApi.deleteSupportCategory(communityId, categoryId);
+      await loadData();
+    } catch (err) {
+      console.error('Failed to delete category:', err);
+      setCategoryError(getErrorMessage(err, 'Failed to delete category'));
     }
   };
 
@@ -224,20 +243,40 @@ function AdminSupportDashboard() {
 
       {/* Category Management Modal */}
       {showCategoryModal && (
-        <FormModalBuilder
-          title="Manage Support Categories"
-          fields={categoryFields}
-          values={categoryForm}
-          onChange={(name, value) => setCategoryForm(prev => ({ ...prev, [name]: value }))}
-          onSubmit={handleCreateCategory}
-          onClose={() => setShowCategoryModal(false)}
-          submitLabel="Create Category"
-        >
-          {/* Existing categories list */}
-          {categories.length > 0 && (
-            <div className="mb-4">
-              <p className="text-sm font-medium text-sky-200 mb-2">Existing Categories</p>
-              <div className="space-y-2">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="support-categories-dialog-title"
+            className="bg-navy-900 border border-navy-700 rounded-xl p-6 w-full max-w-md space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="support-categories-dialog-title" className="text-lg font-semibold text-sky-100">
+                Manage Support Categories
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryError(null);
+                  setShowCreateCategoryModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-gold-500 hover:bg-gold-400 text-navy-900 rounded-lg text-xs font-semibold transition-colors"
+              >
+                <PlusIcon className="w-4 h-4" />
+                Add Category
+              </button>
+            </div>
+
+            {categoryError && !showCreateCategoryModal && (
+              <div role="alert" className="bg-red-500/10 border border-red-500/30 text-red-400 text-sm rounded-lg px-3 py-2">
+                {categoryError}
+              </div>
+            )}
+
+            {categories.length === 0 ? (
+              <p className="text-sm text-navy-400">No categories yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
                 {categories.map((cat) => (
                   <div key={cat.id} className="flex items-center justify-between bg-navy-800 p-2 rounded">
                     <div>
@@ -247,7 +286,8 @@ function AdminSupportDashboard() {
                       )}
                     </div>
                     <button
-                      onClick={() => adminApi.deleteSupportCategory(communityId, cat.id).then(loadData)}
+                      type="button"
+                      onClick={() => handleDeleteCategory(cat.id)}
                       className="text-xs text-red-400 hover:text-red-300"
                     >
                       Delete
@@ -255,10 +295,40 @@ function AdminSupportDashboard() {
                   </div>
                 ))}
               </div>
+            )}
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryError(null);
+                  setShowCategoryModal(false);
+                }}
+                className="px-4 py-2 bg-navy-800 border border-navy-600 text-sky-200 rounded-lg hover:bg-navy-700 text-sm"
+              >
+                Close
+              </button>
             </div>
-          )}
-        </FormModalBuilder>
+          </div>
+        </div>
       )}
+
+      <FormModalBuilder
+        title="Create Support Category"
+        fields={categoryFields}
+        isOpen={showCreateCategoryModal}
+        onSubmit={handleCreateCategory}
+        onClose={() => {
+          setCategoryError(null);
+          setShowCreateCategoryModal(false);
+        }}
+        submitButtonText="Create Category"
+        cancelButtonText="Cancel"
+        submitError={categoryError}
+        zIndex={10000}
+        themeMode="dark"
+        colors={WADDLES_COLORS}
+      />
     </div>
   );
 }

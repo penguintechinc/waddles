@@ -40,13 +40,14 @@ describe('App.jsx route gates', () => {
 
   it('wraps every contract-gap page in a registered ServedFeature', () => {
     const byPage = Object.fromEntries(gated.map(([page, feature]) => [page, feature]));
-    for (const page of [
-      'AdminConnectedPlatforms', 'AdminSecurity', 'AdminMusicDashboard', 'AdminAIKnowledge',
-      'VendorGithubSync', 'VendorSubmissions',
-    ]) {
+    for (const page of ['AdminConnectedPlatforms']) {
       expect(byPage[page], `${page} must be gated`).toBeDefined();
       expect(UNSERVED_FEATURES[byPage[page]], `${page} -> ${byPage[page]} must be in unservedFeatures.json`).toBeDefined();
     }
+    expect(Object.keys(UNSERVED_FEATURES).sort()).toEqual([
+      'community-oauth-credentials',
+      'user-oauth-credentials',
+    ]);
   });
 
   it.each(gated)('%s renders the fallback, not the page, for %s', (_page, feature) => {
@@ -63,34 +64,47 @@ describe('App.jsx route gates', () => {
 });
 
 describe('AdminHome', () => {
-  it('counts members and browser sources; domains show "not available yet" with no call', async () => {
+  it('counts members, browser sources, active bundles, domains, join requests, tickets, and live activity', async () => {
     http = stubHttp([api, apiClient], {
       'GET /api/v1/admin/7/members': { pagination: { total: 12 } },
       'GET /api/v1/admin/7/browser-sources': { sources: [{}, {}] },
+      'GET /api/v1/apps/community/7/activation': { bundles: [{}, {}, {}] },
+      'GET /api/v1/admin/7/domains': { domains: [{ id: 1 }] },
+      'GET /api/v1/admin/7/join-requests': { pagination: { total: 4 } },
+      'GET /api/v1/admin/7/support/stats': { stats: { open: 5 } },
+      'GET /api/v1/community/7/live-activity': { events: [] },
     });
     at(<AdminHome />, '/admin/7', '/admin/:communityId');
     expect(await screen.findByText('12')).toBeInTheDocument();
-    expect(screen.getAllByTestId('not-available-yet').map((n) => n.getAttribute('data-feature'))).toEqual(['custom-domains']);
-    expect(http.seen.map((r) => r.url).sort()).toEqual(['/api/v1/admin/7/browser-sources', '/api/v1/admin/7/members']);
+    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByText('2')).toBeInTheDocument();
+    expect(screen.getByText('1')).toBeInTheDocument();
+    expect(screen.getByText('4')).toBeInTheDocument();
+    expect(screen.getByText('5')).toBeInTheDocument();
+    expect(screen.queryByTestId('not-available-yet')).not.toBeInTheDocument();
   });
 });
 
 describe('AdminHome resilience', () => {
-  it('tolerates empty payloads (counts fall back to 0)', async () => {
+  it('tolerates empty payloads (counts fall back to dash placeholder)', async () => {
     http = stubHttp([api, apiClient], {
       'GET /api/v1/admin/7/members': {},
       'GET /api/v1/admin/7/browser-sources': {},
+      'GET /api/v1/apps/community/7/activation': {},
+      'GET /api/v1/admin/7/domains': {},
+      'GET /api/v1/admin/7/join-requests': {},
+      'GET /api/v1/admin/7/support/stats': {},
+      'GET /api/v1/community/7/live-activity': {},
     });
     at(<AdminHome />, '/admin/7', '/admin/:communityId');
-    expect((await screen.findAllByText('0')).length).toBeGreaterThanOrEqual(2);
+    expect((await screen.findAllByText('—')).length).toBeGreaterThanOrEqual(4);
   });
 
-  it('logs and still renders when a served call fails', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  it('still renders gracefully when served calls return errors', async () => {
     http = stubHttp([api, apiClient], {});
     at(<AdminHome />, '/admin/7', '/admin/:communityId');
-    await waitFor(() => expect(log).toHaveBeenCalledWith('Failed to fetch stats:', expect.any(Error)));
     expect(await screen.findByText('Community Admin')).toBeInTheDocument();
+    expect(await screen.findByText('Unable to load recent live activity.')).toBeInTheDocument();
   });
 });
 

@@ -130,6 +130,9 @@ function CommunityReputationPanel({ communityId }) {
         if (cancelled) return;
         if (err.response?.status === 403) {
           setForbidden(true);
+        } else if (err.response?.status === 404) {
+          setMe(null);
+          setLeaderboard([]);
         } else {
           setError(err);
         }
@@ -208,7 +211,7 @@ function CommunityReputationPanel({ communityId }) {
                 className="text-center py-6 text-navy-400 text-sm"
                 data-testid="reputation-leaderboard-empty"
               >
-                No reputation data yet for this community
+                Nobody here yet
               </div>
             ) : (
               <div className="space-y-1.5" data-testid="reputation-leaderboard-list">

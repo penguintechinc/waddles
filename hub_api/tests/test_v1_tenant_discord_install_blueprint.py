@@ -99,7 +99,7 @@ class TestStartInstall:
         )
         assert response.status_code == 403
 
-    async def test_feature_flag_off_is_402(
+    async def test_feature_flag_off_is_403(
         self, client: Any, auth_headers: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(install_bp_module, "feature_enabled", AsyncMock(return_value=False))
@@ -111,7 +111,8 @@ class TestStartInstall:
             },
             data=json_module.dumps(_auth_body()),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
     async def test_global_tenant_is_rejected(self, client: Any, auth_headers: Any) -> None:
         from tests.conftest import GLOBAL_TENANT_SLUG

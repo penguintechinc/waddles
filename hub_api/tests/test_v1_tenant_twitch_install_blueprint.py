@@ -125,7 +125,7 @@ class TestAuthorize:
         )
         assert response.status_code == 403
 
-    async def test_feature_disabled_is_402(
+    async def test_feature_disabled_is_403(
         self, client: Any, user_auth_headers: Any, monkeypatch: Any
     ) -> None:
         monkeypatch.setattr(install_module, "feature_enabled", AsyncMock(return_value=False))
@@ -137,7 +137,8 @@ class TestAuthorize:
             },
             data=json_module.dumps({"client_id": "tcid", "client_secret": "tcsecret"}),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
     async def test_global_tenant_is_rejected(self, client: Any, user_auth_headers: Any) -> None:
         from tests.conftest import GLOBAL_TENANT_SLUG

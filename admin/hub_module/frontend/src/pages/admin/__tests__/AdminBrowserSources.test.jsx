@@ -52,12 +52,13 @@ describe('browser-sources feature', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByText('Individual Sources'));
-    const inputs = await screen.findAllByLabelText('Browser source URL');
+    const inputs = await screen.findAllByLabelText(/browser source URL/i);
     expect(inputs.map((i) => i.value)).toEqual(sources.map((s) => s.url));
     expect(screen.queryByTestId('not-available-yet')).toBeNull();
 
     fireEvent.click(screen.getAllByTitle('Regenerate URL')[0]);
-    await waitFor(() => expect(screen.getAllByLabelText('Browser source URL')[0].value).toContain('key=k2'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Regenerate Key' }));
+    await waitFor(() => expect(screen.getAllByLabelText(/browser source URL/i)[0].value).toContain('key=k2'));
     expect(http.seen.find((r) => r.method === 'POST').body).toEqual({ sourceType: 'ticker' });
   });
 });

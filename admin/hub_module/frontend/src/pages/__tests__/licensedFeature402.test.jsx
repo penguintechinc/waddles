@@ -47,6 +47,13 @@ const licensed402 = () => ({
   },
 });
 
+const disabled403 = () => ({
+  response: {
+    status: 403,
+    data: { success: false, error: { code: 'FEATURE_DISABLED', message: 'not enabled for this environment' } },
+  },
+});
+
 const PAGES = [
   ['LoyaltySettings', LoyaltySettings],
   ['LoyaltyLeaderboard', LoyaltyLeaderboard],
@@ -78,6 +85,13 @@ describe.each(PAGES)('%s licensed-feature handling', (_name, Page) => {
     mockState.failure = licensed402();
     renderPage(Page);
     expect(await screen.findByText('Upgrade to Premium for this feature')).toBeInTheDocument();
+  });
+
+  it('renders the deployment-disabled notice (not upsell) on a 403 FEATURE_DISABLED', async () => {
+    mockState.failure = disabled403();
+    renderPage(Page);
+    expect(await screen.findByTestId('feature-disabled-notice')).toBeInTheDocument();
+    expect(screen.queryByText('Upgrade to Premium for this feature')).not.toBeInTheDocument();
   });
 
   it('does not show the upgrade state for a non-402 failure', async () => {

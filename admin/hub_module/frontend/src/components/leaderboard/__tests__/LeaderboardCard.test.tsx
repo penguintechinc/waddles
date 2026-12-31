@@ -54,8 +54,16 @@ describe('LeaderboardCard', () => {
   it('shows empty and error states instead of a blank card', async () => {
     mockApiGet(() => page([]));
     const first = renderWithProviders(<LeaderboardCard communityId={'00000007-0000-4000-8000-000000000000'} />);
-    expect(await screen.findByText('No data yet for this period')).toBeInTheDocument();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
     first.unmount();
+
+    mockApiGet(() => {
+      throw httpError(404, { error: 'not found' });
+    });
+    const second = renderWithProviders(<LeaderboardCard communityId={'00000007-0000-4000-8000-000000000000'} />);
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    second.unmount();
 
     mockApiGet(() => {
       throw httpError(500, { error: 'nope' });

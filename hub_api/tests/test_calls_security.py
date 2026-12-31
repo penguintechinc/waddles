@@ -165,7 +165,8 @@ class TestCrossCommunityIsolation:
             f"/api/v1/admin/{public_id(overlay_db, foreign)}/calls/rooms",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert response.status_code == 403
+        # Anti-enumeration: community_admin_scope returns 404 for foreign-tenant communities.
+        assert response.status_code == 404
         assert fake.calls == []
 
 

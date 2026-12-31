@@ -76,7 +76,7 @@ describe('LiveActivity', () => {
   it('opens the SSE stream for this community with credentials and closes it on unmount', async () => {
     mockApiGet(() => ({ success: true, events: [] }));
     const { unmount } = renderPage();
-    await screen.findByText('No Activity Yet');
+    await screen.findByText('Nobody here yet');
     const source = FakeEventSource.instances[0]!;
     expect(source.url).toBe('/api/v1/community/00000005-0000-4000-8000-000000000000/live-activity/stream');
     expect(source.init).toEqual({ withCredentials: true });
@@ -101,16 +101,16 @@ describe('LiveActivity', () => {
   it('shows streamed events even when the backfill was empty', async () => {
     mockApiGet(() => ({ success: true, events: [] }));
     renderPage();
-    await screen.findByText('No Activity Yet');
+    await screen.findByText('Nobody here yet');
     act(() => FakeEventSource.instances[0]!.emit(JSON.stringify(wire(9, { message_in: 'first ever' }))));
     expect(screen.getByText('first ever')).toBeInTheDocument();
-    expect(screen.queryByText('No Activity Yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nobody here yet')).not.toBeInTheDocument();
   });
 
   it('reports connection state transitions', async () => {
     mockApiGet(() => ({ success: true, events: [] }));
     renderPage();
-    await screen.findByText('No Activity Yet');
+    await screen.findByText('Nobody here yet');
     const pill = screen.getByTestId('live-connection');
     expect(pill).toHaveTextContent('Connecting');
     act(() => FakeEventSource.instances[0]!.onopen?.());
@@ -140,9 +140,18 @@ describe('LiveActivity', () => {
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText('We could not load recent activity')).toBeInTheDocument();
     expect(within(alert).getByText('Missing scope community.live_activity:read')).toBeInTheDocument();
-    expect(screen.queryByText('No Activity Yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('Nobody here yet')).not.toBeInTheDocument();
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('hello 4')).toBeInTheDocument();
+  });
+
+  it('shows Nobody here yet when the backfill returns 404', async () => {
+    mockApiGet(() => {
+      throw httpError(404, { error: 'Not found' });
+    });
+    renderPage();
+    expect(await screen.findByText('Nobody here yet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('flags contract drift (a list that is not `events`)', async () => {

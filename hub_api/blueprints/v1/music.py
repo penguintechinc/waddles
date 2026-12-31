@@ -221,6 +221,52 @@ class RadioProbeResponse:
     result: RadioProbeResult
 
 
+@dataclass(slots=True, frozen=True)
+class MusicDashboardResponse:
+    """Response DTO for `GET .../music/dashboard`."""
+
+    success: bool
+    currentTrack: svc.DashboardTrackDTO | None
+    mode: str
+    isPlaying: bool
+    volume: int
+    shuffle: bool
+    repeatMode: str
+    queue: list[svc.DashboardTrackDTO]
+    recentRequests: list[svc.DashboardRequestDTO]
+    history: list[svc.DashboardTrackDTO]
+    providers: list[svc.DashboardProviderDTO]
+    settings: MusicSettingsDTO | None
+    radioStationCount: int
+    defaultRadioStation: RadioStationDTO | None
+    playbackState: svc.PlaybackStateDTO
+
+
+@dataclass(slots=True, frozen=True)
+class PlaybackControlRequest:
+    """Request DTO for `POST .../music/playback/control`."""
+
+    action: str
+    platform: str | None = None
+    volume: int | None = None
+    shuffle: bool | None = None
+    repeatMode: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class PlaybackControlResponse:
+    """Response DTO for `POST .../music/playback/control`."""
+
+    success: bool
+    action: str
+    isPlaying: bool
+    volume: int
+    shuffle: bool
+    repeatMode: str
+    currentTrack: svc.DashboardTrackDTO | None
+    playbackState: svc.PlaybackStateDTO
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -547,6 +593,93 @@ async def set_default_radio_station(
         logger.debug("handled %s in music: %s", type(exc).__name__, exc)
         return _err(exc)
     return RadioStationResponse(success=True, station=station)
+
+
+@music_bp.route("/<cuuid:community_id>/music/dashboard", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@validate_response(MusicDashboardResponse)
+async def get_music_dashboard(
+    community_id: int,
+) -> MusicDashboardResponse | tuple[dict[str, object], int]:
+    """Aggregate playback state, queue, history, providers, settings, and radio status."""
+    async_dal, dal = _dal()
+    try:
+        ctx = get_tenant_context(request)
+        assert ctx is not None  # nosec B101 -- tenant_middleware guarantees this
+        await authorize_community(
+            request,
+            async_dal,
+            dal,
+            community_id=community_id,
+            admin=True,
+            scope=SCOPE_MUSIC_STATION,
+        )
+        dashboard = await svc.get_music_dashboard(
+            async_dal, dal, tenant_id=int(ctx.tenant_id), community_id=community_id
+        )
+    except ApiError as exc:
+        logger.debug("handled %s in music: %s", type(exc).__name__, exc)
+        return _err(exc)
+    return MusicDashboardResponse(
+        success=True,
+        currentTrack=dashboard.currentTrack,
+        mode=dashboard.mode,
+        isPlaying=dashboard.isPlaying,
+        volume=dashboard.volume,
+        shuffle=dashboard.shuffle,
+        repeatMode=dashboard.repeatMode,
+        queue=dashboard.queue,
+        recentRequests=dashboard.recentRequests,
+        history=dashboard.history,
+        providers=dashboard.providers,
+        settings=dashboard.settings,
+        radioStationCount=dashboard.radioStationCount,
+        defaultRadioStation=dashboard.defaultRadioStation,
+        playbackState=dashboard.playbackState,
+    )
+
+
+@music_bp.route("/<cuuid:community_id>/music/playback/control", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+@validate_request(PlaybackControlRequest)
+@validate_response(PlaybackControlResponse)
+async def control_music_playback(
+    data: PlaybackControlRequest, community_id: int
+) -> PlaybackControlResponse | tuple[dict[str, object], int]:
+    """Execute a persisted playback action (`play`/`pause`/`skip`/`stop`/`volume`/etc.)."""
+    async_dal, dal = _dal()
+    try:
+        await authorize_community(
+            request,
+            async_dal,
+            dal,
+            community_id=community_id,
+            admin=True,
+            scope=SCOPE_MUSIC_STATION,
+        )
+        state, current_track = await svc.control_playback(
+            async_dal,
+            dal,
+            community_id=community_id,
+            action=data.action,
+            platform=data.platform,
+            volume=data.volume,
+            shuffle=data.shuffle,
+            repeat_mode=data.repeatMode,
+        )
+    except ApiError as exc:
+        logger.debug("handled %s in music: %s", type(exc).__name__, exc)
+        return _err(exc)
+    return PlaybackControlResponse(
+        success=True,
+        action=data.action.strip().lower(),
+        isPlaying=state.isPlaying,
+        volume=state.volume,
+        shuffle=state.shuffle,
+        repeatMode=state.repeatMode,
+        currentTrack=current_track,
+        playbackState=state,
+    )
 
 
 BLUEPRINTS: list[Blueprint] = [music_bp]

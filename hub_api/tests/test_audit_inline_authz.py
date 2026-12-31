@@ -110,8 +110,16 @@ class TestInlineAuthzCoverage:
                     source = inspect.getsource(view)
                 except (OSError, TypeError):
                     source = ""
-                if "require_scope" in source:
-                    continue  # the generic admin-action rule already covers it
+                if any(
+                    tok in source
+                    for tok in (
+                        "require_scope",
+                        "community_admin_scope",
+                        "community_member_scope",
+                        "any_community_admin_scope",
+                    )
+                ):
+                    continue  # these decorators publish request.authz_decision for the audit hook
                 examined += 1
                 key = (method, rule.rule)
                 if (

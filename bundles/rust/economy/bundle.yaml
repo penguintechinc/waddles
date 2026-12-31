@@ -224,7 +224,6 @@ exported_tools:
 author: github:penguintechinc
 license: AGPL-3.0-or-later
 source_url: https://github.com/penguintechinc/waddles/tree/main/bundles/rust/economy
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
@@ -239,3 +238,30 @@ community_config_schema:
       type: boolean
       default: true
       description: "Set false to stop ALL accrual in this community (reputation / economy credits). Only an explicit false disables; absent keeps the default behaviour."
+admin_tools:
+- name: leaderboard
+  tool: points_leaders
+  kind: read
+  scope: community:moderate
+- name: points_set
+  tool: points_set
+  kind: action
+  scope: community:admin
+- name: points_adjust
+  tool: points_adjust
+  kind: action
+  scope: community:admin
+- name: exchange
+  tool: exchange
+  kind: action
+  scope: community:admin
+user_tools:
+- name: leaderboard
+  tool: points_leaders
+  kind: read
+  description: View top community currency balances.
+user_page:
+  title: Economy
+  description: View community currency rankings.
+  icon: trophy
+  category: loyalty

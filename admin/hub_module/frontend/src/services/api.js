@@ -90,7 +90,7 @@ export const publicApi = {
   getCommunity: (id) => api.get(`/api/v1/public/communities/${id}`),
   getCommunityProfile: (id) => api.get(`/api/v1/public/communities/${id}/profile`),
   getLiveStreams: (params) => api.get('/api/v1/public/live', { params }),
-  getStreamDetails: (entityId) => api.get(`/api/v1/public/streams/${entityId}`),
+  getStreamDetails: (entityId) => api.get(`/api/v1/public/live/${entityId}`),
   getSignupSettings: () => api.get('/api/v1/signup-settings'),
   getBanner: () => api.get('/api/v1/public/banner'),
   // Public song-queue page (no auth required) -- chat users land here via !sq
@@ -103,7 +103,7 @@ export const communityApi = {
   // `services/{myCommunities,communityActivity,communityMembers,joinRequests,communityAdmin}Api.ts`.
   getChatHistory: (id, params) => api.get(`/api/v1/community/${id}/chat/history`, { params }),
   getChatChannels: (id) => api.get(`/api/v1/community/${id}/chat/channels`),
-  // Server linking (user adding their server) -- no hub-api route yet; MyChannels still calls these.
+  // Server linking (user adding their server to a community).
   getMyServerLinkRequests: () => api.get('/api/v1/communities/server-link-requests'),
   cancelServerLinkRequest: (requestId) => api.delete(`/api/v1/communities/server-link-requests/${requestId}`),
   // Reputation visibility (gh-310) -- community + global score/tier for the
@@ -244,9 +244,6 @@ export const adminApi = {
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/review`, data),
   markBotDetectionReviewed: (communityId, resultId) =>
     api.post(`/api/v1/admin/${communityId}/bot-detection/${resultId}/mark-reviewed`),
-  // Context Visualization
-  getAIContext: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/ai-context`),
   // Overlay management
   getOverlay: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay`),
   updateOverlay: (communityId, data) => api.put(`/api/v1/admin/${communityId}/overlay`, data),
@@ -311,8 +308,6 @@ export const adminApi = {
   // Analytics
   getAnalyticsBasic: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/basic`),
-  getAnalyticsPoll: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/analytics/poll`),
   getAnalyticsHealthScore: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/analytics/health-score`),
   getAnalyticsBadActors: (communityId, params) =>
@@ -380,7 +375,19 @@ export const adminApi = {
   getMusicDashboard: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/music/dashboard`),
   controlPlayback: (communityId, action) =>
-    api.post(`/api/v1/admin/${communityId}/music/playback/control`, { action }),
+    api.post(
+      `/api/v1/admin/${communityId}/music/playback/control`,
+      typeof action === 'string' ? { action } : action,
+    ),
+  // Media BYOK (Gemini) keys & usage
+  getMediaByokKeys: (communityId) =>
+    api.get(`/api/v1/admin/${communityId}/media/byok-keys`),
+  setMediaByokKey: (communityId, data) =>
+    api.put(`/api/v1/admin/${communityId}/media/byok-keys`, data),
+  deleteMediaByokKey: (communityId, provider) =>
+    api.delete(`/api/v1/admin/${communityId}/media/byok-keys/${provider}`),
+  getMediaUsage: (communityId, params) =>
+    api.get(`/api/v1/admin/${communityId}/media/usage`, { params }),
 
   // ===== Live Streaming =====
   getStreamConfig: (communityId) =>
@@ -389,14 +396,26 @@ export const adminApi = {
     api.post(`/api/v1/admin/${communityId}/streams`),
   regenerateStreamKey: (communityId) =>
     api.post(`/api/v1/admin/${communityId}/streams/key/regenerate`),
+  getStreamPresets: (communityId) =>
+    api.get(`/api/v1/admin/${communityId}/streams/presets`),
   getStreamDestinations: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/streams/destinations`),
   addStreamDestination: (communityId, data) =>
     api.post(`/api/v1/admin/${communityId}/streams/destinations`, data),
+  updateStreamDestination: (communityId, destId, data) =>
+    api.patch(`/api/v1/admin/${communityId}/streams/destinations/${destId}`, data),
+  testStreamDestination: (communityId, destId) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/${destId}/test`),
   removeStreamDestination: (communityId, destId) =>
     api.delete(`/api/v1/admin/${communityId}/streams/destinations/${destId}`),
   toggleStreamForceCut: (communityId, destId) =>
     api.put(`/api/v1/admin/${communityId}/streams/destinations/${destId}/force-cut`),
+  authorizeStreamDestinationOAuth: (communityId, platform, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/oauth/${platform}/authorize`, data),
+  selectYoutubeStreamDestination: (communityId, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/oauth/youtube/select`, data),
+  importYoutubeStreamDestination: (communityId, data) =>
+    api.post(`/api/v1/admin/${communityId}/streams/destinations/import/youtube`, data),
   getStreamStatus: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/streams/status`),
 
@@ -560,7 +579,6 @@ export const vendorApi = {
   createDiscountCode: (data) => api.post('/api/v1/marketplace/vendor/discount-codes', data),
   updateDiscountCode: (id, data) => api.put(`/api/v1/marketplace/vendor/discount-codes/${id}`, data),
   deleteDiscountCode: (id) => api.delete(`/api/v1/marketplace/vendor/discount-codes/${id}`),
-  // NOT served by hub-api yet (pages are gated via unservedFeatures.json: vendor-submissions, vendor-github-sync).
   getSubmissions: (params) => api.get('/api/v1/marketplace/vendor/submissions', { params }),
   getGithubConnections: () => api.get('/api/v1/marketplace/vendor/github-sync/connections'),
   createGithubConnection: (data) => api.post('/api/v1/marketplace/vendor/github-sync/connections', data),
@@ -663,8 +681,8 @@ export const workflowApi = {
     api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/unpublish`),
 
   // Workflow validation
-  validateWorkflow: (communityId, workflowId) =>
-    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/validate`),
+  validateWorkflow: (communityId, workflowId, data) =>
+    api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/validate`, data),
 
   // Workflow execution
   executeWorkflow: (communityId, workflowId, data) =>

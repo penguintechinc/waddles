@@ -217,3 +217,91 @@ async def resolve_media_key(
     if key is None:
         return MediaResolution(STATUS_NOT_CONFIGURED, tier)
     return MediaResolution(STATUS_OK, tier, key)
+
+
+@dataclass(slots=True, frozen=True)
+class MediaUsageHourDTO:
+    """One hourly usage bucket from `workstream_usage_hourly`."""
+
+    hour: str
+    stage: str
+    appId: str | None
+    events: int
+    invocations: int
+    hostCalls: int
+    outboundBytes: int
+    mediaMinutes: float
+
+
+@dataclass(slots=True, frozen=True)
+class MediaUsageSummaryDTO:
+    """Aggregated media/streaming usage for a community (zeroed when no rows exist)."""
+
+    configured: bool
+    provider: str
+    totalMediaMinutes: float
+    totalHostCalls: int
+    totalInvocations: int
+    totalEvents: int
+    totalOutboundBytes: int
+    hourly: list[MediaUsageHourDTO]
+
+
+async def get_media_usage(
+    async_dal: Any,
+    dal: Any,
+    install_dal: Any | None,
+    *,
+    tenant_id: int,
+    community_id: int,
+    limit: int = 48,
+) -> MediaUsageSummaryDTO:
+    """Read real media/streaming usage from `workstream_usage_hourly` (zero mocks)."""
+    keys = await media_key_status(async_dal, dal, tenant_id=tenant_id, community_id=community_id)
+    configured = any(k.is_active for k in keys)
+    if install_dal is None:
+        return MediaUsageSummaryDTO(
+            configured=configured,
+            provider=MEDIA_PROVIDER_GEMINI,
+            totalMediaMinutes=0.0,
+            totalHostCalls=0,
+            totalInvocations=0,
+            totalEvents=0,
+            totalOutboundBytes=0,
+            hourly=[],
+        )
+
+    from services import usage_query_service
+
+    bounded = max(1, min(200, limit))
+    rows, _total = await usage_query_service.query_usage(
+        install_dal,
+        tenant_id=tenant_id,
+        community_id=community_id,
+        stage="streaming",
+        limit=bounded,
+        offset=0,
+    )
+    hourly = [
+        MediaUsageHourDTO(
+            hour=r.hour.isoformat() if hasattr(r.hour, "isoformat") else str(r.hour),
+            stage=str(r.stage),
+            appId=r.app_id,
+            events=int(r.events or 0),
+            invocations=int(r.invocations or 0),
+            hostCalls=int(r.host_calls or 0),
+            outboundBytes=int(r.outbound_bytes or 0),
+            mediaMinutes=round(float(r.media_minutes or 0.0), 3),
+        )
+        for r in rows
+    ]
+    return MediaUsageSummaryDTO(
+        configured=configured,
+        provider=MEDIA_PROVIDER_GEMINI,
+        totalMediaMinutes=round(sum(h.mediaMinutes for h in hourly), 3),
+        totalHostCalls=sum(h.hostCalls for h in hourly),
+        totalInvocations=sum(h.invocations for h in hourly),
+        totalEvents=sum(h.events for h in hourly),
+        totalOutboundBytes=sum(h.outboundBytes for h in hourly),
+        hourly=hourly,
+    )

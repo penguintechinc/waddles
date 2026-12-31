@@ -27,7 +27,8 @@ every other ApiError-raising blueprint in this port (see
 
 from __future__ import annotations
 
-from dataclasses import asdict
+import logging
+from dataclasses import asdict, dataclass
 from typing import Any, cast
 from uuid import UUID
 
@@ -37,15 +38,18 @@ from flask_core.authz import require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
+from quart_schema import validate_response
 
 from services import community_loyalty as loyalty_svc
 from services.community_common import community_in_tenant, is_valid_service_key
 from services.community_public_id import lookup_public_id
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_dals, reads_from_replica
-from services.errors import ApiError, bad_request, not_found
+from services.errors import ApiError, bad_request, feature_disabled, not_found
 from services.pagination import parse_limit
-from services.route_guards import community_admin_guard
+from services.route_guards import community_admin_guard, community_admin_scope
+
+logger = logging.getLogger(__name__)
 
 loyalty_bp = Blueprint("v1_community_loyalty", __name__, url_prefix="/api/v1/admin")
 
@@ -134,13 +138,7 @@ async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_LOYALTY, tenant=ctx.tenant_slug):
-        return _err(
-            ApiError(
-                "Community loyalty requires a Professional plan or higher",
-                402,
-                "FEATURE_NOT_ENABLED",
-            )
-        )
+        return _err(feature_disabled("Community loyalty is not enabled for this environment"))
     if not _tenant_ok(community_id):
         return _err(not_found("Community not found"))
 
@@ -154,8 +152,7 @@ async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/config", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:write")  # type: ignore[misc]
 async def update_config(community_id: int) -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/admin/<id>/loyalty/config` -- partial update, unset fields left unchanged."""
     if not _tenant_ok(community_id):
@@ -218,8 +215,7 @@ async def get_leaderboard(community_id: int) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/user/<uuid:user_uuid>/balance", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:admin")  # type: ignore[misc]
 async def adjust_balance(community_id: int, user_uuid: UUID) -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/admin/<id>/loyalty/user/<memberUuid>/balance` -- admin add/remove points.
 
@@ -269,8 +265,7 @@ async def adjust_balance(community_id: int, user_uuid: UUID) -> tuple[dict[str, 
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/wipe", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:admin")  # type: ignore[misc]
 async def wipe_currency(community_id: int) -> tuple[dict[str, Any], int]:
     """`POST /api/v1/admin/<id>/loyalty/wipe` -- zero every balance in the community."""
     if not _tenant_ok(community_id):
@@ -294,6 +289,280 @@ async def get_stats(community_id: int) -> tuple[dict[str, Any], int]:
     async_dal, dal = get_read_dals()
     stats = await loyalty_svc.get_stats(async_dal, dal, community_id=community_id)
     return _envelope(await _public_dict(stats, community_id))
+
+
+# ===== Admin: shop items & redemptions (gear shop) =====
+
+
+@dataclass(slots=True, frozen=True)
+class ShopItemPublicDTO:
+    """One loyalty shop item (community id exposed as UUID string)."""
+
+    id: int
+    community_id: str
+    sku: str
+    name: str
+    description: str | None
+    cost: int
+    stock: int | None
+    enabled: bool
+    requires_mod_approval: bool
+
+
+@dataclass(slots=True, frozen=True)
+class ShopItemListResponse:
+    """Response DTO for `GET .../loyalty/shop/items`."""
+
+    success: bool
+    items: list[ShopItemPublicDTO]
+
+
+@dataclass(slots=True, frozen=True)
+class ShopItemResponse:
+    """Response DTO for `POST/PUT .../loyalty/shop/items`."""
+
+    success: bool
+    item: ShopItemPublicDTO
+
+
+@dataclass(slots=True, frozen=True)
+class ShopDeleteResponse:
+    """Response DTO for `DELETE .../loyalty/shop/items/<item_id>`."""
+
+    success: bool
+    deleted_id: int
+
+
+@dataclass(slots=True, frozen=True)
+class ShopRedemptionPublicDTO:
+    """Admin view of one redemption (tokenized `user_uuid`, never raw platform id)."""
+
+    id: int
+    community_id: str
+    item_id: int
+    item_name: str
+    platform: str
+    user_uuid: str | None
+    cost: int
+    status: str
+    note: str | None
+    currency_name: str
+    currency_symbol: str
+    created_at: str | None
+    fulfilled_at: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class ShopRedemptionsResponse:
+    """Response DTO for `GET .../loyalty/shop/redemptions`."""
+
+    success: bool
+    redemptions: list[ShopRedemptionPublicDTO]
+
+
+def _shop_item_dto(item: loyalty_svc.ShopItemDTO, community_public_id: str) -> ShopItemPublicDTO:
+    return ShopItemPublicDTO(
+        id=item.id,
+        community_id=community_public_id,
+        sku=item.sku,
+        name=item.name,
+        description=item.description,
+        cost=item.cost,
+        stock=item.stock,
+        enabled=item.enabled,
+        requires_mod_approval=item.requires_mod_approval,
+    )
+
+
+def _parse_optional_int(value: Any, *, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise bad_request(f"{field} must be an integer or null")
+    return value
+
+
+@loyalty_bp.route("/<cuuid:community_id>/loyalty/shop/items", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@reads_from_replica("community_loyalty.list_shop_items")
+@validate_response(ShopItemListResponse)
+async def list_shop_items(
+    community_id: int,
+) -> ShopItemListResponse | tuple[dict[str, object], int]:
+    """`GET /api/v1/admin/<id>/loyalty/shop/items` -- list all shop items for admins."""
+    if not _tenant_ok(community_id):
+        return _err(not_found("Community not found"))
+    read_async_dal, read_dal = get_read_dals()
+    items = await loyalty_svc.list_items(
+        read_async_dal, read_dal, community_id=community_id, enabled_only=False
+    )
+    public_id = await lookup_public_id(community_id)
+    return ShopItemListResponse(
+        success=True,
+        items=[_shop_item_dto(item, public_id) for item in items],
+    )
+
+
+@loyalty_bp.route("/<cuuid:community_id>/loyalty/shop/items", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(ShopItemResponse, 201)
+async def create_shop_item(
+    community_id: int,
+) -> tuple[ShopItemResponse, int] | tuple[dict[str, object], int]:
+    """`POST /api/v1/admin/<id>/loyalty/shop/items` -- create or upsert a shop item by SKU."""
+    if not _tenant_ok(community_id):
+        return _err(not_found("Community not found"))
+    body = await request.get_json(force=True, silent=True) or {}
+    sku = body.get("sku")
+    name = body.get("name")
+    cost = body.get("cost")
+    if not isinstance(sku, str) or not isinstance(name, str):
+        return _err(bad_request("sku and name (strings) are required"))
+    if isinstance(cost, bool) or not isinstance(cost, int):
+        return _err(bad_request("cost (integer) is required"))
+    description = body.get("description")
+    if description is not None and not isinstance(description, str):
+        return _err(bad_request("description must be a string or null"))
+    try:
+        stock = _parse_optional_int(body.get("stock"), field="stock")
+        async_dal, dal = _dal()
+        item = await loyalty_svc.upsert_item(
+            async_dal,
+            dal,
+            community_id=community_id,
+            sku=sku.strip(),
+            name=name.strip(),
+            description=description,
+            cost=cost,
+            stock=stock,
+            enabled=bool(body.get("enabled", True)),
+            requires_mod_approval=bool(body.get("requires_mod_approval", False)),
+        )
+    except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
+        return _err(exc)
+    public_id = await lookup_public_id(community_id)
+    return ShopItemResponse(success=True, item=_shop_item_dto(item, public_id)), 201
+
+
+@loyalty_bp.route("/<cuuid:community_id>/loyalty/shop/items/<int:item_id>", methods=["PUT"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(ShopItemResponse)
+async def update_shop_item(
+    community_id: int, item_id: int
+) -> ShopItemResponse | tuple[dict[str, object], int]:
+    """`PUT /api/v1/admin/<id>/loyalty/shop/items/<item_id>` -- update an existing shop item."""
+    if not _tenant_ok(community_id):
+        return _err(not_found("Community not found"))
+    body = await request.get_json(force=True, silent=True) or {}
+    try:
+        sku = body.get("sku")
+        if sku is not None and not isinstance(sku, str):
+            raise bad_request("sku must be a string")
+        name = body.get("name")
+        if name is not None and not isinstance(name, str):
+            raise bad_request("name must be a string")
+        clear_description = "description" in body and body["description"] is None
+        description = body.get("description")
+        if description is not None and not isinstance(description, str):
+            raise bad_request("description must be a string or null")
+        cost = _parse_optional_int(body.get("cost"), field="cost")
+        clear_stock = "stock" in body and body["stock"] is None
+        stock = _parse_optional_int(body.get("stock"), field="stock")
+        enabled = body.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise bad_request("enabled must be a boolean")
+        requires_mod_approval = body.get("requires_mod_approval")
+        if requires_mod_approval is not None and not isinstance(requires_mod_approval, bool):
+            raise bad_request("requires_mod_approval must be a boolean")
+        async_dal, dal = _dal()
+        item = await loyalty_svc.update_item(
+            async_dal,
+            dal,
+            community_id=community_id,
+            item_id=item_id,
+            sku=sku,
+            name=name,
+            description=description,
+            clear_description=clear_description,
+            cost=cost,
+            stock=stock,
+            clear_stock=clear_stock,
+            enabled=enabled,
+            requires_mod_approval=requires_mod_approval,
+        )
+    except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
+        return _err(exc)
+    public_id = await lookup_public_id(community_id)
+    return ShopItemResponse(success=True, item=_shop_item_dto(item, public_id))
+
+
+@loyalty_bp.route("/<cuuid:community_id>/loyalty/shop/items/<int:item_id>", methods=["DELETE"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(ShopDeleteResponse)
+async def delete_shop_item(
+    community_id: int, item_id: int
+) -> ShopDeleteResponse | tuple[dict[str, object], int]:
+    """`DELETE /api/v1/admin/<id>/loyalty/shop/items/<item_id>` -- delete an unredeemed item."""
+    if not _tenant_ok(community_id):
+        return _err(not_found("Community not found"))
+    async_dal, dal = _dal()
+    try:
+        await loyalty_svc.delete_item(async_dal, dal, community_id=community_id, item_id=item_id)
+    except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
+        return _err(exc)
+    return ShopDeleteResponse(success=True, deleted_id=item_id)
+
+
+@loyalty_bp.route("/<cuuid:community_id>/loyalty/shop/redemptions", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(ShopRedemptionsResponse)
+async def list_shop_redemptions(
+    community_id: int,
+) -> ShopRedemptionsResponse | tuple[dict[str, object], int]:
+    """`GET /api/v1/admin/<id>/loyalty/shop/redemptions?status=&limit=` -- recent redemptions."""
+    if not _tenant_ok(community_id):
+        return _err(not_found("Community not found"))
+    status_param = request.args.get("status")
+    status = status_param.strip() if status_param else None
+    limit = parse_limit(request.args.get("limit"), default=50)
+    async_dal, dal = _dal()
+    try:
+        redemptions = await loyalty_svc.list_redemptions(
+            async_dal, dal, community_id=community_id, status=status, limit=limit
+        )
+    except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
+        return _err(exc)
+    public_id = await lookup_public_id(community_id)
+    return ShopRedemptionsResponse(
+        success=True,
+        redemptions=[
+            ShopRedemptionPublicDTO(
+                id=r.id,
+                community_id=public_id,
+                item_id=r.item_id,
+                item_name=r.item_name,
+                platform=r.platform,
+                user_uuid=r.user_uuid,
+                cost=r.cost,
+                status=r.status,
+                note=r.note,
+                currency_name=r.currency_name,
+                currency_symbol=r.currency_symbol,
+                created_at=r.created_at,
+                fulfilled_at=r.fulfilled_at,
+            )
+            for r in redemptions
+        ],
+    )
 
 
 # ===== Internal (service-to-service, X-Service-Key) =====
@@ -385,7 +654,7 @@ async def _require_internal_write_enabled(dal: Any, community_id: int) -> ApiErr
         FEATURE_COMMUNITY_LOYALTY, tenant=tenant_slug, community=community_id, default=True
     )
     if not enabled:
-        return ApiError("Community loyalty is not enabled", 402, "FEATURE_NOT_ENABLED")
+        return feature_disabled("Community loyalty is not enabled for this environment")
     return None
 
 

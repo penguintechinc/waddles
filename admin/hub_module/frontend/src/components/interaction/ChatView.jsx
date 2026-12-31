@@ -2,7 +2,13 @@ import { useState, useEffect, useRef } from 'react';
 import { HashtagIcon, PaperAirplaneIcon } from '@heroicons/react/24/outline';
 import api from '../../services/api';
 import RealtimeUnavailableBanner from '../chat/RealtimeUnavailableBanner';
-import { UpgradeNotice, isLicensedFeatureError } from '../ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../ui';
 
 /**
  * Channel chat view. With a live socket it joins/streams; when `degraded`
@@ -13,6 +19,7 @@ export default function ChatView({ channel, socket, degraded = false }) {
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const messagesEndRef = useRef(null);
   const channelName = channel ? 'hub-channel-' + channel.id : null;
 
@@ -37,6 +44,7 @@ export default function ChatView({ channel, socket, degraded = false }) {
       .catch((err) => {
         console.error('[ChatView] History load failed', { message: err?.message });
         if (!cancelled && isLicensedFeatureError(err)) setGated(true);
+        else if (!cancelled && isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       });
     return () => {
       cancelled = true;
@@ -132,6 +140,15 @@ export default function ChatView({ channel, socket, degraded = false }) {
 
   if (gated) {
     return <UpgradeNotice feature="Community chat" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Community chat"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   return (

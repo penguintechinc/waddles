@@ -5,7 +5,7 @@ name: Duel Challenge Example Bundle (Python)
 # <seconds>. See src/app.py's own module docstring for full scope.
 # 1.0.3: strict-boolean is_mod/is_broadcaster badge reads -- a string badge ("false") no longer passes the mod gate (fix/bundle-defects-wave).
 # 1.0.4: activation-gated only -- removed the in-bundle waddles.command-duel feature-flag guard (activation is the sole gate; see docs/reference/command-bundles.md).
-version: 1.0.11
+version: 1.0.12
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -52,10 +52,24 @@ permissions:
     justification: "duel replies to the invoking user/channel via the relay host import (relay.push -> chat.send:discord)"
   - id: "chat.send:twitch"
     justification: "duel replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
-config_schema: {}
 compatible_with: []
 incompatible_with: []
 platform_compatibility:
   tested_with: "1.0.6"
   min_version: "1.0.6"
   max_version: null
+community_config_schema:
+  type: object
+  description: Chat duel game (!duel).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 5
+      maximum: 3600
+      default: 30

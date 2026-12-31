@@ -36,7 +36,23 @@ describe('fetchRecentActivity', () => {
       success: true,
       items: [{ kind: 1, at: '2026-11-20T10:00:00Z', actorId: UID, actorName: 'Dana', title: null }],
     }));
-    await expect(fetchRecentActivity(CID, 5)).resolves.toEqual([{ kind: 1, at: '2026-11-20T10:00:00Z', actorId: UID, actorName: 'Dana', title: null }]);
+    await expect(fetchRecentActivity(CID, 5)).resolves.toEqual([
+      {
+        kind: 1,
+        at: '2026-11-20T10:00:00Z',
+        createdAt: '2026-11-20T10:00:00Z',
+        actorId: UID,
+        actorName: 'Dana',
+        title: null,
+        excerpt: null,
+        isPinned: false,
+        announcementType: null,
+        channelId: null,
+        channelName: null,
+        postId: null,
+        replyCount: null,
+      },
+    ]);
     expect(get).toHaveBeenCalledWith(`/api/v1/communities/${CID}/activity`, { params: { limit: 5 } });
   });
 

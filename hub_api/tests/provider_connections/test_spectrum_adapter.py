@@ -383,8 +383,14 @@ class TestHttpAdmin:
             assert TOKEN not in await refused.get_data(as_text=True)
 
     async def test_admin_only(self, sclient: Any, pc_db: Any) -> None:
-        no_scope = admin_headers(pc_db, scope="*:read")
-        assert (await sclient.post(_base(pc_db), headers=no_scope, data=_body())).status_code == 403
+        outsider_id = int(pc_db.dal.hub_users.insert(username="spectrum-outsider"))
+        pc_db.dal.commit()
+        outsider_viewer = admin_headers(pc_db, scope="*:read", user_id=outsider_id)
+        assert (
+            await sclient.post(_base(pc_db), headers=outsider_viewer, data=_body())
+        ).status_code == 403
+        narrow = admin_headers(pc_db, scope="something:else")
+        assert (await sclient.post(_base(pc_db), headers=narrow, data=_body())).status_code == 403
         assert (await sclient.post(_base(pc_db), data=_body())).status_code == 401
         assert await raw_rows(pc_db, "platform_connections") == []
 

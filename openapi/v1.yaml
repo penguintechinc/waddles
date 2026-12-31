@@ -29,6 +29,122 @@ components:
           type: integer
       title: AIChatterConfigDTO
       type: object
+    AIInsightDTO:
+      description: Wire DTO for one `ai_insights` row (matches `AdminAIInsights.jsx`).
+      properties:
+        communityId:
+          title: Communityid
+          type: string
+        confidenceScore:
+          anyOf:
+          - type: number
+          - type: 'null'
+          default: null
+          title: Confidencescore
+        content:
+          title: Content
+          type: string
+        created_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Created At
+        data:
+          additionalProperties: true
+          title: Data
+          type: object
+        expires_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Expires At
+        id:
+          title: Id
+          type: integer
+        metadata:
+          additionalProperties: true
+          title: Metadata
+          type: object
+        priority:
+          default: normal
+          title: Priority
+          type: string
+        status:
+          default: active
+          title: Status
+          type: string
+        summary:
+          title: Summary
+          type: string
+        title:
+          title: Title
+          type: string
+        type:
+          title: Type
+          type: string
+      required:
+      - id
+      - communityId
+      - type
+      - title
+      - content
+      - summary
+      title: AIInsightDTO
+      type: object
+    AIKnowledgeHealth:
+      description: Computed health snapshot from `ai_knowledge_sources` and `ai_ticket_suggestions`.
+      properties:
+        feedbackCount:
+          title: Feedbackcount
+          type: integer
+        helpfulnessScore:
+          title: Helpfulnessscore
+          type: number
+        indexFreshness:
+          title: Indexfreshness
+          type: number
+        indexedSourceCount:
+          title: Indexedsourcecount
+          type: integer
+        matchRate:
+          title: Matchrate
+          type: number
+        noMatchCount:
+          title: Nomatchcount
+          type: integer
+        sourceCount:
+          title: Sourcecount
+          type: integer
+      required:
+      - indexFreshness
+      - helpfulnessScore
+      - matchRate
+      - noMatchCount
+      - sourceCount
+      - indexedSourceCount
+      - feedbackCount
+      title: AIKnowledgeHealth
+      type: object
+    AIKnowledgeSettings:
+      description: Persisted per-community AI knowledge settings (in `communities.config`).
+      properties:
+        autoReply:
+          title: Autoreply
+          type: boolean
+        confidenceThreshold:
+          title: Confidencethreshold
+          type: number
+        notifyOnNoMatch:
+          title: Notifyonnomatch
+          type: boolean
+      required:
+      - confidenceThreshold
+      - autoReply
+      - notifyOnNoMatch
+      title: AIKnowledgeSettings
+      type: object
     ActivationDTO:
       description: 'Response DTO: one `app_activations` row, joined to its `app_catalog`
         metadata.'
@@ -112,6 +228,28 @@ components:
       - message
       title: ActivationWarningDTO
       type: object
+    ActivityChartPointDTO:
+      description: One daily point in the activity bar chart.
+      properties:
+        activeUsers:
+          title: Activeusers
+          type: integer
+        date:
+          title: Date
+          type: string
+        messages:
+          title: Messages
+          type: integer
+        watchTimeMinutes:
+          title: Watchtimeminutes
+          type: integer
+      required:
+      - date
+      - messages
+      - watchTimeMinutes
+      - activeUsers
+      title: ActivityChartPointDTO
+      type: object
     ActivityItem:
       description: One feed entry; `kind` is the int enum above, ids are public UUIDs
         (never numeric).
@@ -126,12 +264,55 @@ components:
           - type: string
           - type: 'null'
           title: Actorname
+        announcementType:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Announcementtype
         at:
           title: At
           type: string
+        channelId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Channelid
+        channelName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Channelname
+        createdAt:
+          title: Createdat
+          type: string
+        excerpt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Excerpt
+        isPinned:
+          default: false
+          title: Ispinned
+          type: boolean
         kind:
           title: Kind
           type: integer
+        postId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Postid
+        replyCount:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Replycount
         title:
           anyOf:
           - type: string
@@ -140,6 +321,7 @@ components:
       required:
       - kind
       - at
+      - createdAt
       - actorId
       - actorName
       - title
@@ -643,6 +825,257 @@ components:
       - feature
       - name
       title: AvailabilityDTO
+      type: object
+    BadActorDTO:
+      description: One flagged member signal summary (UUID token only, never raw PII).
+      properties:
+        reason:
+          title: Reason
+          type: string
+        riskLevel:
+          title: Risklevel
+          type: string
+        score:
+          title: Score
+          type: integer
+        signalCode:
+          title: Signalcode
+          type: integer
+        userId:
+          title: Userid
+          type: string
+      required:
+      - userId
+      - riskLevel
+      - score
+      - signalCode
+      - reason
+      title: BadActorDTO
+      type: object
+    BasicAnalyticsDTO:
+      description: Response payload for `GET .../analytics/basic`.
+      properties:
+        activeMembers:
+          title: Activemembers
+          type: integer
+        activityChart:
+          items:
+            $ref: '#/components/schemas/ActivityChartPointDTO'
+          title: Activitychart
+          type: array
+        avgMessagesPerUser:
+          title: Avgmessagesperuser
+          type: number
+        totalChatters:
+          title: Totalchatters
+          type: integer
+        totalMembers:
+          title: Totalmembers
+          type: integer
+        totalMessages:
+          title: Totalmessages
+          type: integer
+        totalStreamTime:
+          title: Totalstreamtime
+          type: integer
+      required:
+      - totalChatters
+      - totalStreamTime
+      - totalMessages
+      - avgMessagesPerUser
+      - totalMembers
+      - activeMembers
+      title: BasicAnalyticsDTO
+      type: object
+    BlockedWordDTO:
+      description: One blocked word/phrase entry stored in `community_moderation_config`
+        JSONB.
+      properties:
+        createdAt:
+          title: Createdat
+          type: string
+        id:
+          title: Id
+          type: integer
+        reason:
+          title: Reason
+          type: string
+        updatedAt:
+          title: Updatedat
+          type: string
+        word:
+          title: Word
+          type: string
+      required:
+      - id
+      - word
+      - reason
+      - createdAt
+      - updatedAt
+      title: BlockedWordDTO
+      type: object
+    BotDetectionItemDTO:
+      description: Wire DTO for one `bot_detection_results` row.
+      properties:
+        confidenceScore:
+          title: Confidencescore
+          type: integer
+        detectedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detectedat
+        id:
+          title: Id
+          type: integer
+        platform:
+          title: Platform
+          type: string
+        reasons:
+          items: {}
+          title: Reasons
+          type: array
+        recommendedAction:
+          title: Recommendedaction
+          type: string
+        reviewAction:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewaction
+        reviewNotes:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewnotes
+        reviewStatus:
+          title: Reviewstatus
+          type: string
+        reviewed:
+          title: Reviewed
+          type: boolean
+        reviewedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewedat
+        signals:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Signals
+        userId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Userid
+        username:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Username
+      required:
+      - id
+      - userId
+      - username
+      - platform
+      - confidenceScore
+      - recommendedAction
+      - reasons
+      - signals
+      - reviewed
+      - reviewStatus
+      - reviewAction
+      - reviewNotes
+      - detectedAt
+      - reviewedAt
+      title: BotDetectionItemDTO
+      type: object
+    BotScoreDTO:
+      description: Wire DTO for `GET .../bot-score` (`isCalculated=False` when no
+        row exists).
+      properties:
+        calculatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Calculatedat
+        communitySizeCategory:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Communitysizecategory
+        factors:
+          anyOf:
+          - $ref: '#/components/schemas/BotScoreFactorsDTO'
+          - type: 'null'
+          default: null
+        grade:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Grade
+        isCalculated:
+          title: Iscalculated
+          type: boolean
+        score:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          default: null
+          title: Score
+        stats:
+          anyOf:
+          - $ref: '#/components/schemas/BotScoreStatsDTO'
+          - type: 'null'
+          default: null
+      required:
+      - isCalculated
+      title: BotScoreDTO
+      type: object
+    BotScoreFactorsDTO:
+      description: Breakdown scores from `analytics_bot_scores`.
+      properties:
+        aiBehavioral:
+          title: Aibehavioral
+          type: integer
+        badActor:
+          title: Badactor
+          type: integer
+        reputation:
+          title: Reputation
+          type: integer
+        security:
+          title: Security
+          type: integer
+      required:
+      - badActor
+      - reputation
+      - security
+      - aiBehavioral
+      title: BotScoreFactorsDTO
+      type: object
+    BotScoreStatsDTO:
+      description: Summary counts from `analytics_bot_scores`.
+      properties:
+        highConfidenceBotCount:
+          title: Highconfidencebotcount
+          type: integer
+        suspectedBotCount:
+          title: Suspectedbotcount
+          type: integer
+        totalUsersAnalyzed:
+          title: Totalusersanalyzed
+          type: integer
+      required:
+      - suspectedBotCount
+      - highConfidenceBotCount
+      - totalUsersAnalyzed
+      title: BotScoreStatsDTO
       type: object
     BulkItem:
       description: One `(appId, version)` pair in a bulk request.
@@ -1217,6 +1650,32 @@ components:
       - created_at
       title: ChatMessage
       type: object
+    CohortRetentionPointDTO:
+      description: One weekly cohort offset row from `analytics_fp.cohort_weekly`.
+      properties:
+        activeMembers:
+          title: Activemembers
+          type: integer
+        cohortSize:
+          title: Cohortsize
+          type: integer
+        cohortWeek:
+          title: Cohortweek
+          type: string
+        retentionPct:
+          title: Retentionpct
+          type: number
+        weekOffset:
+          title: Weekoffset
+          type: integer
+      required:
+      - cohortWeek
+      - weekOffset
+      - activeMembers
+      - cohortSize
+      - retentionPct
+      title: CohortRetentionPointDTO
+      type: object
     CollectionEntryDTO:
       description: One distinct bundle collection (publisher designation) + its bundle
         count.
@@ -1456,6 +1915,50 @@ components:
       - createdAt
       - updatedAt
       title: CommunityDetailDTO
+      type: object
+    CommunityDomainDTO:
+      description: Wire DTO for a `community_domains` row (`id` scoped to its community).
+      properties:
+        communityId:
+          title: Communityid
+          type: string
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        domain:
+          title: Domain
+          type: string
+        id:
+          title: Id
+          type: integer
+        isVerified:
+          title: Isverified
+          type: boolean
+        verificationHost:
+          title: Verificationhost
+          type: string
+        verificationToken:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Verificationtoken
+        verifiedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Verifiedat
+      required:
+      - id
+      - communityId
+      - domain
+      - isVerified
+      - verificationToken
+      - verificationHost
+      - verifiedAt
+      - createdAt
+      title: CommunityDomainDTO
       type: object
     CommunityMembershipDTO:
       description: 'Community membership DTO.
@@ -1954,6 +2457,57 @@ components:
       - access_token
       title: CredentialsBody
       type: object
+    DashboardProviderDTO:
+      description: Provider status card entry.
+      properties:
+        isActive:
+          title: Isactive
+          type: boolean
+        isConnected:
+          title: Isconnected
+          type: boolean
+        name:
+          title: Name
+          type: string
+        providerName:
+          title: Providername
+          type: string
+        status:
+          title: Status
+          type: string
+      required:
+      - name
+      - providerName
+      - status
+      - isConnected
+      - isActive
+      title: DashboardProviderDTO
+      type: object
+    DashboardRequestDTO:
+      description: Recent music request item (UUID/role token only, no raw username
+        PII).
+      properties:
+        artist:
+          title: Artist
+          type: string
+        requestedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requestedat
+        requester:
+          title: Requester
+          type: string
+        title:
+          title: Title
+          type: string
+      required:
+      - title
+      - artist
+      - requester
+      - requestedAt
+      title: DashboardRequestDTO
+      type: object
     DashboardStatsDTO:
       description: Dashboard stats DTO.
       properties:
@@ -1978,6 +2532,52 @@ components:
       - totalMembers
       - adminCount
       title: DashboardStatsDTO
+      type: object
+    DashboardTrackDTO:
+      description: Normalized track entry for now-playing / queue / history views.
+      properties:
+        artist:
+          title: Artist
+          type: string
+        duration:
+          title: Duration
+          type: integer
+        id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Id
+        progress:
+          default: 0
+          title: Progress
+          type: integer
+        provider:
+          default: ''
+          title: Provider
+          type: string
+        status:
+          default: queued
+          title: Status
+          type: string
+        thumbnail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Thumbnail
+        title:
+          title: Title
+          type: string
+        votes:
+          default: 0
+          title: Votes
+          type: integer
+      required:
+      - id
+      - title
+      - artist
+      - duration
+      title: DashboardTrackDTO
       type: object
     DekDTO:
       description: 'Response DTO: a no-secrets summary of one DEK version.'
@@ -2040,6 +2640,50 @@ components:
       - completedAt
       - status
       title: DeletionRequestDTO
+      type: object
+    DependencyDTO:
+      description: Discovered software dependency DTO.
+      properties:
+        file_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: File Path
+        id:
+          title: Id
+          type: integer
+        is_dev:
+          title: Is Dev
+          type: boolean
+        license:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: License
+        name:
+          title: Name
+          type: string
+        repositoryId:
+          title: Repositoryid
+          type: integer
+        type:
+          title: Type
+          type: string
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+      required:
+      - id
+      - repositoryId
+      - name
+      - version
+      - type
+      - file_path
+      - is_dev
+      - license
+      title: DependencyDTO
       type: object
     DestinationTestDTO:
       description: Outcome of `POST .../destinations/<id>/test` -- int enum code +
@@ -2201,6 +2845,142 @@ components:
       - userId
       - status
       title: DsarResultDTO
+      type: object
+    ExecutionDTO:
+      description: Workflow execution record DTO.
+      properties:
+        completedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Completedat
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        durationMs:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Durationms
+        errorMessage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errormessage
+        executionId:
+          title: Executionid
+          type: string
+        executionPath:
+          items:
+            type: string
+          title: Executionpath
+          type: array
+        id:
+          title: Id
+          type: string
+        nodeStates:
+          additionalProperties: true
+          title: Nodestates
+          type: object
+        nodesExecuted:
+          title: Nodesexecuted
+          type: integer
+        startedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Startedat
+        status:
+          title: Status
+          type: string
+        steps:
+          items:
+            $ref: '#/components/schemas/ExecutionStepDTO'
+          title: Steps
+          type: array
+        triggerData:
+          additionalProperties: true
+          title: Triggerdata
+          type: object
+        triggerSource:
+          title: Triggersource
+          type: string
+        variables:
+          additionalProperties: true
+          title: Variables
+          type: object
+        workflowId:
+          title: Workflowid
+          type: string
+      required:
+      - id
+      - executionId
+      - workflowId
+      - status
+      - triggerSource
+      - triggerData
+      - executionPath
+      - nodeStates
+      - variables
+      - nodesExecuted
+      - durationMs
+      - errorMessage
+      - startedAt
+      - completedAt
+      - createdAt
+      title: ExecutionDTO
+      type: object
+    ExecutionStepDTO:
+      description: Per-node execution trace DTO.
+      properties:
+        completedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Completedat
+        duration:
+          title: Duration
+          type: integer
+        errorMessage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Errormessage
+        executionOrder:
+          title: Executionorder
+          type: integer
+        input:
+          title: Input
+        nodeId:
+          title: Nodeid
+          type: string
+        nodeType:
+          title: Nodetype
+          type: string
+        output:
+          title: Output
+        startedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Startedat
+        status:
+          title: Status
+          type: string
+      required:
+      - nodeId
+      - nodeType
+      - status
+      - input
+      - output
+      - duration
+      - executionOrder
+      - errorMessage
+      - startedAt
+      - completedAt
+      title: ExecutionStepDTO
       type: object
     ExportManifestDTO:
       description: What an offline verifier needs to check an export slice (``make
@@ -2416,6 +3196,38 @@ components:
       - timestamp
       title: HealthChecksDTO
       type: object
+    HealthScoreDTO:
+      description: Response payload for `GET .../analytics/health-score`.
+      properties:
+        activeMemberRatio:
+          default: 0.0
+          title: Activememberratio
+          type: number
+        activeMembers:
+          default: 0
+          title: Activemembers
+          type: integer
+        grade:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Grade
+        score:
+          title: Score
+          type: integer
+        status:
+          title: Status
+          type: string
+        totalMembers:
+          default: 0
+          title: Totalmembers
+          type: integer
+      required:
+      - score
+      - status
+      title: HealthScoreDTO
+      type: object
     HistoryEntryDTO:
       description: 'One ledger row, safe for an admin view: actor is a category, never
         an internal id.'
@@ -2554,6 +3366,36 @@ components:
       - linkedAt
       - lastUsed
       title: IdentityDTO
+      type: object
+    IngestServerDTO:
+      description: One selectable ingest endpoint (never contains a stream key).
+      properties:
+        id:
+          title: Id
+          type: string
+        label:
+          title: Label
+          type: string
+        protocol:
+          default: rtmps
+          title: Protocol
+          type: string
+        recommended:
+          default: false
+          title: Recommended
+          type: boolean
+        region:
+          title: Region
+          type: string
+        url:
+          title: Url
+          type: string
+      required:
+      - id
+      - label
+      - region
+      - url
+      title: IngestServerDTO
       type: object
     IngestSourceDTO:
       description: 'A single ingest source on the wire. Never carries any secret/credential
@@ -3031,6 +3873,66 @@ components:
       - avatarUrl
       title: LinkedPlatformDTO
       type: object
+    LinkedServerDTO:
+      description: Linked community server DTO.
+      properties:
+        addedBy:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Addedby
+        addedByUserId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Addedbyuserid
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        id:
+          title: Id
+          type: integer
+        isPrimary:
+          title: Isprimary
+          type: boolean
+        linkType:
+          title: Linktype
+          type: string
+        platform:
+          title: Platform
+          type: string
+        platformServerId:
+          title: Platformserverid
+          type: string
+        platformServerName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Platformservername
+        status:
+          title: Status
+          type: string
+        verifiedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Verifiedat
+      required:
+      - id
+      - platform
+      - platformServerId
+      - platformServerName
+      - linkType
+      - status
+      - isPrimary
+      - addedBy
+      - addedByUserId
+      - verifiedAt
+      - createdAt
+      title: LinkedServerDTO
+      type: object
     LiveActivityEvent:
       description: 'One `live_activity_events` row, shaped to the frozen WebUI JSON
         contract.
@@ -3292,6 +4194,136 @@ components:
       - rotated_at
       title: MediaByokKeyDTO
       type: object
+    MediaUsageHourDTO:
+      description: One hourly usage bucket from `workstream_usage_hourly`.
+      properties:
+        appId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Appid
+        events:
+          title: Events
+          type: integer
+        hostCalls:
+          title: Hostcalls
+          type: integer
+        hour:
+          title: Hour
+          type: string
+        invocations:
+          title: Invocations
+          type: integer
+        mediaMinutes:
+          title: Mediaminutes
+          type: number
+        outboundBytes:
+          title: Outboundbytes
+          type: integer
+        stage:
+          title: Stage
+          type: string
+      required:
+      - hour
+      - stage
+      - appId
+      - events
+      - invocations
+      - hostCalls
+      - outboundBytes
+      - mediaMinutes
+      title: MediaUsageHourDTO
+      type: object
+    MediaUsageSummaryDTO:
+      description: Aggregated media/streaming usage for a community (zeroed when no
+        rows exist).
+      properties:
+        configured:
+          title: Configured
+          type: boolean
+        hourly:
+          items:
+            $ref: '#/components/schemas/MediaUsageHourDTO'
+          title: Hourly
+          type: array
+        provider:
+          title: Provider
+          type: string
+        totalEvents:
+          title: Totalevents
+          type: integer
+        totalHostCalls:
+          title: Totalhostcalls
+          type: integer
+        totalInvocations:
+          title: Totalinvocations
+          type: integer
+        totalMediaMinutes:
+          title: Totalmediaminutes
+          type: number
+        totalOutboundBytes:
+          title: Totaloutboundbytes
+          type: integer
+      required:
+      - configured
+      - provider
+      - totalMediaMinutes
+      - totalHostCalls
+      - totalInvocations
+      - totalEvents
+      - totalOutboundBytes
+      - hourly
+      title: MediaUsageSummaryDTO
+      type: object
+    MemberAnnouncement:
+      description: Member-safe published announcement DTO (UUIDs only, no internal
+        numeric user IDs).
+      properties:
+        announcement_type:
+          title: Announcement Type
+          type: string
+        community_id:
+          title: Community Id
+          type: string
+        content:
+          title: Content
+          type: string
+        created_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Created At
+        created_by_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Created By Name
+        id:
+          title: Id
+          type: string
+        is_pinned:
+          title: Is Pinned
+          type: boolean
+        published_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Published At
+        title:
+          title: Title
+          type: string
+      required:
+      - id
+      - community_id
+      - title
+      - content
+      - announcement_type
+      - is_pinned
+      - created_by_name
+      - created_at
+      - published_at
+      title: MemberAnnouncement
+      type: object
     MemberDTO:
       description: Community member DTO.
       properties:
@@ -3336,6 +4368,46 @@ components:
       - reputation
       - joinedAt
       title: MemberDTO
+      type: object
+    MemberModuleSummaryDTO:
+      description: One activated bundle exposing a member module page.
+      properties:
+        appId:
+          title: Appid
+          type: string
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Icon
+        title:
+          title: Title
+          type: string
+        toolCount:
+          title: Toolcount
+          type: integer
+        version:
+          title: Version
+          type: string
+      required:
+      - appId
+      - version
+      - title
+      - description
+      - icon
+      - category
+      - toolCount
+      title: MemberModuleSummaryDTO
       type: object
     MemberParticipantDTO:
       description: 'A participant as a non-staff member sees them: same fields as
@@ -3498,6 +4570,214 @@ components:
       - status
       - available
       title: MfaMethodState
+      type: object
+    MirrorGroupDetailDTO:
+      description: Detail-view DTO for a mirror group including connected server members.
+      properties:
+        channelType:
+          title: Channeltype
+          type: string
+        communityId:
+          title: Communityid
+          type: string
+        config:
+          additionalProperties: true
+          title: Config
+          type: object
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Createdat
+        description:
+          title: Description
+          type: string
+        id:
+          title: Id
+          type: integer
+        isActive:
+          title: Isactive
+          type: boolean
+        memberCount:
+          default: 0
+          title: Membercount
+          type: integer
+        members:
+          items:
+            $ref: '#/components/schemas/MirrorGroupMemberDTO'
+          title: Members
+          type: array
+        name:
+          title: Name
+          type: string
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Updatedat
+      required:
+      - id
+      - communityId
+      - name
+      - description
+      - isActive
+      - channelType
+      title: MirrorGroupDetailDTO
+      type: object
+    MirrorGroupMemberDTO:
+      description: Wire DTO for one `mirror_group_members` row joined to `community_servers`.
+      properties:
+        communityServerChannelId:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Communityserverchannelid
+        communityServerId:
+          title: Communityserverid
+          type: integer
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Createdat
+        direction:
+          title: Direction
+          type: string
+        id:
+          title: Id
+          type: integer
+        isActive:
+          title: Isactive
+          type: boolean
+        mirrorGroupId:
+          title: Mirrorgroupid
+          type: integer
+        server:
+          $ref: '#/components/schemas/MirrorServerDTO'
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Updatedat
+      required:
+      - id
+      - mirrorGroupId
+      - communityServerId
+      - communityServerChannelId
+      - direction
+      - isActive
+      - server
+      title: MirrorGroupMemberDTO
+      type: object
+    MirrorGroupSummaryDTO:
+      description: List-view DTO for a mirror group (includes member count).
+      properties:
+        channelType:
+          title: Channeltype
+          type: string
+        communityId:
+          title: Communityid
+          type: string
+        config:
+          additionalProperties: true
+          title: Config
+          type: object
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Createdat
+        description:
+          title: Description
+          type: string
+        id:
+          title: Id
+          type: integer
+        isActive:
+          title: Isactive
+          type: boolean
+        memberCount:
+          default: 0
+          title: Membercount
+          type: integer
+        name:
+          title: Name
+          type: string
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Updatedat
+      required:
+      - id
+      - communityId
+      - name
+      - description
+      - isActive
+      - channelType
+      title: MirrorGroupSummaryDTO
+      type: object
+    MirrorServerDTO:
+      description: Minimal server summary nested inside a mirror-group member.
+      properties:
+        id:
+          title: Id
+          type: integer
+        platform:
+          title: Platform
+          type: string
+        platformServerId:
+          title: Platformserverid
+          type: string
+        platformServerName:
+          title: Platformservername
+          type: string
+      required:
+      - id
+      - platform
+      - platformServerId
+      - platformServerName
+      title: MirrorServerDTO
+      type: object
+    ModerationLogEntryDTO:
+      description: One moderation log entry scoped to the community.
+      properties:
+        action:
+          title: Action
+          type: string
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        details:
+          title: Details
+          type: string
+        id:
+          title: Id
+          type: integer
+        status:
+          title: Status
+          type: string
+        userId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Userid
+      required:
+      - id
+      - action
+      - userId
+      - status
+      - details
+      - createdAt
+      title: ModerationLogEntryDTO
       type: object
     ModuleDTO:
       description: Per-community module installation DTO.
@@ -3761,7 +5041,7 @@ components:
       title: Pagination
       type: object
     PaginationDTO:
-      description: Pagination DTO.
+      description: Pagination metadata.
       properties:
         limit:
           title: Limit
@@ -3920,6 +5200,42 @@ components:
       - createdAt
       - lastActivity
       title: PlatformUserDTO
+      type: object
+    PlaybackStateDTO:
+      description: Current persisted playback state from `music_playback_state`.
+      properties:
+        browserSourceActive:
+          title: Browsersourceactive
+          type: boolean
+        isPlaying:
+          title: Isplaying
+          type: boolean
+        platform:
+          title: Platform
+          type: string
+        repeatMode:
+          title: Repeatmode
+          type: string
+        shuffle:
+          title: Shuffle
+          type: boolean
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updatedat
+        volume:
+          title: Volume
+          type: integer
+      required:
+      - platform
+      - isPlaying
+      - volume
+      - shuffle
+      - repeatMode
+      - browserSourceActive
+      - updatedAt
+      title: PlaybackStateDTO
       type: object
     PoolDTO:
       description: One stored pool row.
@@ -4330,6 +5646,47 @@ components:
       - createdAt
       title: PublicCommunityDetailDTO
       type: object
+    PublicProfileDTO:
+      description: Strict PII-safe public profile DTO (UUID, username, displayName,
+        avatar, bio, joined).
+      properties:
+        avatarUrl:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Avatarurl
+        bio:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Bio
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        displayName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Displayname
+        userId:
+          title: Userid
+          type: string
+        username:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Username
+      required:
+      - userId
+      - username
+      - displayName
+      - avatarUrl
+      - bio
+      - createdAt
+      title: PublicProfileDTO
+      type: object
     PublicStatsDTO:
       description: Public stats DTO.
       properties:
@@ -4524,6 +5881,82 @@ components:
       - subscriptionId
       - outcome
       title: ReportItem
+      type: object
+    RepositoryDTO:
+      description: Software repository DTO (never exposes encrypted or plaintext credentials).
+      properties:
+        auto_scan:
+          title: Auto Scan
+          type: boolean
+        branch:
+          title: Branch
+          type: string
+        created_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Created At
+        dependencies:
+          items:
+            $ref: '#/components/schemas/DependencyDTO'
+          title: Dependencies
+          type: array
+        dependency_count:
+          title: Dependency Count
+          type: integer
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Message
+        has_auth:
+          title: Has Auth
+          type: boolean
+        id:
+          title: Id
+          type: integer
+        last_scanned:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Scanned
+        name:
+          title: Name
+          type: string
+        provider:
+          title: Provider
+          type: string
+        scan_interval_hours:
+          title: Scan Interval Hours
+          type: integer
+        status:
+          title: Status
+          type: string
+        updated_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updated At
+        url:
+          title: Url
+          type: string
+      required:
+      - id
+      - provider
+      - url
+      - name
+      - branch
+      - auto_scan
+      - scan_interval_hours
+      - has_auth
+      - status
+      - last_scanned
+      - error_message
+      - dependency_count
+      - dependencies
+      - created_at
+      - updated_at
+      title: RepositoryDTO
       type: object
     ReputationDTO:
       description: FICO-style reputation DTO.
@@ -4773,6 +6206,29 @@ components:
       - compatibleWith
       - incompatibleWith
       title: ResolvedAppDTO
+      type: object
+    RetentionDTO:
+      description: Response payload for `GET .../analytics/retention`.
+      properties:
+        cohorts:
+          items:
+            $ref: '#/components/schemas/CohortRetentionPointDTO'
+          title: Cohorts
+          type: array
+        day1:
+          title: Day1
+          type: number
+        day30:
+          title: Day30
+          type: number
+        day7:
+          title: Day7
+          type: number
+      required:
+      - day1
+      - day7
+      - day30
+      title: RetentionDTO
       type: object
     RewrapDTO:
       description: 'Response DTO: outcome of re-wrapping every DEK version onto a
@@ -5054,6 +6510,72 @@ components:
       - document
       title: SecretBody
       type: object
+    SecurityConfigDTO:
+      description: Wire DTO for `GET/PUT .../security/config`.
+      properties:
+        autoDeleteSpam:
+          title: Autodeletespam
+          type: boolean
+        contentFilterEnabled:
+          title: Contentfilterenabled
+          type: boolean
+        enabledCategories:
+          items:
+            type: string
+          title: Enabledcategories
+          type: array
+        filterAction:
+          title: Filteraction
+          type: string
+        filterCaseSensitive:
+          title: Filtercasesensitive
+          type: boolean
+        spamDetectionEnabled:
+          title: Spamdetectionenabled
+          type: boolean
+        use_default_profanity_list:
+          title: Use Default Profanity List
+          type: boolean
+      required:
+      - spamDetectionEnabled
+      - autoDeleteSpam
+      - contentFilterEnabled
+      - use_default_profanity_list
+      - filterCaseSensitive
+      - filterAction
+      - enabledCategories
+      title: SecurityConfigDTO
+      type: object
+    SecurityWarningDTO:
+      description: One warning record scoped to the community.
+      properties:
+        count:
+          title: Count
+          type: integer
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        id:
+          title: Id
+          type: integer
+        reason:
+          title: Reason
+          type: string
+        userId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Userid
+      required:
+      - id
+      - userId
+      - reason
+      - count
+      - createdAt
+      title: SecurityWarningDTO
+      type: object
     SellerDTO:
       description: Vendor's own seller row (payout/revenue = financial data).
       properties:
@@ -5190,6 +6712,91 @@ components:
       - metadata
       title: Server
       type: object
+    ServerLinkRequestDTO:
+      description: 'Server link request DTO (PII-safe: display name + UUID only, no
+        email).'
+      properties:
+        communityId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Communityid
+        communityName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Communityname
+        communitySlug:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Communityslug
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        id:
+          title: Id
+          type: integer
+        initiatedBy:
+          title: Initiatedby
+          type: string
+        linkType:
+          title: Linktype
+          type: string
+        platform:
+          title: Platform
+          type: string
+        platformServerId:
+          title: Platformserverid
+          type: string
+        platformServerName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Platformservername
+        requestedBy:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requestedby
+        requestedByUserId:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Requestedbyuserid
+        reviewNote:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewnote
+        reviewedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewedat
+        status:
+          title: Status
+          type: string
+      required:
+      - id
+      - communityId
+      - communityName
+      - communitySlug
+      - platform
+      - platformServerId
+      - platformServerName
+      - linkType
+      - status
+      - initiatedBy
+      - reviewNote
+      - requestedBy
+      - requestedByUserId
+      - createdAt
+      - reviewedAt
+      title: ServerLinkRequestDTO
+      type: object
     ServerMemberView:
       description: Response DTO -- member-visible server listing (public-UUID `id`),
         no host/port/creds.
@@ -5237,6 +6844,111 @@ components:
       - is_active
       - metadata
       title: ServerMemberView
+      type: object
+    ServiceDTO:
+      description: Registered microservice DTO.
+      properties:
+        category:
+          title: Category
+          type: string
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        dependencies:
+          items: {}
+          title: Dependencies
+          type: array
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        environment:
+          additionalProperties: true
+          title: Environment
+          type: object
+        healthEndpoint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Healthendpoint
+        id:
+          title: Id
+          type: integer
+        isActive:
+          title: Isactive
+          type: boolean
+        lastChecked:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lastchecked
+        name:
+          title: Name
+          type: string
+        port:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Port
+        protocol:
+          title: Protocol
+          type: string
+        recentEvents:
+          items:
+            additionalProperties: true
+            type: object
+          title: Recentevents
+          type: array
+        responseTime:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Responsetime
+        status:
+          title: Status
+          type: string
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updatedat
+        uptime:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Uptime
+        url:
+          title: Url
+          type: string
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+      required:
+      - id
+      - name
+      - description
+      - category
+      - url
+      - port
+      - protocol
+      - healthEndpoint
+      - status
+      - responseTime
+      - uptime
+      - version
+      - lastChecked
+      - dependencies
+      - environment
+      - recentEvents
+      - isActive
+      - createdAt
+      - updatedAt
+      title: ServiceDTO
       type: object
     SessionDTO:
       description: One login session -- identifiers and timestamps only, never a token
@@ -5349,6 +7061,119 @@ components:
       - channelCreationPolicy
       - config
       title: SettingsDTO
+      type: object
+    ShopItemPublicDTO:
+      description: One loyalty shop item (community id exposed as UUID string).
+      properties:
+        community_id:
+          title: Community Id
+          type: string
+        cost:
+          title: Cost
+          type: integer
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        enabled:
+          title: Enabled
+          type: boolean
+        id:
+          title: Id
+          type: integer
+        name:
+          title: Name
+          type: string
+        requires_mod_approval:
+          title: Requires Mod Approval
+          type: boolean
+        sku:
+          title: Sku
+          type: string
+        stock:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Stock
+      required:
+      - id
+      - community_id
+      - sku
+      - name
+      - description
+      - cost
+      - stock
+      - enabled
+      - requires_mod_approval
+      title: ShopItemPublicDTO
+      type: object
+    ShopRedemptionPublicDTO:
+      description: Admin view of one redemption (tokenized `user_uuid`, never raw
+        platform id).
+      properties:
+        community_id:
+          title: Community Id
+          type: string
+        cost:
+          title: Cost
+          type: integer
+        created_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Created At
+        currency_name:
+          title: Currency Name
+          type: string
+        currency_symbol:
+          title: Currency Symbol
+          type: string
+        fulfilled_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Fulfilled At
+        id:
+          title: Id
+          type: integer
+        item_id:
+          title: Item Id
+          type: integer
+        item_name:
+          title: Item Name
+          type: string
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        platform:
+          title: Platform
+          type: string
+        status:
+          title: Status
+          type: string
+        user_uuid:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Uuid
+      required:
+      - id
+      - community_id
+      - item_id
+      - item_name
+      - platform
+      - user_uuid
+      - cost
+      - status
+      - note
+      - currency_name
+      - currency_symbol
+      - created_at
+      - fulfilled_at
+      title: ShopRedemptionPublicDTO
       type: object
     ShoutoutConfig:
       description: Mirrors `adminController.js`'s `formatShoutoutConfig` field-for-field.
@@ -6117,6 +7942,68 @@ components:
       - thumbnailUrl
       title: StreamDetailsDTO
       type: object
+    StreamPlatformPresetDTO:
+      description: Preset descriptor for one destination platform.
+      properties:
+        display_name:
+          title: Display Name
+          type: string
+        endpoint_mode:
+          title: Endpoint Mode
+          type: string
+        help_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Help Url
+        notes:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Notes
+        oauth_autofill_supported:
+          title: Oauth Autofill Supported
+          type: boolean
+        oauth_configured:
+          title: Oauth Configured
+          type: boolean
+        platform:
+          title: Platform
+          type: string
+        platform_code:
+          title: Platform Code
+          type: integer
+        recommended_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Recommended Url
+        servers:
+          items:
+            $ref: '#/components/schemas/IngestServerDTO'
+          title: Servers
+          type: array
+        source:
+          title: Source
+          type: string
+        url_placeholder:
+          title: Url Placeholder
+          type: string
+      required:
+      - platform
+      - platform_code
+      - display_name
+      - endpoint_mode
+      - oauth_autofill_supported
+      - oauth_configured
+      - recommended_url
+      - url_placeholder
+      - help_url
+      - notes
+      - source
+      - servers
+      title: StreamPlatformPresetDTO
+      type: object
     StreamStatusDTO:
       description: Wire DTO for live status derived from svc-streaming's `streaming_sessions`.
       properties:
@@ -6140,6 +8027,74 @@ components:
       - transcode_applied
       - destinations_enabled
       title: StreamStatusDTO
+      type: object
+    SuspectedBotDTO:
+      description: Wire DTO for one `analytics_suspected_bots` row.
+      properties:
+        aiAnalysis:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Aianalysis
+        behavioralFlags:
+          items: {}
+          title: Behavioralflags
+          type: array
+        confidenceScore:
+          title: Confidencescore
+          type: integer
+        detectionReasons:
+          items: {}
+          title: Detectionreasons
+          type: array
+        firstDetectedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Firstdetectedat
+        id:
+          title: Id
+          type: integer
+        isConfirmedBot:
+          default: false
+          title: Isconfirmedbot
+          type: boolean
+        isFalsePositive:
+          default: false
+          title: Isfalsepositive
+          type: boolean
+        lastActivityAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Lastactivityat
+        platform:
+          title: Platform
+          type: string
+        platformUserId:
+          title: Platformuserid
+          type: string
+        reviewedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Reviewedat
+        username:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Username
+      required:
+      - id
+      - platform
+      - platformUserId
+      - username
+      - confidenceScore
+      title: SuspectedBotDTO
       type: object
     SweepDTO:
       description: Denominators of the sweep.
@@ -6542,12 +8497,26 @@ components:
       description: One admin tool the manifest declares, and whether this caller may
         use it.
       properties:
+        inputSchema:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          title: Inputschema
         kind:
           title: Kind
           type: string
         name:
           title: Name
           type: string
+        outputSchema:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          title: Outputschema
         permitted:
           title: Permitted
           type: boolean
@@ -6796,6 +8765,34 @@ components:
       - username
       title: UserDTO
       type: object
+    UserPageDTO:
+      description: Member module page header/nav metadata.
+      properties:
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        icon:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Icon
+        title:
+          title: Title
+          type: string
+      required:
+      - title
+      - description
+      - icon
+      - category
+      title: UserPageDTO
+      type: object
     UserRequestDTO:
       description: A caller's own request (no admin-only fields).
       properties:
@@ -6846,6 +8843,45 @@ components:
       - completedAt
       title: UserRequestDTO
       type: object
+    UserToolDTO:
+      description: One member-safe tool declared in `user_tools`, with target schemas
+        for UI rendering.
+      properties:
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        inputSchema:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          title: Inputschema
+        kind:
+          title: Kind
+          type: string
+        name:
+          title: Name
+          type: string
+        outputSchema:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          default: null
+          title: Outputschema
+        targetAppId:
+          title: Targetappid
+          type: string
+      required:
+      - name
+      - kind
+      - description
+      - targetAppId
+      title: UserToolDTO
+      type: object
     VendorEntry:
       description: One vendor marketplace (a GitHub org) with its per-repo breakdown.
       properties:
@@ -6869,6 +8905,71 @@ components:
       - count
       - repos
       title: VendorEntry
+      type: object
+    VendorRepoConnectionDTO:
+      description: Wire shape of a vendor-owned GitHub connection (never exposes raw/encrypted
+        tokens).
+      properties:
+        authType:
+          title: Authtype
+          type: string
+        autoClose:
+          title: Autoclose
+          type: boolean
+        defaultLabels:
+          items:
+            type: string
+          title: Defaultlabels
+          type: array
+        id:
+          title: Id
+          type: integer
+        isActive:
+          title: Isactive
+          type: boolean
+        lastSynced:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lastsynced
+        repoName:
+          title: Reponame
+          type: string
+        repoOwner:
+          title: Repoowner
+          type: string
+        status:
+          title: Status
+          type: string
+        syncMode:
+          title: Syncmode
+          type: string
+        tokenMasked:
+          title: Tokenmasked
+          type: string
+        webhookSecret:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Webhooksecret
+        webhookSecretSet:
+          title: Webhooksecretset
+          type: boolean
+      required:
+      - id
+      - repoOwner
+      - repoName
+      - authType
+      - syncMode
+      - defaultLabels
+      - autoClose
+      - status
+      - isActive
+      - tokenMasked
+      - webhookSecretSet
+      - lastSynced
+      title: VendorRepoConnectionDTO
       type: object
     VendorRepoEntry:
       description: One source repo (`org/repo`) inside a vendor marketplace + its
@@ -6933,6 +9034,65 @@ components:
       - id
       title: VendorRequestDTO
       type: object
+    VendorSubmissionSummaryDTO:
+      description: Vendor's own submission summary (no contact PII, payment details,
+        or secrets).
+      properties:
+        adminNotes:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Adminnotes
+        id:
+          title: Id
+          type: string
+        moduleCategory:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Modulecategory
+        moduleDescription:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Moduledescription
+        moduleName:
+          title: Modulename
+          type: string
+        moduleVersion:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Moduleversion
+        rejectionReason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rejectionreason
+        scopeCount:
+          title: Scopecount
+          type: integer
+        status:
+          title: Status
+          type: string
+        submittedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Submittedat
+      required:
+      - id
+      - moduleName
+      - moduleDescription
+      - moduleCategory
+      - moduleVersion
+      - status
+      - rejectionReason
+      - adminNotes
+      - submittedAt
+      - scopeCount
+      title: VendorSubmissionSummaryDTO
+      type: object
     VersionDTO:
       description: 'Response DTO: one version (no key id, fingerprint or value).
 
@@ -6974,6 +9134,74 @@ components:
       - retiredAt
       - verifyUntil
       title: VersionDTO
+      type: object
+    WebhookDTO:
+      description: Workflow webhook DTO (never includes hashed secret).
+      properties:
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        id:
+          title: Id
+          type: string
+        isActive:
+          title: Isactive
+          type: boolean
+        lastTriggeredAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lasttriggeredat
+        rateLimitPerMinute:
+          title: Ratelimitperminute
+          type: integer
+        requireSignature:
+          title: Requiresignature
+          type: boolean
+        secret:
+          anyOf:
+          - type: string
+          - type: 'null'
+          default: null
+          title: Secret
+        secretSet:
+          title: Secretset
+          type: boolean
+        triggerCount:
+          title: Triggercount
+          type: integer
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updatedat
+        webhookToken:
+          title: Webhooktoken
+          type: string
+        webhookUrl:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Webhookurl
+        workflowId:
+          title: Workflowid
+          type: string
+      required:
+      - id
+      - workflowId
+      - webhookToken
+      - webhookUrl
+      - requireSignature
+      - secretSet
+      - isActive
+      - triggerCount
+      - rateLimitPerMinute
+      - lastTriggeredAt
+      - createdAt
+      - updatedAt
+      title: WebhookDTO
       type: object
     WorkItemDTO:
       description: One create (``action`` 1) or delete (``action`` 2). Never carries
@@ -7032,11 +9260,136 @@ components:
       - nonce
       title: WorkItemDTO
       type: object
+    WorkflowDTO:
+      description: Serialized workflow DTO.
+      properties:
+        createdAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Createdat
+        definition:
+          additionalProperties: true
+          title: Definition
+          type: object
+        description:
+          title: Description
+          type: string
+        executionCount:
+          title: Executioncount
+          type: integer
+        failureCount:
+          title: Failurecount
+          type: integer
+        id:
+          title: Id
+          type: string
+        isActive:
+          title: Isactive
+          type: boolean
+        lastExecutedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Lastexecutedat
+        name:
+          title: Name
+          type: string
+        status:
+          title: Status
+          type: string
+        successCount:
+          title: Successcount
+          type: integer
+        triggerCount:
+          title: Triggercount
+          type: integer
+        triggerType:
+          title: Triggertype
+          type: string
+        updatedAt:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updatedat
+        version:
+          title: Version
+          type: integer
+      required:
+      - id
+      - name
+      - description
+      - version
+      - status
+      - isActive
+      - triggerType
+      - triggerCount
+      - definition
+      - executionCount
+      - successCount
+      - failureCount
+      - lastExecutedAt
+      - createdAt
+      - updatedAt
+      title: WorkflowDTO
+      type: object
+    YoutubeCandidateDTO:
+      description: Non-secret YouTube reusable live stream choice sent to the browser
+        picker.
+      properties:
+        id:
+          title: Id
+          type: string
+        server_preview:
+          title: Server Preview
+          type: string
+        title:
+          title: Title
+          type: string
+      required:
+      - id
+      - title
+      - server_preview
+      title: YoutubeCandidateDTO
+      type: object
 info:
   title: hub-api
   version: 0.1.0
 openapi: 3.1.0
 paths:
+  /api/v1/admin/ai-knowledge/health/{community_id}:
+    get:
+      description: ''
+      operationId: get_get_ai_knowledge_health_route
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /api/v1/admin/ai-knowledge/health/<cuuid>`.
+                properties:
+                  health:
+                    anyOf:
+                    - $ref: '#/components/schemas/AIKnowledgeHealth'
+                    - type: 'null'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - health
+                title: AIKnowledgeHealthResponse
+                type: object
+          description: Response DTO for `GET /api/v1/admin/ai-knowledge/health/<cuuid>`.
+      summary: Return real index freshness, helpfulness, and match-rate metrics (`None`
+        if empty).
   /api/v1/admin/ai-knowledge/search:
     post:
       description: ''
@@ -7096,6 +9449,91 @@ paths:
                 type: object
           description: Response body -- Knowledge Search.
       summary: '`aiKnowledgeController.searchKnowledgeBase` -- `POST /api/v1/admin/ai-knowledge/search`.'
+  /api/v1/admin/ai-knowledge/settings/{community_id}:
+    get:
+      description: ''
+      operationId: get_get_ai_knowledge_settings_route
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET/PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`.
+                properties:
+                  settings:
+                    $ref: '#/components/schemas/AIKnowledgeSettings'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - settings
+                title: AIKnowledgeSettingsResponse
+                type: object
+          description: Response DTO for `GET/PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`.
+      summary: Return per-community AI knowledge assistant settings.
+    put:
+      description: ''
+      operationId: put_update_ai_knowledge_settings_route
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`.
+              properties:
+                autoReply:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Autoreply
+                confidenceThreshold:
+                  anyOf:
+                  - type: number
+                  - type: 'null'
+                  default: null
+                  title: Confidencethreshold
+                notifyOnNoMatch:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Notifyonnomatch
+              title: AIKnowledgeSettingsRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET/PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`.
+                properties:
+                  settings:
+                    $ref: '#/components/schemas/AIKnowledgeSettings'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - settings
+                title: AIKnowledgeSettingsResponse
+                type: object
+          description: Response DTO for `GET/PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`.
+      summary: Persist per-community AI knowledge assistant settings.
   /api/v1/admin/ai-knowledge/sources:
     get:
       description: '
@@ -7787,6 +10225,73 @@ paths:
           description: Response body -- AIChatter config envelope.
       summary: '`api.js` `updateAIChatterConfig` -- proxy passthrough, see module
         docstring.'
+  /api/v1/admin/{community_id}/ai-insights:
+    get:
+      description: ''
+      operationId: get_list_ai_insights
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../ai-insights`.
+                properties:
+                  insights:
+                    items:
+                      $ref: '#/components/schemas/AIInsightDTO'
+                    title: Insights
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: AIInsightsListResponse
+                type: object
+          description: Response DTO for `GET .../ai-insights`.
+      summary: List AI insights for a community (empty list when none exist).
+  /api/v1/admin/{community_id}/ai-insights/{insight_id}:
+    get:
+      description: ''
+      operationId: get_get_ai_insight
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: insight_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../ai-insights/<insight_id>`.
+                properties:
+                  insight:
+                    $ref: '#/components/schemas/AIInsightDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - insight
+                title: AIInsightResponse
+                type: object
+          description: Response DTO for `GET .../ai-insights/<insight_id>`.
+      summary: Fetch one AI insight belonging to a community.
   /api/v1/admin/{community_id}/ai/byok-keys:
     get:
       description: ''
@@ -8044,6 +10549,130 @@ paths:
                 type: object
           description: '`GET`/`PUT` `.../ai/config` response.'
       summary: '`PUT /api/v1/admin/<community_id>/ai/config`.'
+  /api/v1/admin/{community_id}/analytics/bad-actors:
+    get:
+      description: ''
+      operationId: get_get_admin_analytics_bad_actors
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../analytics/bad-actors`.
+                properties:
+                  data:
+                    items:
+                      $ref: '#/components/schemas/BadActorDTO'
+                    title: Data
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: BadActorsResponse
+                type: object
+          description: Response DTO for `GET .../analytics/bad-actors`.
+      summary: Return flagged member signals (UUIDs only) from `analytics_fp.member_signals_daily`.
+  /api/v1/admin/{community_id}/analytics/basic:
+    get:
+      description: ''
+      operationId: get_get_admin_analytics_basic
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../analytics/basic`.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BasicAnalyticsDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: BasicAnalyticsResponse
+                type: object
+          description: Response DTO for `GET .../analytics/basic`.
+      summary: Return community basic metrics and daily activity series from Postgres.
+  /api/v1/admin/{community_id}/analytics/health-score:
+    get:
+      description: ''
+      operationId: get_get_admin_analytics_health_score
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../analytics/health-score`.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/HealthScoreDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: HealthScoreResponse
+                type: object
+          description: Response DTO for `GET .../analytics/health-score`.
+      summary: Return community health score from `analytics_bot_scores` or active
+        member ratio.
+  /api/v1/admin/{community_id}/analytics/retention:
+    get:
+      description: ''
+      operationId: get_get_admin_analytics_retention
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../analytics/retention`.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RetentionDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: RetentionResponse
+                type: object
+          description: Response DTO for `GET .../analytics/retention`.
+      summary: Return cohort retention metrics from `analytics_fp.cohort_weekly`.
   /api/v1/admin/{community_id}/announcements:
     get:
       description: ''
@@ -8462,6 +11091,157 @@ paths:
                 type: object
           description: Response DTO for banner endpoints.
       summary: Upload a community banner (moderator+).
+  /api/v1/admin/{community_id}/bot-detection:
+    get:
+      description: ''
+      operationId: get_get_bot_detections
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../bot-detection`.
+                properties:
+                  detections:
+                    items:
+                      $ref: '#/components/schemas/BotDetectionItemDTO'
+                    title: Detections
+                    type: array
+                  pagination:
+                    $ref: '#/components/schemas/PaginationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: BotDetectionsResponse
+                type: object
+          description: Response DTO for `GET .../bot-detection`.
+      summary: List paginated bot-detection results for a community.
+  /api/v1/admin/{community_id}/bot-detection/{result_id}/mark-reviewed:
+    post:
+      description: ''
+      operationId: post_mark_bot_detection_reviewed
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: result_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for review / mark-reviewed mutations.
+                properties:
+                  detection:
+                    $ref: '#/components/schemas/BotDetectionItemDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - detection
+                title: BotDetectionDetailResponse
+                type: object
+          description: Response DTO for review / mark-reviewed mutations.
+      summary: Mark one bot-detection result as reviewed without changing action/notes.
+  /api/v1/admin/{community_id}/bot-detection/{result_id}/review:
+    post:
+      description: ''
+      operationId: post_review_bot_detection
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: result_id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../bot-detection/<result_id>/review`.
+              properties:
+                action:
+                  title: Action
+                  type: string
+                notes:
+                  default: ''
+                  title: Notes
+                  type: string
+              required:
+              - action
+              title: ReviewBotDetectionRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for review / mark-reviewed mutations.
+                properties:
+                  detection:
+                    $ref: '#/components/schemas/BotDetectionItemDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - detection
+                title: BotDetectionDetailResponse
+                type: object
+          description: Response DTO for review / mark-reviewed mutations.
+      summary: Record an admin review action and notes on one bot-detection result.
+  /api/v1/admin/{community_id}/bot-score:
+    get:
+      description: ''
+      operationId: get_get_community_bot_score
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../bot-score`.
+                properties:
+                  botScore:
+                    $ref: '#/components/schemas/BotScoreDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - botScore
+                title: BotScoreResponse
+                type: object
+          description: Response DTO for `GET .../bot-score`.
+      summary: Return the community's stored bot-score snapshot (or `isCalculated=False`).
   /api/v1/admin/{community_id}/browser-sources:
     get:
       description: ''
@@ -9239,6 +12019,160 @@ paths:
                 type: object
           description: Response DTO for connected-platforms.
       summary: Get connected platforms aggregate for a community.
+  /api/v1/admin/{community_id}/domains:
+    get:
+      description: ''
+      operationId: get_list_community_domains
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /api/v1/admin/<cuuid>/domains`.
+                properties:
+                  domains:
+                    items:
+                      $ref: '#/components/schemas/CommunityDomainDTO'
+                    title: Domains
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: DomainsListResponse
+                type: object
+          description: Response DTO for `GET /api/v1/admin/<cuuid>/domains`.
+      summary: List custom domains configured for a community.
+    post:
+      description: ''
+      operationId: post_add_community_domain
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST /api/v1/admin/<cuuid>/domains`.
+              properties:
+                domain:
+                  title: Domain
+                  type: string
+              required:
+              - domain
+              title: AddDomainRequest
+              type: object
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST /api/v1/admin/<cuuid>/domains`.
+                properties:
+                  domain:
+                    $ref: '#/components/schemas/CommunityDomainDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - domain
+                title: DomainResponse
+                type: object
+          description: Response DTO for `POST /api/v1/admin/<cuuid>/domains`.
+      summary: Register a custom domain and generate its `_waddles-verify.<domain>`
+        TXT token.
+  /api/v1/admin/{community_id}/domains/{domain_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_community_domain
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: domain_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `DELETE .../domains/<domain_id>`.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - message
+                title: DomainMessageResponse
+                type: object
+          description: Response DTO for `DELETE .../domains/<domain_id>`.
+      summary: Remove a custom domain from a community.
+  /api/v1/admin/{community_id}/domains/{domain_id}/verify:
+    post:
+      description: ''
+      operationId: post_verify_community_domain
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: domain_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST .../domains/<domain_id>/verify`.
+                properties:
+                  domain:
+                    $ref: '#/components/schemas/CommunityDomainDTO'
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                  verified:
+                    title: Verified
+                    type: boolean
+                required:
+                - success
+                - verified
+                - message
+                - domain
+                title: DomainVerifyResponse
+                type: object
+          description: Response DTO for `POST .../domains/<domain_id>/verify`.
+      summary: Verify domain ownership via real DNS TXT lookup (never fakes verified=True).
   /api/v1/admin/{community_id}/interaction/channels:
     get:
       description: ''
@@ -9947,6 +12881,176 @@ paths:
         default:
           description: Undocumented response
       summary: '`GET /api/v1/admin/<id>/loyalty/leaderboard?limit=`.'
+  /api/v1/admin/{community_id}/loyalty/shop/items:
+    get:
+      description: ''
+      operationId: get_list_shop_items
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../loyalty/shop/items`.
+                properties:
+                  items:
+                    items:
+                      $ref: '#/components/schemas/ShopItemPublicDTO'
+                    title: Items
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - items
+                title: ShopItemListResponse
+                type: object
+          description: Response DTO for `GET .../loyalty/shop/items`.
+      summary: '`GET /api/v1/admin/<id>/loyalty/shop/items` -- list all shop items
+        for admins.'
+    post:
+      description: ''
+      operationId: post_create_shop_item
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST/PUT .../loyalty/shop/items`.
+                properties:
+                  item:
+                    $ref: '#/components/schemas/ShopItemPublicDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - item
+                title: ShopItemResponse
+                type: object
+          description: Response DTO for `POST/PUT .../loyalty/shop/items`.
+      summary: '`POST /api/v1/admin/<id>/loyalty/shop/items` -- create or upsert a
+        shop item by SKU.'
+  /api/v1/admin/{community_id}/loyalty/shop/items/{item_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_shop_item
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: item_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `DELETE .../loyalty/shop/items/<item_id>`.
+                properties:
+                  deleted_id:
+                    title: Deleted Id
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - deleted_id
+                title: ShopDeleteResponse
+                type: object
+          description: Response DTO for `DELETE .../loyalty/shop/items/<item_id>`.
+      summary: '`DELETE /api/v1/admin/<id>/loyalty/shop/items/<item_id>` -- delete
+        an unredeemed item.'
+    put:
+      description: ''
+      operationId: put_update_shop_item
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: item_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST/PUT .../loyalty/shop/items`.
+                properties:
+                  item:
+                    $ref: '#/components/schemas/ShopItemPublicDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - item
+                title: ShopItemResponse
+                type: object
+          description: Response DTO for `POST/PUT .../loyalty/shop/items`.
+      summary: '`PUT /api/v1/admin/<id>/loyalty/shop/items/<item_id>` -- update an
+        existing shop item.'
+  /api/v1/admin/{community_id}/loyalty/shop/redemptions:
+    get:
+      description: ''
+      operationId: get_list_shop_redemptions
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../loyalty/shop/redemptions`.
+                properties:
+                  redemptions:
+                    items:
+                      $ref: '#/components/schemas/ShopRedemptionPublicDTO'
+                    title: Redemptions
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - redemptions
+                title: ShopRedemptionsResponse
+                type: object
+          description: Response DTO for `GET .../loyalty/shop/redemptions`.
+      summary: '`GET /api/v1/admin/<id>/loyalty/shop/redemptions?status=&limit=` --
+        recent redemptions.'
   /api/v1/admin/{community_id}/loyalty/stats:
     get:
       description: ''
@@ -10161,6 +13265,36 @@ paths:
           description: Generic `{success, message}` response.
       summary: '`DELETE .../media/byok-keys/<provider>` -- deactivates; allowed at
         any tier.'
+  /api/v1/admin/{community_id}/media/usage:
+    get:
+      description: ''
+      operationId: get_get_media_usage
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET /api/v1/admin/<community_id>/media/usage`.
+                properties:
+                  success:
+                    title: Success
+                    type: boolean
+                  usage:
+                    $ref: '#/components/schemas/MediaUsageSummaryDTO'
+                required:
+                - success
+                - usage
+                title: MediaUsageResponse
+                type: object
+          description: Response DTO for `GET /api/v1/admin/<community_id>/media/usage`.
+      summary: '`GET .../media/usage` -- real usage summary from `workstream_usage_hourly`.'
   /api/v1/admin/{community_id}/members:
     get:
       description: ''
@@ -10345,6 +13479,399 @@ paths:
                 type: object
           description: Response DTO for message endpoints.
       summary: Update a member's role.
+  /api/v1/admin/{community_id}/mirror-groups:
+    get:
+      description: ''
+      operationId: get_list_mirror_groups
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../mirror-groups`.
+                properties:
+                  groups:
+                    items:
+                      $ref: '#/components/schemas/MirrorGroupSummaryDTO'
+                    title: Groups
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: MirrorGroupsListResponse
+                type: object
+          description: Response DTO for `GET .../mirror-groups`.
+      summary: List mirror groups for a community.
+    post:
+      description: ''
+      operationId: post_create_mirror_group
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../mirror-groups`.
+              properties:
+                channelType:
+                  default: chat
+                  title: Channeltype
+                  type: string
+                config:
+                  additionalProperties: true
+                  title: Config
+                  type: object
+                description:
+                  default: ''
+                  title: Description
+                  type: string
+                name:
+                  title: Name
+                  type: string
+              required:
+              - name
+              title: CreateMirrorGroupRequest
+              type: object
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for single mirror-group endpoints.
+                properties:
+                  group:
+                    $ref: '#/components/schemas/MirrorGroupDetailDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - group
+                title: MirrorGroupResponse
+                type: object
+          description: Response DTO for single mirror-group endpoints.
+      summary: Create a mirror group in a community.
+  /api/v1/admin/{community_id}/mirror-groups/{group_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_mirror_group
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for delete endpoints.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - message
+                title: MirrorGroupMessageResponse
+                type: object
+          description: Response DTO for delete endpoints.
+      summary: Delete a mirror group and all its member bindings.
+    get:
+      description: ''
+      operationId: get_get_mirror_group
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for single mirror-group endpoints.
+                properties:
+                  group:
+                    $ref: '#/components/schemas/MirrorGroupDetailDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - group
+                title: MirrorGroupResponse
+                type: object
+          description: Response DTO for single mirror-group endpoints.
+      summary: Fetch one mirror group and its connected servers.
+    put:
+      description: ''
+      operationId: put_update_mirror_group
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT .../mirror-groups/<group_id>`.
+              properties:
+                channelType:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Channeltype
+                config:
+                  anyOf:
+                  - additionalProperties: true
+                    type: object
+                  - type: 'null'
+                  default: null
+                  title: Config
+                description:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Description
+                isActive:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Isactive
+                name:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Name
+              title: UpdateMirrorGroupRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for single mirror-group endpoints.
+                properties:
+                  group:
+                    $ref: '#/components/schemas/MirrorGroupDetailDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - group
+                title: MirrorGroupResponse
+                type: object
+          description: Response DTO for single mirror-group endpoints.
+      summary: Update a mirror group.
+  /api/v1/admin/{community_id}/mirror-groups/{group_id}/members:
+    post:
+      description: ''
+      operationId: post_add_mirror_group_member
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../mirror-groups/<group_id>/members`.
+              properties:
+                communityServerChannelId:
+                  anyOf:
+                  - type: integer
+                  - type: 'null'
+                  default: null
+                  title: Communityserverchannelid
+                communityServerId:
+                  title: Communityserverid
+                  type: integer
+                direction:
+                  default: bidirectional
+                  title: Direction
+                  type: string
+              required:
+              - communityServerId
+              title: AddMirrorGroupMemberRequest
+              type: object
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for mirror-group member create/update endpoints.
+                properties:
+                  member:
+                    $ref: '#/components/schemas/MirrorGroupMemberDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - member
+                title: MirrorGroupMemberResponse
+                type: object
+          description: Response DTO for mirror-group member create/update endpoints.
+      summary: Attach a community server to a mirror group.
+  /api/v1/admin/{community_id}/mirror-groups/{group_id}/members/{member_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_mirror_group_member
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      - in: path
+        name: member_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for delete endpoints.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - message
+                title: MirrorGroupMessageResponse
+                type: object
+          description: Response DTO for delete endpoints.
+      summary: Remove a server from a mirror group.
+    put:
+      description: ''
+      operationId: put_update_mirror_group_member
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: group_id
+        required: true
+        schema:
+          type: integer
+      - in: path
+        name: member_id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT .../mirror-groups/<group_id>/members/<member_id>`.
+              properties:
+                communityServerChannelId:
+                  anyOf:
+                  - type: integer
+                  - type: 'null'
+                  default: null
+                  title: Communityserverchannelid
+                direction:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Direction
+                isActive:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Isactive
+              title: UpdateMirrorGroupMemberRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for mirror-group member create/update endpoints.
+                properties:
+                  member:
+                    $ref: '#/components/schemas/MirrorGroupMemberDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - member
+                title: MirrorGroupMemberResponse
+                type: object
+          description: Response DTO for mirror-group member create/update endpoints.
+      summary: Update direction, active state, or channel link on a mirror-group member.
   /api/v1/admin/{community_id}/modules:
     get:
       description: ''
@@ -10435,6 +13962,192 @@ paths:
                 type: object
           description: Response DTO for message endpoints.
       summary: Update a community's module configuration.
+  /api/v1/admin/{community_id}/music/dashboard:
+    get:
+      description: ''
+      operationId: get_get_music_dashboard
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../music/dashboard`.
+                properties:
+                  currentTrack:
+                    anyOf:
+                    - $ref: '#/components/schemas/DashboardTrackDTO'
+                    - type: 'null'
+                  defaultRadioStation:
+                    anyOf:
+                    - $ref: '#/components/schemas/RadioStationDTO'
+                    - type: 'null'
+                  history:
+                    items:
+                      $ref: '#/components/schemas/DashboardTrackDTO'
+                    title: History
+                    type: array
+                  isPlaying:
+                    title: Isplaying
+                    type: boolean
+                  mode:
+                    title: Mode
+                    type: string
+                  playbackState:
+                    $ref: '#/components/schemas/PlaybackStateDTO'
+                  providers:
+                    items:
+                      $ref: '#/components/schemas/DashboardProviderDTO'
+                    title: Providers
+                    type: array
+                  queue:
+                    items:
+                      $ref: '#/components/schemas/DashboardTrackDTO'
+                    title: Queue
+                    type: array
+                  radioStationCount:
+                    title: Radiostationcount
+                    type: integer
+                  recentRequests:
+                    items:
+                      $ref: '#/components/schemas/DashboardRequestDTO'
+                    title: Recentrequests
+                    type: array
+                  repeatMode:
+                    title: Repeatmode
+                    type: string
+                  settings:
+                    anyOf:
+                    - $ref: '#/components/schemas/MusicSettingsDTO'
+                    - type: 'null'
+                  shuffle:
+                    title: Shuffle
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  volume:
+                    title: Volume
+                    type: integer
+                required:
+                - success
+                - currentTrack
+                - mode
+                - isPlaying
+                - volume
+                - shuffle
+                - repeatMode
+                - queue
+                - recentRequests
+                - history
+                - providers
+                - settings
+                - radioStationCount
+                - defaultRadioStation
+                - playbackState
+                title: MusicDashboardResponse
+                type: object
+          description: Response DTO for `GET .../music/dashboard`.
+      summary: Aggregate playback state, queue, history, providers, settings, and
+        radio status.
+  /api/v1/admin/{community_id}/music/playback/control:
+    post:
+      description: ''
+      operationId: post_control_music_playback
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../music/playback/control`.
+              properties:
+                action:
+                  title: Action
+                  type: string
+                platform:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Platform
+                repeatMode:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Repeatmode
+                shuffle:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Shuffle
+                volume:
+                  anyOf:
+                  - type: integer
+                  - type: 'null'
+                  default: null
+                  title: Volume
+              required:
+              - action
+              title: PlaybackControlRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST .../music/playback/control`.
+                properties:
+                  action:
+                    title: Action
+                    type: string
+                  currentTrack:
+                    anyOf:
+                    - $ref: '#/components/schemas/DashboardTrackDTO'
+                    - type: 'null'
+                  isPlaying:
+                    title: Isplaying
+                    type: boolean
+                  playbackState:
+                    $ref: '#/components/schemas/PlaybackStateDTO'
+                  repeatMode:
+                    title: Repeatmode
+                    type: string
+                  shuffle:
+                    title: Shuffle
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  volume:
+                    title: Volume
+                    type: integer
+                required:
+                - success
+                - action
+                - isPlaying
+                - volume
+                - shuffle
+                - repeatMode
+                - currentTrack
+                - playbackState
+                title: PlaybackControlResponse
+                type: object
+          description: Response DTO for `POST .../music/playback/control`.
+      summary: Execute a persisted playback action (`play`/`pause`/`skip`/`stop`/`volume`/etc.).
   /api/v1/admin/{community_id}/music/providers:
     get:
       description: ''
@@ -12623,6 +16336,508 @@ paths:
                 type: object
           description: Response DTO for list-roles.
       summary: List the community's roles (priority desc) with member counts (read-only).
+  /api/v1/admin/{community_id}/security/blocked-words:
+    get:
+      description: ''
+      operationId: get_get_blocked_words
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../security/blocked-words`.
+                properties:
+                  data:
+                    items:
+                      $ref: '#/components/schemas/BlockedWordDTO'
+                    title: Data
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: BlockedWordsResponse
+                type: object
+          description: Response DTO for `GET .../security/blocked-words`.
+      summary: List blocked words for a community.
+    post:
+      description: ''
+      operationId: post_add_blocked_word
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../security/blocked-words`.
+              properties:
+                reason:
+                  default: User blocked
+                  title: Reason
+                  type: string
+                word:
+                  title: Word
+                  type: string
+              required:
+              - word
+              title: AddBlockedWordRequest
+              type: object
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for create/update blocked-word endpoints.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BlockedWordDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: BlockedWordResponse
+                type: object
+          description: Response DTO for create/update blocked-word endpoints.
+      summary: Add a blocked word/phrase to a community.
+  /api/v1/admin/{community_id}/security/blocked-words/{word_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_blocked_word
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: word_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for delete endpoints.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - message
+                title: SecurityMessageResponse
+                type: object
+          description: Response DTO for delete endpoints.
+      summary: Remove a blocked word/phrase entry.
+    put:
+      description: ''
+      operationId: put_update_blocked_word
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: word_id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT .../security/blocked-words/<word_id>`.
+              properties:
+                reason:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Reason
+                word:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Word
+              title: UpdateBlockedWordRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for create/update blocked-word endpoints.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/BlockedWordDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: BlockedWordResponse
+                type: object
+          description: Response DTO for create/update blocked-word endpoints.
+      summary: Update a blocked word/phrase entry.
+  /api/v1/admin/{community_id}/security/config:
+    get:
+      description: ''
+      operationId: get_get_security_config
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET/PUT .../security/config`.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SecurityConfigDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: SecurityConfigResponse
+                type: object
+          description: Response DTO for `GET/PUT .../security/config`.
+      summary: Return community security and content-filtering configuration.
+    put:
+      description: ''
+      operationId: put_update_security_config
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `PUT .../security/config`.
+              properties:
+                autoDeleteSpam:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Autodeletespam
+                contentFilterEnabled:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Contentfilterenabled
+                enabledCategories:
+                  anyOf:
+                  - items:
+                      type: string
+                    type: array
+                  - type: 'null'
+                  default: null
+                  title: Enabledcategories
+                filterAction:
+                  anyOf:
+                  - type: string
+                  - type: 'null'
+                  default: null
+                  title: Filteraction
+                filterCaseSensitive:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Filtercasesensitive
+                spamDetectionEnabled:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Spamdetectionenabled
+                use_default_profanity_list:
+                  anyOf:
+                  - type: boolean
+                  - type: 'null'
+                  default: null
+                  title: Use Default Profanity List
+              title: UpdateSecurityConfigRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET/PUT .../security/config`.
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SecurityConfigDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                title: SecurityConfigResponse
+                type: object
+          description: Response DTO for `GET/PUT .../security/config`.
+      summary: Persist community security configuration updates.
+  /api/v1/admin/{community_id}/security/moderation-log:
+    get:
+      description: ''
+      operationId: get_get_moderation_log
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../security/moderation-log`.
+                properties:
+                  data:
+                    items:
+                      $ref: '#/components/schemas/ModerationLogEntryDTO'
+                    title: Data
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: ModerationLogResponse
+                type: object
+          description: Response DTO for `GET .../security/moderation-log`.
+      summary: List community-scoped moderation log entries.
+  /api/v1/admin/{community_id}/security/warnings:
+    get:
+      description: ''
+      operationId: get_get_security_warnings
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../security/warnings`.
+                properties:
+                  data:
+                    items:
+                      $ref: '#/components/schemas/SecurityWarningDTO'
+                    title: Data
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                title: WarningsResponse
+                type: object
+          description: Response DTO for `GET .../security/warnings`.
+      summary: List recent community-scoped warning entries.
+  /api/v1/admin/{community_id}/server-link-requests:
+    get:
+      description: ''
+      operationId: get_list_link_requests
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List server link requests response DTO.
+                properties:
+                  requests:
+                    items:
+                      $ref: '#/components/schemas/ServerLinkRequestDTO'
+                    title: Requests
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - requests
+                title: ServerLinkRequestsResponse
+                type: object
+          description: List server link requests response DTO.
+      summary: List server link requests for a community.
+    post:
+      description: ''
+      operationId: post_create_link_request
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Create a community-initiated server link request.
+  /api/v1/admin/{community_id}/server-link-requests/{request_id}/approve:
+    post:
+      description: ''
+      operationId: post_approve_link_request
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: request_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Approve a pending server link request.
+  /api/v1/admin/{community_id}/server-link-requests/{request_id}/reject:
+    post:
+      description: ''
+      operationId: post_reject_link_request
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: request_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Reject a pending server link request.
+  /api/v1/admin/{community_id}/servers:
+    get:
+      description: ''
+      operationId: get_list_servers
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List linked servers response DTO.
+                properties:
+                  servers:
+                    items:
+                      $ref: '#/components/schemas/LinkedServerDTO'
+                    title: Servers
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - servers
+                title: LinkedServersResponse
+                type: object
+          description: List linked servers response DTO.
+      summary: List servers linked to a community.
+  /api/v1/admin/{community_id}/servers/{server_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_server
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: server_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Remove a linked server.
+    put:
+      description: ''
+      operationId: put_update_server
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: server_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Update a linked server (e.g. set primary).
   /api/v1/admin/{community_id}/settings:
     get:
       description: ''
@@ -13127,6 +17342,150 @@ paths:
           description: Response DTO for destination create / force-cut.
       summary: Add a relay destination; its URL and key are sealed at rest (Free cap
         -> 402).
+  /api/v1/admin/{community_id}/streams/destinations/import/youtube:
+    post:
+      description: ''
+      operationId: post_import_youtube_stream_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST .../streams/destinations/import/youtube`.
+                properties:
+                  candidates:
+                    items:
+                      $ref: '#/components/schemas/YoutubeCandidateDTO'
+                    title: Candidates
+                    type: array
+                  destination:
+                    anyOf:
+                    - $ref: '#/components/schemas/StreamDestinationDTO'
+                    - type: 'null'
+                  selectionToken:
+                    anyOf:
+                    - type: string
+                    - type: 'null'
+                    title: Selectiontoken
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                - selectionToken
+                - candidates
+                title: YoutubeImportResponse
+                type: object
+          description: Response DTO for `POST .../streams/destinations/import/youtube`.
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST .../streams/destinations/import/youtube`.
+                properties:
+                  candidates:
+                    items:
+                      $ref: '#/components/schemas/YoutubeCandidateDTO'
+                    title: Candidates
+                    type: array
+                  destination:
+                    anyOf:
+                    - $ref: '#/components/schemas/StreamDestinationDTO'
+                    - type: 'null'
+                  selectionToken:
+                    anyOf:
+                    - type: string
+                    - type: 'null'
+                    title: Selectiontoken
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                - selectionToken
+                - candidates
+                title: YoutubeImportResponse
+                type: object
+          description: Response DTO for `POST .../streams/destinations/import/youtube`.
+      summary: 1-click import YouTube stream destination from an existing YouTube
+        connection.
+  /api/v1/admin/{community_id}/streams/destinations/oauth/youtube/select:
+    post:
+      description: ''
+      operationId: post_select_youtube_stream_destination
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for destination create / force-cut.
+                properties:
+                  destination:
+                    $ref: '#/components/schemas/StreamDestinationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - destination
+                title: DestinationResponse
+                type: object
+          description: Response DTO for destination create / force-cut.
+      summary: Seal the chosen YouTube reusable stream from an opaque short-TTL selection
+        token.
+  /api/v1/admin/{community_id}/streams/destinations/oauth/{platform}/authorize:
+    post:
+      description: ''
+      operationId: post_authorize_destination_oauth
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: platform
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `POST .../streams/destinations/oauth/<platform>/authorize`.
+                properties:
+                  authorizeUrl:
+                    title: Authorizeurl
+                    type: string
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - authorizeUrl
+                title: OAuthAuthorizeResponse
+                type: object
+          description: Response DTO for `POST .../streams/destinations/oauth/<platform>/authorize`.
+      summary: Start OBS-style one-shot OAuth autofill for Twitch or YouTube (Free-tier
+        eligible).
   /api/v1/admin/{community_id}/streams/destinations/{destination_id}:
     delete:
       description: ''
@@ -13340,6 +17699,43 @@ paths:
           description: Response DTO for create/regenerate -- the ONLY place a plaintext
             stream key is returned.
       summary: Rotate the stream key; the old key stops authorizing immediately.
+  /api/v1/admin/{community_id}/streams/presets:
+    get:
+      description: ''
+      operationId: get_get_stream_presets_route
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../streams/presets`.
+                properties:
+                  platforms:
+                    items:
+                      $ref: '#/components/schemas/StreamPlatformPresetDTO'
+                    title: Platforms
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                  youtube_import_available:
+                    title: Youtube Import Available
+                    type: boolean
+                required:
+                - success
+                - platforms
+                - youtube_import_available
+                title: PresetsResponse
+                type: object
+          description: Response DTO for `GET .../streams/presets`.
+      summary: Return structured ingest-server presets and OAuth autofill availability.
   /api/v1/admin/{community_id}/streams/status:
     get:
       description: ''
@@ -13851,6 +18247,40 @@ paths:
         default:
           description: Undocumented response
       summary: '`PUT /api/v1/admin/<id>/support/tickets/<ticketId>/status`.'
+  /api/v1/admin/{community_id}/suspected-bots:
+    get:
+      description: ''
+      operationId: get_get_suspected_bots
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../suspected-bots`.
+                properties:
+                  pagination:
+                    $ref: '#/components/schemas/PaginationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                  suspectedBots:
+                    items:
+                      $ref: '#/components/schemas/SuspectedBotDTO'
+                    title: Suspectedbots
+                    type: array
+                required:
+                - success
+                title: SuspectedBotsResponse
+                type: object
+          description: Response DTO for `GET .../suspected-bots`.
+      summary: List suspected bot rows from `analytics_suspected_bots`.
   /api/v1/admin/{community_id}/temp-password:
     post:
       description: '
@@ -14005,8 +18435,29 @@ paths:
           format: uuid
           type: string
       responses:
-        default:
-          description: Undocumented response
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List workflows response DTO.
+                properties:
+                  pagination:
+                    $ref: '#/components/schemas/PaginationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                  workflows:
+                    items:
+                      $ref: '#/components/schemas/WorkflowDTO'
+                    title: Workflows
+                    type: array
+                required:
+                - success
+                - workflows
+                - pagination
+                title: WorkflowListResponse
+                type: object
+          description: List workflows response DTO.
       summary: List workflows.
     post:
       description: ''
@@ -14034,9 +18485,37 @@ paths:
           format: uuid
           type: string
       responses:
-        default:
-          description: Undocumented response
-      summary: Validate workflow definition.
+        '200':
+          content:
+            application/json:
+              schema:
+                description: DAG validation response DTO.
+                properties:
+                  errors:
+                    items:
+                      type: string
+                    title: Errors
+                    type: array
+                  isValid:
+                    title: Isvalid
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  warnings:
+                    items:
+                      type: string
+                    title: Warnings
+                    type: array
+                required:
+                - success
+                - isValid
+                - errors
+                - warnings
+                title: ValidationResponse
+                type: object
+          description: DAG validation response DTO.
+      summary: Validate an ad-hoc workflow definition.
   /api/v1/admin/{community_id}/workflows/{workflow_id}:
     delete:
       description: ''
@@ -14073,8 +18552,23 @@ paths:
         schema:
           type: string
       responses:
-        default:
-          description: Undocumented response
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Single workflow response DTO.
+                properties:
+                  success:
+                    title: Success
+                    type: boolean
+                  workflow:
+                    $ref: '#/components/schemas/WorkflowDTO'
+                required:
+                - success
+                - workflow
+                title: WorkflowDetailResponse
+                type: object
+          description: Single workflow response DTO.
       summary: Get workflow.
     put:
       description: ''
@@ -14114,7 +18608,7 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: Execute workflow.
+      summary: Record a manual execution trace over the validated DAG.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/executions:
     get:
       description: ''
@@ -14132,8 +18626,29 @@ paths:
         schema:
           type: string
       responses:
-        default:
-          description: Undocumented response
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List executions response DTO.
+                properties:
+                  executions:
+                    items:
+                      $ref: '#/components/schemas/ExecutionDTO'
+                    title: Executions
+                    type: array
+                  pagination:
+                    $ref: '#/components/schemas/PaginationDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - executions
+                - pagination
+                title: ExecutionListResponse
+                type: object
+          description: List executions response DTO.
       summary: List executions.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/executions/{execution_id}:
     get:
@@ -14157,9 +18672,24 @@ paths:
         schema:
           type: string
       responses:
-        default:
-          description: Undocumented response
-      summary: Get execution.
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Execute workflow response DTO.
+                properties:
+                  execution:
+                    $ref: '#/components/schemas/ExecutionDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - execution
+                title: ExecutionResponse
+                type: object
+          description: Execute workflow response DTO.
+      summary: Get execution detail with per-node trace.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/executions/{execution_id}/cancel:
     post:
       description: ''
@@ -14184,7 +18714,7 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: Cancel execution.
+      summary: Cancel a pending/running execution.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/publish:
     post:
       description: ''
@@ -14204,7 +18734,7 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: Publish workflow.
+      summary: Publish workflow after DAG validation.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/test:
     post:
       description: ''
@@ -14224,7 +18754,76 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: 'Test execute workflow (tier-gated: a test run executes the workflow).'
+      summary: Record a dry-run test execution trace over the validated DAG.
+  /api/v1/admin/{community_id}/workflows/{workflow_id}/unpublish:
+    post:
+      description: ''
+      operationId: post_unpublish_workflow
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: workflow_id
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Unpublish workflow back to draft.
+  /api/v1/admin/{community_id}/workflows/{workflow_id}/validate:
+    post:
+      description: ''
+      operationId: post_validate_saved_workflow
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: workflow_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: DAG validation response DTO.
+                properties:
+                  errors:
+                    items:
+                      type: string
+                    title: Errors
+                    type: array
+                  isValid:
+                    title: Isvalid
+                    type: boolean
+                  success:
+                    title: Success
+                    type: boolean
+                  warnings:
+                    items:
+                      type: string
+                    title: Warnings
+                    type: array
+                required:
+                - success
+                - isValid
+                - errors
+                - warnings
+                title: ValidationResponse
+                type: object
+          description: DAG validation response DTO.
+      summary: Validate a saved workflow (or an override definition supplied in the
+        body).
   /api/v1/admin/{community_id}/workflows/{workflow_id}/webhooks:
     get:
       description: ''
@@ -14242,9 +18841,27 @@ paths:
         schema:
           type: string
       responses:
-        default:
-          description: Undocumented response
-      summary: List webhooks.
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List webhooks response DTO.
+                properties:
+                  success:
+                    title: Success
+                    type: boolean
+                  webhooks:
+                    items:
+                      $ref: '#/components/schemas/WebhookDTO'
+                    title: Webhooks
+                    type: array
+                required:
+                - success
+                - webhooks
+                title: WebhookListResponse
+                type: object
+          description: List webhooks response DTO.
+      summary: List webhooks for a workflow.
     post:
       description: ''
       operationId: post_create_webhook
@@ -14263,7 +18880,7 @@ paths:
       responses:
         default:
           description: Undocumented response
-      summary: Create webhook.
+      summary: Create webhook; returns plaintext secret exactly once.
   /api/v1/admin/{community_id}/workflows/{workflow_id}/webhooks/{webhook_id}:
     delete:
       description: ''
@@ -14289,6 +18906,31 @@ paths:
         default:
           description: Undocumented response
       summary: Delete webhook.
+  /api/v1/admin/{community_id}/workflows/{workflow_id}/webhooks/{webhook_id}/regenerate:
+    post:
+      description: ''
+      operationId: post_regenerate_webhook_secret
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: workflow_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: webhook_id
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Rotate webhook secret; returns plaintext secret exactly once.
   /api/v1/analytics/admin/users/{user_id}/reputation:
     get:
       description: ''
@@ -15074,6 +19716,223 @@ paths:
             the tool `output_schema`.
       summary: 'Paginated bundle data view: `?limit=&cursor=&args=<url-encoded JSON
         object>`.'
+  /api/v1/apps/community/{community_id}/bundles/{app_id}/member:
+    get:
+      description: ''
+      operationId: get_get_member_descriptor
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: app_id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../bundles/<app_id>/member`.
+                properties:
+                  appId:
+                    title: Appid
+                    type: string
+                  publicConfig:
+                    additionalProperties: true
+                    title: Publicconfig
+                    type: object
+                  success:
+                    title: Success
+                    type: boolean
+                  tools:
+                    items:
+                      $ref: '#/components/schemas/UserToolDTO'
+                    title: Tools
+                    type: array
+                  userPage:
+                    anyOf:
+                    - $ref: '#/components/schemas/UserPageDTO'
+                    - type: 'null'
+                  version:
+                    title: Version
+                    type: string
+                required:
+                - success
+                - appId
+                - version
+                - userPage
+                - publicConfig
+                - tools
+                title: MemberDescriptorResponse
+                type: object
+          description: Response DTO for `GET .../bundles/<app_id>/member`.
+      summary: Member descriptor (`userPage`, member-safe `tools`, `publicConfig`)
+        for one bundle.
+  /api/v1/apps/community/{community_id}/bundles/{app_id}/member/actions/{tool_name}:
+    post:
+      description: ''
+      operationId: post_invoke_member_action
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: app_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: tool_name
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: Request DTO for `POST .../admin-actions/<tool>`; `args`
+                is checked against its schema.
+              properties:
+                args:
+                  additionalProperties: true
+                  title: Args
+                  type: object
+              title: ActionRequest
+              type: object
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for admin actions and data views; `result`
+                  matches the tool `output_schema`.
+                properties:
+                  limit:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
+                    default: null
+                    title: Limit
+                  nextCursor:
+                    anyOf:
+                    - type: string
+                    - type: 'null'
+                    default: null
+                    title: Nextcursor
+                  result:
+                    additionalProperties: true
+                    title: Result
+                    type: object
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - result
+                title: ToolResponse
+                type: object
+          description: Response DTO for admin actions and data views; `result` matches
+            the tool `output_schema`.
+      summary: Invoke a manifest-declared member-safe action tool (`user_tools`).
+  /api/v1/apps/community/{community_id}/bundles/{app_id}/member/data/{view_name}:
+    get:
+      description: ''
+      operationId: get_read_member_view
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: app_id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: view_name
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for admin actions and data views; `result`
+                  matches the tool `output_schema`.
+                properties:
+                  limit:
+                    anyOf:
+                    - type: integer
+                    - type: 'null'
+                    default: null
+                    title: Limit
+                  nextCursor:
+                    anyOf:
+                    - type: string
+                    - type: 'null'
+                    default: null
+                    title: Nextcursor
+                  result:
+                    additionalProperties: true
+                    title: Result
+                    type: object
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - result
+                title: ToolResponse
+                type: object
+          description: Response DTO for admin actions and data views; `result` matches
+            the tool `output_schema`.
+      summary: 'Paginated member-safe data view: `?limit=&cursor=&args=<url-encoded
+        JSON object>`.'
+  /api/v1/apps/community/{community_id}/member-modules:
+    get:
+      description: ''
+      operationId: get_list_member_modules
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for `GET .../member-modules`.
+                properties:
+                  modules:
+                    items:
+                      $ref: '#/components/schemas/MemberModuleSummaryDTO'
+                    title: Modules
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - modules
+                title: MemberModulesResponse
+                type: object
+          description: Response DTO for `GET .../member-modules`.
+      summary: List activated bundles exposing `user_tools` or `user_page` for community
+        members.
   /api/v1/apps/community/{community_id}/{app_id}/access-grants:
     get:
       description: ''
@@ -17799,6 +22658,55 @@ paths:
           description: Response DTO for `GET /api/v1/communities/my`.
       summary: '`GET /api/v1/communities/my` -- communities the caller (JWT user or
         CAT) can act on.'
+  /api/v1/communities/server-link-requests:
+    get:
+      description: ''
+      operationId: get_list_my_link_requests
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List server link requests response DTO.
+                properties:
+                  requests:
+                    items:
+                      $ref: '#/components/schemas/ServerLinkRequestDTO'
+                    title: Requests
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - requests
+                title: ServerLinkRequestsResponse
+                type: object
+          description: List server link requests response DTO.
+      summary: List the caller's own server link requests within their tenant.
+    post:
+      description: ''
+      operationId: post_create_my_link_request
+      parameters: []
+      responses:
+        default:
+          description: Undocumented response
+      summary: Submit a member-initiated community link request.
+  /api/v1/communities/server-link-requests/{request_id}:
+    delete:
+      description: ''
+      operationId: delete_cancel_my_link_request
+      parameters:
+      - in: path
+        name: request_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Cancel one of the caller's own pending link requests.
   /api/v1/communities/{community_id}/activity:
     get:
       description: ''
@@ -17833,6 +22741,43 @@ paths:
           description: Activity feed envelope.
       summary: Newest-first member-joined / announcement feed for an active, non-banned
         member.
+  /api/v1/communities/{community_id}/announcements:
+    get:
+      description: ''
+      operationId: get_list_member_route
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for member `GET /api/v1/communities/<id>/announcements`.
+                properties:
+                  data:
+                    items:
+                      $ref: '#/components/schemas/MemberAnnouncement'
+                    title: Data
+                    type: array
+                  pagination:
+                    $ref: '#/components/schemas/AnnouncementPagination'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - data
+                - pagination
+                title: MemberAnnouncementListResponse
+                type: object
+          description: Response DTO for member `GET /api/v1/communities/<id>/announcements`.
+      summary: '`GET /api/v1/communities/<id>/announcements` -- published announcements
+        for members.'
   /api/v1/communities/{community_id}/calendar/event-sync:
     get:
       description: ''
@@ -18651,6 +23596,43 @@ paths:
         default:
           description: Undocumented response
       summary: Join an open community (idempotent); tenant comes from the token only.
+  /api/v1/communities/{community_id}/members/{user_id}/profile:
+    get:
+      description: ''
+      operationId: get_get_community_member_profile
+      parameters:
+      - in: path
+        name: community_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for public and community member profile
+                  endpoints.
+                properties:
+                  profile:
+                    $ref: '#/components/schemas/PublicProfileDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - profile
+                title: PublicProfileResponse
+                type: object
+          description: Response DTO for public and community member profile endpoints.
+      summary: Get a community member's profile (strict PII boundary).
   /api/v1/communities/{community_id}/music:
     get:
       description: ''
@@ -23370,6 +28352,82 @@ paths:
         default:
           description: Undocumented response
       summary: '`PUT /vendor/discount-codes/<id>` -- ownership-checked (IDOR-safe).'
+  /api/v1/marketplace/vendor/github-sync/connections:
+    get:
+      description: ''
+      operationId: get_list_vendor_connections
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for listing vendor GitHub connections.
+                properties:
+                  connections:
+                    items:
+                      $ref: '#/components/schemas/VendorRepoConnectionDTO'
+                    title: Connections
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - connections
+                title: VendorRepoConnectionListResponse
+                type: object
+          description: Response DTO for listing vendor GitHub connections.
+      summary: List the signed-in vendor's GitHub sync connections.
+    post:
+      description: ''
+      operationId: post_create_vendor_connection
+      parameters: []
+      responses:
+        default:
+          description: Undocumented response
+      summary: Create a vendor-owned GitHub sync connection (secret revealed once).
+  /api/v1/marketplace/vendor/github-sync/connections/{connection_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_vendor_connection
+      parameters:
+      - in: path
+        name: connection_id
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Delete a vendor-owned GitHub sync connection.
+    put:
+      description: ''
+      operationId: put_update_vendor_connection
+      parameters:
+      - in: path
+        name: connection_id
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Update a vendor-owned GitHub sync connection.
+  /api/v1/marketplace/vendor/github-sync/connections/{connection_id}/test:
+    post:
+      description: ''
+      operationId: post_test_vendor_connection
+      parameters:
+      - in: path
+        name: connection_id
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: Test a vendor-owned GitHub sync connection against `api.github.com`.
   /api/v1/marketplace/vendor/modules:
     get:
       description: ''
@@ -23584,6 +28642,34 @@ paths:
                 type: object
           description: '`{success, request}` envelope for the vendor-request routes.'
       summary: '`POST /api/v1/marketplace/vendor/request`.'
+  /api/v1/marketplace/vendor/submissions:
+    get:
+      description: ''
+      operationId: get_get_vendor_submissions
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: '`{success, submissions}` envelope for `/marketplace/vendor/submissions`.'
+                properties:
+                  submissions:
+                    items:
+                      $ref: '#/components/schemas/VendorSubmissionSummaryDTO'
+                    title: Submissions
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - submissions
+                title: VendorSubmissionsResponse
+                type: object
+          description: '`{success, submissions}` envelope for `/marketplace/vendor/submissions`.'
+      summary: '`GET /api/v1/marketplace/vendor/submissions` -- scoped to verified
+        caller email + tenant.'
   /api/v1/marketplace/vendors:
     get:
       description: ''
@@ -24783,6 +29869,37 @@ paths:
             the cache).
       summary: Serve the cached landing stats snapshot (refreshed by the 5-minute
         CronJob).
+  /api/v1/public/users/{user_id}/profile:
+    get:
+      description: ''
+      operationId: get_get_public_profile
+      parameters:
+      - in: path
+        name: user_id
+        required: true
+        schema:
+          format: uuid
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Response DTO for public and community member profile
+                  endpoints.
+                properties:
+                  profile:
+                    $ref: '#/components/schemas/PublicProfileDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - profile
+                title: PublicProfileResponse
+                type: object
+          description: Response DTO for public and community member profile endpoints.
+      summary: Get a user's public profile respecting visibility settings.
   /api/v1/public/{tenant_slug}/privacy-requests:
     post:
       description: '
@@ -24968,6 +30085,21 @@ paths:
                 type: object
           description: Response DTO for signup settings.
       summary: Get signup settings (top-level alias -- see this module's docstring).
+  /api/v1/streams/destinations/oauth/{platform}/callback:
+    get:
+      description: ''
+      operationId: get_destination_oauth_callback
+      parameters:
+      - in: path
+        name: platform
+        required: true
+        schema:
+          type: string
+      responses:
+        default:
+          description: Undocumented response
+      summary: PUBLIC callback for one-shot stream-key autofill; CSRF-bound via `__Host-`
+        cookie.
   /api/v1/superadmin/bundles:
     get:
       description: ''
@@ -25580,6 +30712,119 @@ paths:
                 type: object
           description: Response DTO for test platform connection.
       summary: Test platform connection.
+  /api/v1/superadmin/services:
+    get:
+      description: ''
+      operationId: get_list_services
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List services response DTO.
+                properties:
+                  services:
+                    items:
+                      $ref: '#/components/schemas/ServiceDTO'
+                    title: Services
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - services
+                title: ServiceListResponse
+                type: object
+          description: List services response DTO.
+      summary: List all registered microservices.
+    post:
+      description: ''
+      operationId: post_add_service
+      parameters: []
+      responses:
+        default:
+          description: Undocumented response
+      summary: Register a microservice.
+  /api/v1/superadmin/services/refresh-all:
+    post:
+      description: ''
+      operationId: post_refresh_all_services
+      parameters: []
+      responses:
+        default:
+          description: Undocumented response
+      summary: Probe health for all active registered microservices.
+  /api/v1/superadmin/services/{service_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_service
+      parameters:
+      - in: path
+        name: service_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Delete a registered microservice.
+    get:
+      description: ''
+      operationId: get_get_service
+      parameters:
+      - in: path
+        name: service_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Single service response DTO.
+                properties:
+                  service:
+                    $ref: '#/components/schemas/ServiceDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - service
+                title: ServiceResponse
+                type: object
+          description: Single service response DTO.
+      summary: Get a single registered microservice.
+    put:
+      description: ''
+      operationId: put_update_service
+      parameters:
+      - in: path
+        name: service_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Update a registered microservice.
+  /api/v1/superadmin/services/{service_id}/refresh:
+    post:
+      description: ''
+      operationId: post_refresh_service
+      parameters:
+      - in: path
+        name: service_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Probe health for a single registered microservice.
   /api/v1/superadmin/settings:
     get:
       description: ''
@@ -25647,6 +30892,175 @@ paths:
                 type: object
           description: Response DTO for hub settings.
       summary: Update hub settings.
+  /api/v1/superadmin/software/repositories:
+    get:
+      description: ''
+      operationId: get_list_repositories
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: List repositories response DTO.
+                properties:
+                  repositories:
+                    items:
+                      $ref: '#/components/schemas/RepositoryDTO'
+                    title: Repositories
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - repositories
+                title: RepositoryListResponse
+                type: object
+          description: List repositories response DTO.
+      summary: List tracked software repositories.
+    post:
+      description: ''
+      operationId: post_add_repository
+      parameters: []
+      responses:
+        default:
+          description: Undocumented response
+      summary: Register a git repository for dependency discovery.
+  /api/v1/superadmin/software/repositories/test:
+    post:
+      description: ''
+      operationId: post_test_repository_connection
+      parameters: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Repository connection test response DTO.
+                properties:
+                  message:
+                    title: Message
+                    type: string
+                  ok:
+                    title: Ok
+                    type: boolean
+                  statusCode:
+                    title: Statuscode
+                    type: integer
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - ok
+                - statusCode
+                - message
+                title: RepositoryTestResponse
+                type: object
+          description: Repository connection test response DTO.
+      summary: Test reachability of a repository URL.
+  /api/v1/superadmin/software/repositories/{repo_id}:
+    delete:
+      description: ''
+      operationId: delete_delete_repository
+      parameters:
+      - in: path
+        name: repo_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Delete a software repository and its dependencies.
+    get:
+      description: ''
+      operationId: get_get_repository
+      parameters:
+      - in: path
+        name: repo_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Single repository response DTO.
+                properties:
+                  repository:
+                    $ref: '#/components/schemas/RepositoryDTO'
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - repository
+                title: RepositoryResponse
+                type: object
+          description: Single repository response DTO.
+      summary: Get one software repository.
+    put:
+      description: ''
+      operationId: put_update_repository
+      parameters:
+      - in: path
+        name: repo_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Update repository settings.
+  /api/v1/superadmin/software/repositories/{repo_id}/dependencies:
+    get:
+      description: ''
+      operationId: get_get_repository_dependencies
+      parameters:
+      - in: path
+        name: repo_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                description: Repository dependencies response DTO.
+                properties:
+                  dependencies:
+                    items:
+                      $ref: '#/components/schemas/DependencyDTO'
+                    title: Dependencies
+                    type: array
+                  success:
+                    title: Success
+                    type: boolean
+                required:
+                - success
+                - dependencies
+                title: DependencyListResponse
+                type: object
+          description: Repository dependencies response DTO.
+      summary: List discovered dependencies for a repository.
+  /api/v1/superadmin/software/repositories/{repo_id}/scan:
+    post:
+      description: ''
+      operationId: post_scan_repository
+      parameters:
+      - in: path
+        name: repo_id
+        required: true
+        schema:
+          type: integer
+      responses:
+        default:
+          description: Undocumented response
+      summary: Run dependency manifest scan for a repository.
   /api/v1/superadmin/tenants:
     get:
       description: ''

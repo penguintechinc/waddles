@@ -11,20 +11,25 @@ export interface StreamsPanelProps {
 }
 
 /**
- * Live streams for the dashboard. Shows an explicit state for every API outcome: empty
- * (nothing configured, with a connect CTA for admins), plan-gated, unavailable, error, or the grid.
+ * Live streams spotlight for the dashboard. Collapses completely when nobody is live
+ * (instead of rendering an oversized empty banner above the feed), while still surfacing
+ * plan-gated (402), unavailable (503), and error states clearly with retry.
  */
 export function StreamsPanel({ communityId, query, canManage }: StreamsPanelProps) {
+  if (query.isPending) return null;
+  if (!query.isError && (!query.data || query.data.length === 0)) {
+    return null;
+  }
   return (
-    <section className="mb-8" aria-label="Live streams" data-testid="streams-panel">
+    <section className="mb-6" aria-label="Live streams" data-testid="streams-panel">
       <PanelState
         query={query}
         feature="Live streams"
         isEmpty={(streams) => streams.length === 0}
-        emptyTitle="No streams configured for this community"
-        emptyDescription="Live streams show up here once a streaming platform is connected and someone goes live."
+        emptyTitle="Nobody is live right now"
+        emptyDescription="Live streams appear here once someone starts broadcasting."
         {...(canManage ? { emptyAction: { to: `/admin/${communityId}/connections`, label: 'Connect Twitch or Discord' } } : {})}
-        className="py-8"
+        className="py-6"
       >
         {(streams) => (
           <LiveStreamGrid streams={streams} onRefresh={() => void query.refetch()} loading={false} error={null} />

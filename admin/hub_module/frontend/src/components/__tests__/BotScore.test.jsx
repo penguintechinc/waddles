@@ -133,10 +133,11 @@ describe('BotScoreCard', () => {
     expect(screen.queryByText('Upgrade for detailed analysis')).not.toBeInTheDocument();
   });
 
-  it('nudges non-premium communities to upgrade', async () => {
+  it('links to the details page without a tier gate', async () => {
     mount();
-    expect(await screen.findByText('Upgrade for detailed analysis')).toBeInTheDocument();
-    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    const link = await screen.findByRole('link', { name: /View Details/ });
+    expect(link).toHaveAttribute('href', '/admin/5/bot-detection');
+    expect(screen.queryByText('Upgrade for detailed analysis')).not.toBeInTheDocument();
   });
 
   it('shows dashes and no bar when the API reports no data', async () => {

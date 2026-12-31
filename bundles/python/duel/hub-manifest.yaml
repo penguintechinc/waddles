@@ -4,7 +4,7 @@
 schema_version: 2
 app_id: penguintechinc.waddles.duel
 name: Duel Challenge Example Bundle (Python)
-version: 1.0.11
+version: 1.0.12
 module: core
 provider: builtin
 author: github:penguintechinc
@@ -45,3 +45,18 @@ permissions:
   - id: "chat.send:twitch"
     justification: "duel replies to the invoking user/channel via the relay host import (relay.push -> chat.send:twitch)"
 routes_to: []
+community_config_schema:
+  type: object
+  description: Chat duel game (!duel).
+  additionalProperties: false
+  properties:
+    enabled:
+      type: boolean
+      title: Enabled
+      default: true
+    cooldown_seconds:
+      type: integer
+      title: Cooldown (seconds)
+      minimum: 5
+      maximum: 3600
+      default: 30

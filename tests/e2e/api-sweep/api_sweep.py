@@ -198,7 +198,7 @@ def main() -> int:
     ap.add_argument("--allow-old-ids", action="store_true", help="old-prefix hits do not fail the run (pre-cutover baseline)")
     a = ap.parse_args()
 
-    base = os.environ.get("BASE_URL", "https://waddles-alpha.penguintech.cloud:8443")
+    base = os.environ.get("BASE_URL", "https://waddles-alpha.penguintech.cloud")
     email = os.environ.get("HUB_TEST_EMAIL", "")
     pw = os.environ.get("HUB_TEST_PASS") or os.environ.get("INITIAL_ADMIN_PASSWORD", "")
     community = os.environ.get("COMMUNITY_ID", "")  # empty -> discovered after login (never a stale hard-coded id)

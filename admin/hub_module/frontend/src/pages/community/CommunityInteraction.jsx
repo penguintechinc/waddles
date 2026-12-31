@@ -92,7 +92,7 @@ function CommunityInteraction() {
   const renderContent = () => {
     if (!activeChannel) return null;
 
-    switch (activeChannel.channelType) {
+    switch (activeChannel.channel_type ?? activeChannel.channelType) {
       case 'chat':
         return <ChatView channel={{ ...activeChannel, communityId }} socket={socket} degraded={degraded} />;
       case 'forum':

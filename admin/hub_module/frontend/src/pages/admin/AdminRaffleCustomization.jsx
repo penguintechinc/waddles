@@ -1,7 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import api from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 import { onActivate } from '../../components/ui/a11y';
 import {
   SpeakerWaveIcon,
@@ -333,6 +339,7 @@ function AdminRaffleCustomization() {
   const [loading, setLoading] = useState(true);
   const [pageMessage, setPageMessage] = useState(null);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
 
   useEffect(() => {
     console.log('[AdminRaffleCustomization] Mounting', { communityId });
@@ -351,6 +358,7 @@ function AdminRaffleCustomization() {
       }
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       console.error('[AdminRaffleCustomization] Failed to load', { error: err?.message });
       setPageMessage({ type: 'error', text: 'Failed to load raffle customizations' });
     } finally {
@@ -405,6 +413,15 @@ function AdminRaffleCustomization() {
 
   if (gated) {
     return <UpgradeNotice feature="Raffle customization" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Raffle customization"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   if (loading) {

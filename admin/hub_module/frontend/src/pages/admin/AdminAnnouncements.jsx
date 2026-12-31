@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
+import { getErrorMessage } from '../../components/ui/errors';
 import AnnouncementModal from '../../components/AnnouncementModal';
 import BroadcastStatusModal from '../../components/BroadcastStatusModal';
 import {
@@ -26,6 +27,7 @@ export default function AdminAnnouncements() {
   const [totalPages, setTotalPages] = useState(1);
   const [filter, setFilter] = useState('all'); // 'all', 'published', 'draft', 'archived'
   const [showModal, setShowModal] = useState(false);
+  const [modalError, setModalError] = useState(null);
   const [editingAnnouncement, setEditingAnnouncement] = useState(null);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [broadcastAnnouncement, setBroadcastAnnouncement] = useState(null);
@@ -76,17 +78,20 @@ export default function AdminAnnouncements() {
 
   const handleCreate = () => {
     setEditingAnnouncement(null);
+    setModalError(null);
     setShowModal(true);
   };
 
   const handleEdit = (announcement) => {
     setEditingAnnouncement(announcement);
+    setModalError(null);
     setShowModal(true);
   };
 
   const handleSaveAnnouncement = async (data) => {
+    setModalError(null);
     try {
-      setActionLoading({ ...actionLoading, modal: true });
+      setActionLoading((prev) => ({ ...prev, modal: true }));
 
       if (editingAnnouncement) {
         // Update announcement
@@ -103,13 +108,13 @@ export default function AdminAnnouncements() {
       fetchAnnouncements();
       setShowModal(false);
       setEditingAnnouncement(null);
+      setModalError(null);
     } catch (err) {
       console.error('Failed to save announcement:', err);
-      setError(
-        err.response?.data?.error?.message || 'Failed to save announcement'
-      );
+      setModalError(getErrorMessage(err, 'Failed to save announcement'));
+      throw err;
     } finally {
-      setActionLoading({ ...actionLoading, modal: false });
+      setActionLoading((prev) => ({ ...prev, modal: false }));
     }
   };
 
@@ -380,11 +385,13 @@ export default function AdminAnnouncements() {
         isOpen={showModal}
         onClose={() => {
           setShowModal(false);
+          setModalError(null);
           setEditingAnnouncement(null);
         }}
         onSave={handleSaveAnnouncement}
         announcement={editingAnnouncement}
         connectedPlatforms={connectedPlatforms}
+        submitError={modalError}
       />
 
       {/* Broadcast Status Modal */}

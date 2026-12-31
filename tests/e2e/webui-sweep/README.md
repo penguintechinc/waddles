@@ -7,8 +7,8 @@ screenshots of non-clean pages: `/tmp/playwright-waddles`.
 
 ```bash
 export WEBUI_ADMIN_EMAIL=...; read -rs WEBUI_ADMIN_PASSWORD; export WEBUI_ADMIN_PASSWORD
-make webui-sweep BASE_URL=https://waddles-alpha.penguintech.cloud:8443
-make webui-sweep BASE_URL=https://<lb-ip>:8443 HOST_HEADER=waddles-alpha.penguintech.cloud   # internal LB + Host
+make webui-sweep BASE_URL=https://waddles-alpha.penguintech.cloud
+make webui-sweep BASE_URL=https://<lb-ip> HOST_HEADER=waddles-alpha.penguintech.cloud   # internal LB + Host
 # port-forward mode (webui has no /api proxy, so the sweep starts one; localhost only):
 WEBUI_UPSTREAM=https://localhost:18080 API_UPSTREAM=https://localhost:18204 make webui-sweep
 ```

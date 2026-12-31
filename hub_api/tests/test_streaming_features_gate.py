@@ -163,15 +163,17 @@ class TestRtcFeatureGate:
     async def test_call_rooms_blocked_when_flag_off(
         self, client: Any, overlay_db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from tests.conftest import TENANT_SLUG, make_user_token
+        from tests.conftest import TENANT_SLUG, make_user_token, seed_membership
 
         gate = AsyncMock(return_value=False)
         monkeypatch.setattr(calls_module, "feature_enabled", gate)
         monkeypatch.setattr(calls_module, "_require_admin", AsyncMock(return_value=None))
+        cid = seed_community(overlay_db)
+        seed_membership(overlay_db, community_id=cid, user_id=1)
         token = make_user_token(user_id=1, tenant=TENANT_SLUG, scope="streaming.calls:admin")
 
         response = await client.get(
-            f"/api/v1/admin/{public_id(overlay_db, seed_community(overlay_db))}/calls/rooms",
+            f"/api/v1/admin/{public_id(overlay_db, cid)}/calls/rooms",
             headers={"Authorization": f"Bearer {token}"},
         )
 
@@ -233,19 +235,17 @@ class TestOverlaysFeatureGate:
     async def test_get_overlay_blocked_when_flag_off(
         self, client: Any, overlay_db: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from tests.conftest import TENANT_SLUG, make_user_token
+        from tests.conftest import TENANT_SLUG, make_user_token, seed_membership
 
         gate = AsyncMock(return_value=False)
         monkeypatch.setattr(overlay_module, "feature_enabled", gate)
-        monkeypatch.setattr(
-            overlay_module.community_access,
-            "require_community_admin",
-            AsyncMock(return_value=None),
-        )
+        monkeypatch.setattr(overlay_module, "_require_admin", AsyncMock(return_value=1))
+        cid = seed_community(overlay_db)
+        seed_membership(overlay_db, community_id=cid, user_id=1)
         token = make_user_token(user_id=1, tenant=TENANT_SLUG, scope="streaming.overlay:admin")
 
         response = await client.get(
-            f"/api/v1/admin/{public_id(overlay_db, seed_community(overlay_db))}/overlay",
+            f"/api/v1/admin/{public_id(overlay_db, cid)}/overlay",
             headers={"Authorization": f"Bearer {token}"},
         )
 
