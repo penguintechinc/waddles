@@ -116,16 +116,17 @@ describe('communityMembersApi', () => {
 });
 
 describe('communityOverviewApi', () => {
-  it('fills defaults for sparse streams and announcements', async () => {
+  it('fills defaults for sparse streams and member announcements (UUID id)', async () => {
     mockApiGet(() => ({ streams: [{ entityId: 'e1' }] }));
     await expect(fetchLiveStreams('00000002-0000-4000-8000-000000000000')).resolves.toEqual([
       { entityId: 'e1', platform: '', channelName: 'Unknown channel', title: '', game: '', thumbnailUrl: '', viewerCount: 0 },
     ]);
-    const get = mockApiGet(() => ({ data: [{ id: 1, title: 'T' }] }));
+    const annId = '11111111-1111-4111-8111-111111111111';
+    const get = mockApiGet(() => ({ data: [{ id: annId, title: 'T' }] }));
     await expect(fetchPublishedAnnouncements('00000002-0000-4000-8000-000000000000', 5)).resolves.toEqual([
-      { id: 1, title: 'T', content: '', type: 'general', isPinned: false, createdByName: null, createdAt: null },
+      { id: annId, title: 'T', content: '', type: 'general', isPinned: false, createdByName: null, createdAt: null, publishedAt: null },
     ]);
-    expect(get).toHaveBeenCalledWith('/api/v1/admin/00000002-0000-4000-8000-000000000000/announcements', { params: { status: 'published', limit: 5 } });
+    expect(get).toHaveBeenCalledWith('/api/v1/communities/00000002-0000-4000-8000-000000000000/announcements', { params: { limit: 5 } });
   });
 });
 

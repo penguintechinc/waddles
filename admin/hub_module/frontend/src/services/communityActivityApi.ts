@@ -164,28 +164,51 @@ export async function fetchLiveActivity(communityId: string, limit: number): Pro
 }
 
 /** `kind` codes of the recent-activity feed. */
-export const RECENT_ACTIVITY_KIND = { memberJoined: 1, announcement: 2 } as const;
+export const RECENT_ACTIVITY_KIND = { memberJoined: 1, announcement: 2, forumPost: 3 } as const;
 
 /** One entry of the member-facing recent-activity feed. */
 export interface RecentActivityItem {
   kind: number;
   at: string;
+  createdAt: string;
   /** Actor user public_id (UUID), when known. */
   actorId: string | null;
   actorName: string | null;
   title: string | null;
+  excerpt: string | null;
+  isPinned: boolean;
+  announcementType: string | null;
+  channelId: string | null;
+  channelName: string | null;
+  postId: string | null;
+  replyCount: number | null;
+}
+
+function parseOptionalUuid(row: WireRecord, key: string): string | null {
+  const value = readOptString(row, key);
+  if (value !== null && !isCommunityId(value)) {
+    throw new WireShapeError('recent activity[]', `${key} is not a UUID`);
+  }
+  return value;
 }
 
 function parseRecentActivity(raw: unknown): RecentActivityItem {
   const row = expectRecord(raw, 'recent activity[]');
-  const actorId = readOptString(row, 'actorId');
-  if (actorId !== null && !isCommunityId(actorId)) throw new WireShapeError('recent activity[]', 'actorId is not a UUID');
+  const at = readString(row, 'at', 'recent activity[]');
   return {
     kind: readNumber(row, 'kind', 'recent activity[]'),
-    at: readString(row, 'at', 'recent activity[]'),
-    actorId,
+    at,
+    createdAt: readOptString(row, 'createdAt') ?? at,
+    actorId: parseOptionalUuid(row, 'actorId'),
     actorName: readOptString(row, 'actorName'),
     title: readOptString(row, 'title'),
+    excerpt: readOptString(row, 'excerpt'),
+    isPinned: readBool(row, 'isPinned'),
+    announcementType: readOptString(row, 'announcementType'),
+    channelId: parseOptionalUuid(row, 'channelId'),
+    channelName: readOptString(row, 'channelName'),
+    postId: parseOptionalUuid(row, 'postId'),
+    replyCount: readOptNumber(row, 'replyCount'),
   };
 }
 

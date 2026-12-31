@@ -15,11 +15,16 @@ import {
 } from '../services/communityMembersApi';
 import { fetchCommunityRoles, type CommunityRoleOption } from '../services/communityRolesApi';
 import {
+  fetchCommunityProfile,
+  fetchForumChannels,
   fetchLiveStreams,
   fetchPublishedAnnouncements,
   type Announcement,
+  type CommunityProfile,
+  type ForumChannelSummary,
   type LiveStream,
 } from '../services/communityOverviewApi';
+import { fetchRooms, type CallRoom } from '../services/callsApi';
 import { fetchReputationLeaderboard, type ReputationEntry } from '../services/reputationApi';
 
 /** Query keys for the community panels (members, streams, announcements, reputation). */
@@ -27,6 +32,9 @@ export const panelKeys = {
   members: (communityId: string, query: MemberQuery) => ['community', communityId, 'members', query] as const,
   streams: (communityId: string) => ['community', communityId, 'streams'] as const,
   announcements: (communityId: string, limit: number) => ['community', communityId, 'announcements', limit] as const,
+  profile: (communityId: string) => ['community', communityId, 'profile'] as const,
+  forumChannels: (communityId: string) => ['community', communityId, 'forum-channels'] as const,
+  voiceRooms: (communityId: string) => ['community', communityId, 'voice-rooms'] as const,
   reputation: (communityId: string, limit: number) => ['community', communityId, 'reputation-board', limit] as const,
 };
 
@@ -76,12 +84,42 @@ export function useLiveStreams(communityId: string): UseQueryResult<LiveStream[]
   return useQuery({ queryKey: panelKeys.streams(communityId), queryFn: () => fetchLiveStreams(communityId) });
 }
 
-/** Published announcements; the server only allows community admins, so callers gate with `enabled`. */
-export function useAnnouncements(communityId: string, limit: number, enabled: boolean): UseQueryResult<Announcement[]> {
+/** Published announcements for all active community members. */
+export function useAnnouncements(communityId: string, limit: number, enabled = true): UseQueryResult<Announcement[]> {
   return useQuery({
     queryKey: panelKeys.announcements(communityId, limit),
     queryFn: () => fetchPublishedAnnouncements(communityId, limit),
     enabled,
+    retry: false,
+  });
+}
+
+/** Rich public profile (banner, extended about, website, Discord invite, social links). */
+export function useCommunityProfile(communityId: string): UseQueryResult<CommunityProfile> {
+  return useQuery({
+    queryKey: panelKeys.profile(communityId),
+    queryFn: () => fetchCommunityProfile(communityId),
+    enabled: communityId !== '',
+    retry: false,
+  });
+}
+
+/** Active forum channels for the overview quick post composer (fails gracefully). */
+export function useForumChannels(communityId: string): UseQueryResult<ForumChannelSummary[]> {
+  return useQuery({
+    queryKey: panelKeys.forumChannels(communityId),
+    queryFn: () => fetchForumChannels(communityId),
+    enabled: communityId !== '',
+    retry: false,
+  });
+}
+
+/** Active voice / Town Hall rooms (fails gracefully when RTC is disabled or forbidden). */
+export function useActiveVoiceRooms(communityId: string): UseQueryResult<CallRoom[]> {
+  return useQuery({
+    queryKey: panelKeys.voiceRooms(communityId),
+    queryFn: () => fetchRooms('member', communityId),
+    enabled: communityId !== '',
     retry: false,
   });
 }
