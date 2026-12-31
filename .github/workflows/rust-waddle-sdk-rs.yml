@@ -33,7 +33,7 @@ jobs:
       match: ${{ steps.paths.outputs.match }}
     steps:
       - name: Checkout (change classifier only)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -78,7 +78,7 @@ jobs:
         working-directory: bundles/rust/example
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
@@ -96,7 +96,7 @@ jobs:
         run: cargo clippy --target wasm32-wasip2 --all-targets --locked -- -D warnings
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375  # v2.87.12
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786  # v2.91.11
         with:
           tool: cargo-deny@0.20.2
 

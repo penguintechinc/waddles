@@ -32,7 +32,7 @@ jobs:
       match: ${{ steps.paths.outputs.match }}
     steps:
       - name: Checkout (change classifier only)
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -60,7 +60,7 @@ jobs:
         working-directory: sdk/waddle-sdk-js
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v6
         with:
           persist-credentials: false
 
@@ -71,7 +71,7 @@ jobs:
       # rust-svc-process.yml's equivalent job avoids it the same way by not
       # opting into toolchain caching.
       - name: Set up Node.js 26
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '26'
           package-manager-cache: false
@@ -97,7 +97,7 @@ jobs:
       - name: Install wasm-tools 1.259.0 (for the componentize round-trip check)
         id: install-wasm-tools
         continue-on-error: true
-        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375  # v2.87.12
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786  # v2.91.11
         with:
           tool: wasm-tools@1.259.0
 
