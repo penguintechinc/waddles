@@ -5,7 +5,7 @@
  * pageerrors, HTTP >= 400 responses and requestfailed per page.
  *
  * Env (credentials from env only, never args/files):
- *   BASE_URL            target origin (default https://waddles-alpha.penguintech.cloud:8443)
+ *   BASE_URL            target origin (default https://waddles-alpha.penguintech.cloud)
  *   HOST_HEADER         optional Host to present when BASE_URL is an IP/LB: Chromium is told to
  *                       resolve HOST_HEADER's hostname to BASE_URL's IP (Host + SNI preserved)
  *   WEBUI_UPSTREAM / API_UPSTREAM
@@ -283,7 +283,7 @@ function toMarkdown(results, skipped, meta) {
   if (!EMAIL || !PASSWORD) { console.error(`credentials for role '${ROLE}' must be set in env (WEBUI_${ROLE === 'user' ? 'USER' : 'ADMIN'}_EMAIL/_PASSWORD)`); process.exit(2); }
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
-  let base = (process.env.BASE_URL || 'https://waddles-alpha.penguintech.cloud:8443').replace(/\/$/, '');
+  let base = (process.env.BASE_URL || 'https://waddles-alpha.penguintech.cloud').replace(/\/$/, '');
   const args = [];
   let proxy = null;
   if (process.env.WEBUI_UPSTREAM && process.env.API_UPSTREAM) {

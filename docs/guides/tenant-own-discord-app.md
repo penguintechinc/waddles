@@ -122,5 +122,5 @@ Discord only lets a bot manage roles **below** its own role. In **Server Setting
 
 | Environment | Redirect URI to register |
 |---|---|
-| Alpha | `https://waddles-alpha.penguintech.cloud:8443/api/v1/discord/install/callback` |
+| Alpha | `https://waddles-alpha.penguintech.cloud/api/v1/discord/install/callback` |
 | Other | `<identity-callback-base-url>/api/v1/discord/install/callback` (ask your Waddles contact) |

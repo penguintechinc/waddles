@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
+from urllib.parse import urlparse
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -251,7 +252,9 @@ class TestAuthorizeConnection:
 
         assert response.status_code == 200
         body = await response.get_json()
-        assert body["data"]["authorize_url"].startswith("https://accounts.google.com")
+        parsed_authorize_url = urlparse(body["data"]["authorize_url"])
+        assert parsed_authorize_url.scheme == "https"
+        assert parsed_authorize_url.hostname == "accounts.google.com"
         assert captured["redirect_uri"] == f"{CALLBACK_BASE}/api/v1/connections/callback/youtube"
         assert captured["state"] == "state-token-abc"
         assert captured["code_challenge"] is None
