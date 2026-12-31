@@ -346,7 +346,7 @@ class HubAPIConfig:
             ),
             frontend_origin=os.getenv("FRONTEND_ORIGIN", "http://localhost:5173"),
             cookie_consent_version=os.getenv("COOKIE_CONSENT_VERSION", "1.0.0"),
-            overlay_base_url=os.getenv("OVERLAY_BASE_URL", "https://overlay.waddlebot.io"),
+            overlay_base_url=os.getenv("OVERLAY_BASE_URL") or "https://overlay.waddlebot.io",
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             stripe_secret_key=os.getenv("STRIPE_SECRET_KEY", ""),
             stripe_webhook_secret=os.getenv("STRIPE_WEBHOOK_SECRET", ""),

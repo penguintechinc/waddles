@@ -49,7 +49,7 @@ from services import install_state_binding as binding
 from services.community_common import community_in_tenant
 from services.community_public_id import lookup_public_id
 from services.current_user import get_current_user_id
-from services.errors import ApiError, bad_request, conflict, not_found, payment_required
+from services.errors import ApiError, bad_request, conflict, feature_disabled, not_found
 from services.public_ids import (
     UNKNOWN_ID,
     PublicId,
@@ -275,7 +275,7 @@ async def _feature_gate_and_tenant_check(community_id: int) -> tuple[dict[str, o
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_GUILD_PAIRING, tenant=ctx.tenant_slug):
-        return _err(payment_required("Guild pairing requires a Professional plan or higher"))
+        return _err(feature_disabled("Guild pairing is not enabled for this environment"))
     if not community_in_tenant(_dal(), community_id, ctx):
         return _err(not_found("Community not found"))
     return None

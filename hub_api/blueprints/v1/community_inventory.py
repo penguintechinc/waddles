@@ -26,7 +26,7 @@ from quart import Blueprint, current_app, request
 from services.community_common import (
     api_error,
     community_in_tenant,
-    feature_not_enabled,
+    feature_disabled_response,
     get_current_user,
 )
 from services.community_inventory import (
@@ -77,12 +77,12 @@ def _tenant_ok(community_id: int) -> bool:
 
 
 async def _precheck(community_id: int) -> tuple[Any, tuple[dict[str, object], int] | None]:
-    """Feature flag (402) -> tenant<->community (404). Returns `(ctx, denial_or_None)`."""
+    """Feature flag (403) -> tenant<->community (404). Returns `(ctx, denial_or_None)`."""
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_INVENTORY, tenant=ctx.tenant_slug):
-        return ctx, feature_not_enabled(
-            "Community inventory requires a Professional plan or higher"
+        return ctx, feature_disabled_response(
+            "Community inventory is not enabled for this environment"
         )
     if not _tenant_ok(community_id):
         return ctx, api_error("Community not found", status_code=404)

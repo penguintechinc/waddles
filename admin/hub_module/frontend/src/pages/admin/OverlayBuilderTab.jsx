@@ -16,7 +16,13 @@ import {
   SparklesIcon,
 } from '@heroicons/react/24/outline';
 import { adminApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 
 /** Canvas presets; the server derives the same sizes from the stored resolution code. */
 const RESOLUTIONS = {
@@ -46,9 +52,7 @@ function CategoryIcon({ category }) {
 function apiMessage(err, fallback) {
   const status = err?.response?.status;
   if (status === 402) return 'The overlay builder is not enabled for this plan.';
-  const body = err?.response?.data;
-  const text = body?.message || body?.error;
-  if (status && status < 500 && typeof text === 'string' && text) return text;
+  if (status && status < 500) return getErrorMessage(err, fallback);
   return fallback;
 }
 
@@ -101,6 +105,7 @@ export default function OverlayBuilderTab({ communityId }) {
   const [widgets, setWidgets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
@@ -141,6 +146,7 @@ export default function OverlayBuilderTab({ communityId }) {
       setWidgets(widgetsRes?.data?.widgets || []);
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       setError(apiMessage(err, 'Failed to load the overlay scene layout or available widgets.'));
       setLoading(false);
       return;
@@ -339,6 +345,15 @@ export default function OverlayBuilderTab({ communityId }) {
 
   if (gated) {
     return <UpgradeNotice feature="The overlay builder" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="The overlay builder"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   if (loading) {

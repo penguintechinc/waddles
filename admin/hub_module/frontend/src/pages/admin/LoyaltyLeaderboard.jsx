@@ -1,7 +1,13 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 import { FormModalBuilder } from '../../components/FormModal';
 import { getPlatformIcon, getPlatformColor } from '../../utils/platformConfig';
 import { WADDLES_COLORS } from '../../theme/waddlebotTheme';
@@ -29,6 +35,7 @@ function LoyaltyLeaderboard() {
   const [entries, setEntries] = useState([]);
   const [stats, setStats] = useState(null);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState(25);
@@ -59,6 +66,7 @@ function LoyaltyLeaderboard() {
       setConfig(configRes.data.data || null);
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       console.error('[LoyaltyLeaderboard] Load failed', { communityId, status: err.response?.status });
       setMessage({ type: 'error', text: 'Failed to load loyalty data' });
     } finally {
@@ -172,6 +180,10 @@ function LoyaltyLeaderboard() {
 
   if (gated) {
     return <UpgradeNotice feature="Loyalty" />;
+  }
+
+  if (disabledMessage !== null) {
+    return <FeatureDisabledNotice feature="Loyalty" serverMessage={disabledMessage || undefined} />;
   }
 
   return (

@@ -101,7 +101,7 @@ export default function ChannelSidebar({
       )}
 
       {CHANNEL_GROUPS.map(({ label, type, icon: Icon }) => {
-        const group = channels.filter((ch) => ch.channelType === type);
+        const group = channels.filter((ch) => (ch.channel_type ?? ch.channelType) === type);
         if (group.length === 0) return null;
 
         return (

@@ -44,7 +44,9 @@ from quart import Blueprint, current_app, request
 from quart_schema import validate_request
 
 from config import HubAPIConfig
-from services import community_access, overlay_scene_service, overlay_service
+from services import overlay_scene_service, overlay_service
+from services.community_access import require_community_admin as _require_community_member_admin
+from services.community_authz import community_belongs_to_tenant, is_super_admin
 from services.community_public_id import UNKNOWN_COMMUNITY_ID, lookup_public_id
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_dals, reads_from_replica
@@ -56,6 +58,7 @@ from services.overlay_service import (
     OverlayRecord,
     OverlayStats,
 )
+from services.schema import bind_community_authz_tables
 from services.scope_registry import SCOPE_OVERLAY_MANAGE
 
 logger = logging.getLogger(__name__)
@@ -96,12 +99,26 @@ def _err(exc: ApiError) -> tuple[dict[str, object], int]:
 
 
 async def _require_admin(community_id: int) -> int:
-    """Resolve the caller + enforce `require_community_admin`; returns the caller's user id."""
+    """Resolve the caller + enforce super/tenant/community admin; returns the caller's user id."""
     async_dal, dal = _dal()
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101 - tenant_middleware already ran (outermost decorator)
     user_id = get_current_user_id(request)
-    await community_access.require_community_admin(
+    bind_community_authz_tables(dal)
+    if await is_super_admin(async_dal, dal, user_id=user_id):
+        return user_id
+    if await community_belongs_to_tenant(
+        async_dal, dal, community_id=community_id, tenant_id=ctx.tenant_id
+    ):
+        tenant_admin_rows = await async_dal.select_async(
+            dal(
+                (dal.tenant_admins.tenant_id == ctx.tenant_id)
+                & (dal.tenant_admins.user_id == user_id)
+            )
+        )
+        if tenant_admin_rows:
+            return user_id
+    await _require_community_member_admin(
         async_dal,
         dal,
         request,

@@ -112,7 +112,8 @@ class TestDescriptors:
         ).status_code == 403
         entitlements.flag_off("waddles.integrations.provider_connections")
         gated = await client.get("/api/v1/connection-providers", headers=admin_headers(pc_db))
-        assert gated.status_code == 402
+        assert gated.status_code == 403
+        assert (await gated.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
 
 class TestAuthChain:
@@ -262,34 +263,32 @@ class TestAuthChain:
 
 
 class TestFeatureGates:
-    async def test_flag_off_is_a_402_on_every_admin_route(
+    async def test_flag_off_is_a_403_on_every_admin_route(
         self, client: Any, pc_db: Any, entitlements: Entitlements, bot_tokens: Any
     ) -> None:
         entitlements.flag_off("waddles.integrations.provider_connections")
         headers = admin_headers(pc_db)
-        assert (await client.get(_base(pc_db), headers=headers)).status_code == 402
+        assert (await client.get(_base(pc_db), headers=headers)).status_code == 403
         assert (
             await client.post(_base(pc_db), headers=headers, data=_body(bot_tokens))
-        ).status_code == 402
+        ).status_code == 403
         assert (
             await client.get(_base(pc_db) + f"/{UNKNOWN_CONN}", headers=headers)
-        ).status_code == 402
+        ).status_code == 403
         assert (
             await client.patch(_base(pc_db) + f"/{UNKNOWN_CONN}", headers=headers, data="{}")
-        ).status_code == 402
+        ).status_code == 403
         assert (
             await client.delete(_base(pc_db) + f"/{UNKNOWN_CONN}", headers=headers)
-        ).status_code == 402
+        ).status_code == 403
         assert await raw_rows(pc_db, "platform_connections") == []
 
-    async def test_the_free_tier_is_denied_even_with_the_flag_on(
+    async def test_the_free_tier_is_allowed_with_the_flag_on(
         self, client: Any, pc_db: Any, entitlements: Entitlements
     ) -> None:
         entitlements.set_tier("free")
         response = await client.get(_base(pc_db), headers=admin_headers(pc_db))
-        assert response.status_code == 402
-        body = await response.get_json()
-        assert body["error"]["code"] == "FEATURE_NOT_ENABLED"
+        assert response.status_code == 200
 
     async def test_professional_and_enterprise_are_allowed(
         self, client: Any, pc_db: Any, entitlements: Entitlements
@@ -903,8 +902,8 @@ class TestStaticConnectionsApi:
     ) -> None:
         entitlements.flag_off(STATIC_FLAG)
         response = await _create_static_http(static_client, pc_db)
-        assert response.status_code == 402
-        assert (await response.get_json())["error"]["code"] == "FEATURE_NOT_ENABLED"
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
         assert await raw_rows(pc_db, "platform_connections") == []
         # the base feature is still on: listing works and nothing static is advertised
         listing = await static_client.get(
@@ -912,11 +911,11 @@ class TestStaticConnectionsApi:
         )
         assert [p["provider"] for p in (await listing.get_json())["providers"]] == ["twitch"]
 
-    async def test_the_free_tier_cannot_create_a_static_connection(
+    async def test_the_free_tier_can_create_a_static_connection(
         self, static_client: Any, pc_db: Any, entitlements: Entitlements
     ) -> None:
         entitlements.set_tier("free")
-        assert (await _create_static_http(static_client, pc_db)).status_code == 402
+        assert (await _create_static_http(static_client, pc_db)).status_code == 201
 
     async def test_static_connection_secret_never_in_admin_dto_or_list(
         self, static_client: Any, pc_db: Any

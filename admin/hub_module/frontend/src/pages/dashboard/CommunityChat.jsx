@@ -11,7 +11,13 @@ import ChatChannelList from '../../components/chat/ChatChannelList';
 import ChatWindow from '../../components/chat/ChatWindow';
 import ChatInput from '../../components/chat/ChatInput';
 import RealtimeUnavailableBanner from '../../components/chat/RealtimeUnavailableBanner';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 
 export default function CommunityChat() {
   const { id } = useParams();
@@ -25,6 +31,7 @@ export default function CommunityChat() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
 
   // Load channels on mount
   useEffect(() => {
@@ -149,6 +156,7 @@ export default function CommunityChat() {
         .catch((err) => {
           console.error('[CommunityChat] History load failed', { message: err?.message });
           if (isLicensedFeatureError(err)) setGated(true);
+          else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
           setError('Failed to load chat history');
         })
         .finally(() => setLoading(false));
@@ -192,6 +200,15 @@ export default function CommunityChat() {
 
   if (gated) {
     return <UpgradeNotice feature="Community chat" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Community chat"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   return (

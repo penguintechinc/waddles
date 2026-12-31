@@ -83,7 +83,7 @@ from services import oauth_connection_state as state_svc
 from services import oauth_providers as providers_svc
 from services.community_common import community_in_tenant
 from services.current_user import get_current_user_id
-from services.errors import ApiError, bad_request, not_found, payment_required
+from services.errors import ApiError, bad_request, feature_disabled, not_found
 from services.machine_auth import machine_authenticated
 from services.route_guards import community_admin_guard
 
@@ -214,7 +214,7 @@ async def list_connections(community_id: int) -> tuple[dict[str, Any], int]:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_CONNECTIONS, tenant=ctx.tenant_slug):
-        return _err(payment_required("Community connections require a Professional plan or higher"))
+        return _err(feature_disabled("Community connections are not enabled for this environment"))
     if not _tenant_ok(community_id):
         return _err(not_found("Community not found"))
 
@@ -254,7 +254,7 @@ async def authorize_connection(community_id: int, provider: str) -> tuple[dict[s
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_CONNECTIONS, tenant=ctx.tenant_slug):
-        return _err(payment_required("Community connections require a Professional plan or higher"))
+        return _err(feature_disabled("Community connections are not enabled for this environment"))
     if not _tenant_ok(community_id):
         return _err(not_found("Community not found"))
 
@@ -390,7 +390,7 @@ async def delete_connection(community_id: int, provider: str) -> tuple[Any, int]
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_CONNECTIONS, tenant=ctx.tenant_slug):
-        return _err(payment_required("Community connections require a Professional plan or higher"))
+        return _err(feature_disabled("Community connections are not enabled for this environment"))
     if not _tenant_ok(community_id):
         return _err(not_found("Community not found"))
 

@@ -5,6 +5,7 @@ export function describeCallsError(error: unknown): { title: string; message: st
   const err = toCallsError(error);
   switch (err.kind) {
     case 'feature-disabled':
+    case 'deployment-disabled':
       return { title: 'Calls are not enabled for this community', message: err.message };
     case 'unavailable':
       return { title: 'The calls service is unavailable', message: err.message };

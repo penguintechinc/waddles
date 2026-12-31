@@ -43,7 +43,7 @@ from services.community_common import community_in_tenant, is_valid_service_key
 from services.community_public_id import lookup_public_id
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_dals, reads_from_replica
-from services.errors import ApiError, bad_request, not_found
+from services.errors import ApiError, bad_request, feature_disabled, not_found
 from services.pagination import parse_limit
 from services.route_guards import community_admin_guard
 
@@ -134,13 +134,7 @@ async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_LOYALTY, tenant=ctx.tenant_slug):
-        return _err(
-            ApiError(
-                "Community loyalty requires a Professional plan or higher",
-                402,
-                "FEATURE_NOT_ENABLED",
-            )
-        )
+        return _err(feature_disabled("Community loyalty is not enabled for this environment"))
     if not _tenant_ok(community_id):
         return _err(not_found("Community not found"))
 
@@ -385,7 +379,7 @@ async def _require_internal_write_enabled(dal: Any, community_id: int) -> ApiErr
         FEATURE_COMMUNITY_LOYALTY, tenant=tenant_slug, community=community_id, default=True
     )
     if not enabled:
-        return ApiError("Community loyalty is not enabled", 402, "FEATURE_NOT_ENABLED")
+        return feature_disabled("Community loyalty is not enabled for this environment")
     return None
 
 

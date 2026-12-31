@@ -6,7 +6,13 @@ import {
   ArrowPathIcon,
 } from '@heroicons/react/24/outline';
 import { inventoryApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 
 const ITEM_TYPES = ['general', 'equipment', 'resource', 'consumable'];
 
@@ -42,6 +48,7 @@ function AdminInventory() {
   const [showItemModal, setShowItemModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [itemForm, setItemForm] = useState(EMPTY_ITEM_FORM);
   const [itemFormError, setItemFormError] = useState('');
   const [itemFormLoading, setItemFormLoading] = useState(false);
@@ -64,6 +71,7 @@ function AdminInventory() {
       setSummary(summaryRes.data?.summary || { total_items: 0, total_quantity: 0, available_quantity: 0, active_claims: 0 });
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
       console.error('Failed to load inventory items:', err);
       setItemsError('Failed to load inventory items.');
     } finally {
@@ -180,6 +188,15 @@ function AdminInventory() {
 
   if (gated) {
     return <UpgradeNotice feature="Inventory" />;
+  }
+
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Inventory"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
   }
 
   return (

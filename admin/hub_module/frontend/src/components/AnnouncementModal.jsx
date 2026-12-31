@@ -13,6 +13,7 @@ export default function AnnouncementModal({
   onSave,
   announcement,
   connectedPlatforms = [],
+  submitError = null,
 }) {
   // Build fields dynamically based on connected platforms
   const fields = useMemo(() => {
@@ -152,6 +153,7 @@ export default function AnnouncementModal({
       onSubmit={handleSubmit}
       submitButtonText={submitButtonText}
       cancelButtonText="Cancel"
+      submitError={submitError}
       width="lg"
       themeMode="dark"
       colors={WADDLES_COLORS}

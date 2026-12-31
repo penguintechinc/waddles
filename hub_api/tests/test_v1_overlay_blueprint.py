@@ -376,3 +376,56 @@ class TestGetOverlayStats:
         assert len(body["stats"]["daily"]) == 1
         assert body["stats"]["daily"][0]["access_count"] == 2
         assert body["stats"]["daily"][0]["unique_ips"] == 2
+
+
+class TestTenantAdminAndFirstVisitRace:
+    """Tenant admins can manage overlays in their tenant; parallel first GETs never 500."""
+
+    async def test_tenant_admin_allowed_in_own_tenant_denied_cross_tenant(
+        self, client: Any, overlay_db: Any
+    ) -> None:
+        dal = overlay_db.dal
+        tid = dal(dal.tenants.slug == TENANT_SLUG).select().first().id
+        own_cid = seed_community(overlay_db, tenant_slug=TENANT_SLUG, name="own")
+        other_cid = seed_community(overlay_db, tenant_slug=OTHER_TENANT_SLUG, name="other")
+        user_id = 777
+        dal.tenant_admins.insert(tenant_id=tid, user_id=user_id)
+        dal.commit()
+        token = make_user_token(user_id=user_id, scope=SCOPE_ADMIN, tenant=TENANT_SLUG)
+        headers = {"Authorization": f"Bearer {token}"}
+
+        own = await client.get(
+            f"/api/v1/admin/{public_id(overlay_db, own_cid)}/overlay", headers=headers
+        )
+        assert own.status_code == 200
+        other = await client.get(
+            f"/api/v1/admin/{public_id(overlay_db, other_cid)}/overlay", headers=headers
+        )
+        assert other.status_code == 403
+
+    async def test_concurrent_first_get_overlay_and_browser_sources_share_one_key(
+        self, client: Any, overlay_db: Any
+    ) -> None:
+        import asyncio
+
+        headers, cid, _ = _owner_headers(overlay_db)
+        dal = overlay_db.dal
+        dal.executesql("ALTER TABLE communities ADD COLUMN overlay_code TEXT")
+        dal.executesql(
+            "UPDATE communities SET overlay_code = '0123456789abcdef' WHERE id = ?",
+            placeholders=[cid],
+        )
+        dal.commit()
+        pid = public_id(overlay_db, cid)
+        r1, r2 = await asyncio.gather(
+            client.get(f"/api/v1/admin/{pid}/overlay", headers=headers),
+            client.get(f"/api/v1/admin/{pid}/browser-sources", headers=headers),
+        )
+        assert r1.status_code == 200
+        assert r2.status_code == 200
+        key = (await r1.get_json())["overlay"]["overlay_key"]
+        sources = (await r2.get_json())["sources"]
+        assert all(key in s["url"] for s in sources)
+        assert (
+            overlay_db.dal(overlay_db.dal.community_overlay_tokens.community_id == cid).count() == 1
+        )

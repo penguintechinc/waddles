@@ -249,7 +249,9 @@ class TestAuthorize:
             await _authorize(yt_client, yt_db, community_id=yt_db.seed.second_community_id)
         ).status_code == 200
         entitlements.flag_off("waddles.integrations.provider_connections")
-        assert (await _authorize(yt_client, yt_db)).status_code == 402
+        gated = await _authorize(yt_client, yt_db)
+        assert gated.status_code == 403
+        assert (await gated.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
 
 class TestCallback:

@@ -9,7 +9,7 @@ import BotScoreBadge from './BotScoreBadge';
  * BotScoreCard Component
  * Displays detailed bot score stats in a dashboard card
  */
-function BotScoreCard({ communityId, isPremium = false }) {
+function BotScoreCard({ communityId }) {
   const [botScore, setBotScore] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -149,19 +149,13 @@ function BotScoreCard({ communityId, isPremium = false }) {
 
       {/* Footer */}
       <div className="pt-3 border-t border-navy-700">
-        {isPremium ? (
-          <Link
-            to={`/admin/${communityId}/bot-detection`}
-            className="flex items-center justify-between text-sm text-sky-400 hover:text-sky-300 transition-colors group"
-          >
-            <span>View Details</span>
-            <ArrowRightIcon className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-          </Link>
-        ) : (
-          <div className="text-sm text-navy-400">
-            Upgrade for detailed analysis
-          </div>
-        )}
+        <Link
+          to={`/admin/${communityId}/bot-detection`}
+          className="flex items-center justify-between text-sm text-sky-400 hover:text-sky-300 transition-colors group"
+        >
+          <span>View Details</span>
+          <ArrowRightIcon className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+        </Link>
       </div>
     </div>
   );

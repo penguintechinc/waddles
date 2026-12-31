@@ -259,13 +259,15 @@ describe('AdminAnnouncements create and edit', () => {
 
   it.each([
     ['the server message', failure('title taken'), 'title taken'],
-    ['a generic fallback', new Error('x'), 'Failed to save announcement'],
-  ])('shows %s when saving fails', async (_label, err, text) => {
+    ['the Error message', new Error('network down'), 'network down'],
+    ['a generic fallback', {}, 'Failed to save announcement'],
+  ])('keeps the modal open and shows %s when saving fails', async (_label, err, text) => {
     adminApi.createAnnouncement.mockRejectedValue(err);
     await loaded();
     fireEvent.click(screen.getByRole('button', { name: /Create Announcement/ }));
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create Announcement' }));
-    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    expect(screen.getByRole('dialog', { name: 'Create Announcement' })).toBeInTheDocument();
   });
 });
 

@@ -54,7 +54,9 @@ data:
   LOG_LEVEL: {{ .Values.global.logLevel | quote }}
   NODE_ENV: {{ .Values.global.nodeEnv | quote }}
   DEPLOYMENT_TIER: {{ .Values.global.deploymentTier | quote }}
+  {{- if .Values.global.overlayBaseUrl }}
   OVERLAY_BASE_URL: {{ .Values.global.overlayBaseUrl | quote }}
+  {{- end }}
 
   # PostgreSQL Init Configuration
   POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
