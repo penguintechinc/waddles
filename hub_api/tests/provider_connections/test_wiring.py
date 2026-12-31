@@ -45,16 +45,11 @@ def test_the_universal_read_wildcard_can_never_satisfy_the_scope() -> None:
     assert _scope_covers(CORE_SCOPE, CORE_SCOPE)
 
 
-def test_the_feature_is_a_professional_tier_licensed_contract() -> None:
-    """The licence catalog marks the feature Professional.
-
-    hub-api sees only the static catalog (the ``*_module`` contract packages are not installed in
-    its image); ``libs/flask_core`` ``TestCatalogMatchesContracts`` and
-    ``libs/core_platform_module`` pin the catalog <-> contract agreement.
-    """
-    assert FEATURE_MIN_TIERS[bp.FEATURE_PROVIDER_CONNECTIONS] == "professional"
+def test_the_feature_is_a_free_tier_flagged_contract() -> None:
+    """Provider connections are free-tier (flag-gated, not paywalled in ``tier_catalog``)."""
+    assert bp.FEATURE_PROVIDER_CONNECTIONS not in FEATURE_MIN_TIERS
     client = get_entitlement_client()
-    assert client.required_tier(bp.FEATURE_PROVIDER_CONNECTIONS) == "professional"
+    assert client.required_tier(bp.FEATURE_PROVIDER_CONNECTIONS) == "free"
 
 
 async def test_routes_are_discovered_by_the_real_app_factory() -> None:

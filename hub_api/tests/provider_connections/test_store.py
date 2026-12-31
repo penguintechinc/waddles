@@ -545,14 +545,13 @@ class TestStaticServiceHardening:
         entitlements.flag_off("waddles.integrations.provider_connections")  # unrelated flag
         assert await raw_rows(pc_db, "platform_connections") == []
 
-    async def test_the_free_tier_is_refused_by_the_service(
+    async def test_the_free_tier_is_allowed_by_the_service(
         self, pc_static_service: ProviderConnectionService, pc_db: Any, entitlements: Any
     ) -> None:
-        from services.provider_connections.errors import FeatureNotEnabled
-
         entitlements.set_tier("free")
-        with pytest.raises(FeatureNotEnabled):
-            await create_static(pc_static_service, pc_db)
+        await create_static(pc_static_service, pc_db)
+        rows = await raw_rows(pc_db, "platform_connections")
+        assert len(rows) == 1 and rows[0]["platform"] == "external_http"
 
     async def test_the_stored_url_is_the_canonical_form(
         self, pc_static_service: ProviderConnectionService, pc_db: Any

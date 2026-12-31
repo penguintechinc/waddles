@@ -1,9 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
-import { useAuth } from '../../contexts/AuthContext';
-import TierLocked from '../../components/TierLocked';
-import { TIER } from '../../services/communityTierConstants';
 import BotScoreBadge from '../../components/BotScoreBadge';
 import { ShieldCheckIcon, ExclamationTriangleIcon, UserGroupIcon, ClockIcon } from '@heroicons/react/24/outline';
 import { FormModalBuilder } from '../../components/FormModal';
@@ -25,7 +22,6 @@ const RECOMMENDED_ACTIONS = [
 
 function AdminBotDetection() {
   const { communityId } = useParams();
-  const { communityTier } = useAuth();
   const [detections, setDetections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -38,9 +34,6 @@ function AdminBotDetection() {
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [botScore, setBotScore] = useState(null);
   const [botScoreLoading, setBotScoreLoading] = useState(true);
-  // UX hint only: the server's tier gates are authoritative (an ungated client still gets 402/403).
-  const tier = communityTier(communityId);
-  const isPremium = tier >= TIER.premium;
 
   useEffect(() => {
     fetchDetections();
@@ -154,17 +147,12 @@ function AdminBotDetection() {
     setPage(1);
   }
 
-  if (!isPremium) {
-    return <TierLocked feature="Bot Detection" requiredTier={TIER.premium} currentTier={tier} />;
-  }
-
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-sky-100">Bot Detection</h1>
-            <span className="badge badge-gold text-xs">Premium</span>
             {botScore?.isCalculated && (
               <BotScoreBadge
                 grade={botScore.grade}
@@ -466,7 +454,7 @@ function AdminBotDetection() {
             </div>
 
             {/* Detection Signals */}
-            {isPremium && selectedDetection.signals ? (
+            {selectedDetection.signals && (
               <div className="mb-6">
                 <h3 className="text-sm font-semibold text-sky-100 mb-3">Detection Signals</h3>
                 <div className="space-y-2">
@@ -480,12 +468,6 @@ function AdminBotDetection() {
                       </span>
                     </div>
                   ))}
-                </div>
-              </div>
-            ) : (
-              <div className="mb-6 p-4 bg-navy-800 rounded-lg">
-                <div className="text-sm text-navy-400">
-                  Detection signals summary available for premium users
                 </div>
               </div>
             )}

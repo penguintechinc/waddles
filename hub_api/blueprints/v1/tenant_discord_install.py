@@ -123,10 +123,13 @@ async def start_install() -> AuthorizeUrlResponse | tuple[dict[str, object], int
     if ctx is None:
         return _err(unauthorized("tenant context missing"))
     if not await feature_enabled(FEATURE_TENANT_DISCORD_INSTALL, tenant=ctx.tenant_slug):
-        return {
-            "success": False,
-            "error": "Discord bot-install requires a Professional plan or higher",
-        }, 402
+        return _err(
+            ApiError(
+                "Discord bot-install is not enabled for this environment",
+                403,
+                "FEATURE_DISABLED",
+            )
+        )
     if ctx.is_default:
         return _err(bad_request("the global tenant cannot install its own Discord app"))
 

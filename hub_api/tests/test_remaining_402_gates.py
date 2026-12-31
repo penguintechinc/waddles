@@ -32,31 +32,39 @@ CUSTOMER_HOST = "customer.example.com"
 
 VALUES = Path(__file__).resolve().parents[2] / "k8s/helm/waddlebot/values-dal2alpha.yaml"
 
-#: (blueprint, flag, path, scope) -- the endpoints whose 402 body/bypass this PR pins.
+#: (blueprint, flag, path, scope, flag_off_status, flag_off_code)
 ENDPOINTS = [
     (
         chat_bp,
         "waddles.community.chat",
         "/api/v1/community/{community_id}/chat/history",
         "community.chat:read",
+        402,
+        "FEATURE_NOT_ENABLED",
     ),
     (
         interaction_admin_bp,
         "waddles.community.interactions",
         "/api/v1/admin/{community_id}/interaction/channels",
         "users:admin",
+        402,
+        "FEATURE_NOT_ENABLED",
     ),
     (
         inventory_bp,
         "waddles.community.inventory",
         "/api/v1/admin/{community_id}/inventory/items",
         "community.inventory:read",
+        403,
+        "FEATURE_DISABLED",
     ),
     (
         raffle_bp,
         "waddles.community.raffles",
         "/api/v1/admin/{community_id}/raffle-customization",
         "community.raffle:read",
+        403,
+        "FEATURE_DISABLED",
     ),
 ]
 
@@ -153,7 +161,11 @@ def _app(bp: Any, dal: Any) -> Quart:
     return app
 
 
-@pytest.mark.parametrize(("bp", "flag", "path", "scope"), ENDPOINTS, ids=[e[1] for e in ENDPOINTS])
+@pytest.mark.parametrize(
+    ("bp", "flag", "path", "scope", "flag_off_status", "flag_off_code"),
+    ENDPOINTS,
+    ids=[e[1] for e in ENDPOINTS],
+)
 async def test_bypass_domain_passes_and_free_tenant_elsewhere_gets_standard_402(
     community_db: Any,
     auth_headers: Any,
@@ -162,6 +174,8 @@ async def test_bypass_domain_passes_and_free_tenant_elsewhere_gets_standard_402(
     flag: str,
     path: str,
     scope: str,
+    flag_off_status: int,
+    flag_off_code: str,
 ) -> None:
     """Alpha host (with :port) passes the tier gate; a Free tenant on a customer host is refused."""
     dal, community_id = community_db
@@ -189,8 +203,8 @@ async def test_bypass_domain_passes_and_free_tenant_elsewhere_gets_standard_402(
 
     entitlement_client(False)  # the flag gate is never skipped, even on a bypass domain
     off = await client.get(url, headers=hdrs(ALPHA_HOST))
-    assert off.status_code == 402
-    assert (await off.get_json())["error"]["code"] == "FEATURE_NOT_ENABLED"
+    assert off.status_code == flag_off_status
+    assert (await off.get_json())["error"]["code"] == flag_off_code
 
 
 def test_alpha_flag_baselines_cover_free_flags_and_never_licensed_ones() -> None:

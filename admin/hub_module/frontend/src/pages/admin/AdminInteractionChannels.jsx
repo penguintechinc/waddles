@@ -12,7 +12,13 @@ import {
   ChevronUpIcon,
 } from '@heroicons/react/24/outline';
 import { interactionApi, channelPermissionsApi, rolesApi, adminApi } from '../../services/api';
-import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import {
+  FeatureDisabledNotice,
+  UpgradeNotice,
+  getErrorMessage,
+  isFeatureDisabledError,
+  isLicensedFeatureError,
+} from '../../components/ui';
 
 const CHANNEL_TYPES = [
   { value: 'chat', label: 'Chat' },
@@ -38,12 +44,7 @@ const EMPTY_FORM = {
   description: '',
   sort_order: 0,
   allow_ad_hoc_voice: false,
-  has_chat: true,
-  has_voice: false,
-  has_video: false,
   is_broadcast: false,
-  is_temporary: false,
-  temp_duration_minutes: 60,
 };
 
 const PERMISSION_SCOPES = [
@@ -77,6 +78,7 @@ function ChannelTypeBadge({ type }) {
 function ChannelPermissions({ communityId, channelId }) {
   const [roles, setRoles] = useState([]);
   const [overrides, setOverrides] = useState({});
+  const [overrideScopes, setOverrideScopes] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -92,11 +94,29 @@ function ChannelPermissions({ communityId, channelId }) {
       const rawRoles = rolesRes.data?.roles ?? [];
       rawRoles.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
       setRoles(rawRoles);
-      // overrides: { roleId: { scope: 'grant'|'deny'|null } }
-      const raw = permsRes.data?.overrides ?? {};
-      setOverrides(raw);
+      // Backend returns array: [{ community_role_id, grant_scopes, deny_scopes, scope }]
+      const raw = permsRes.data?.overrides ?? [];
+      const grid = {};
+      const scopesByRole = {};
+      if (Array.isArray(raw)) {
+        for (const row of raw) {
+          const roleId = row.community_role_id ?? row.communityRoleId;
+          if (!roleId) continue;
+          scopesByRole[roleId] = row.scope ?? 'both';
+          const roleGrid = { ...(grid[roleId] ?? {}) };
+          for (const scopeName of row.grant_scopes ?? row.grantScopes ?? []) {
+            roleGrid[scopeName] = 'grant';
+          }
+          for (const scopeName of row.deny_scopes ?? row.denyScopes ?? []) {
+            roleGrid[scopeName] = 'deny';
+          }
+          grid[roleId] = roleGrid;
+        }
+      }
+      setOverrides(grid);
+      setOverrideScopes(scopesByRole);
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to load permissions.');
+      setError(getErrorMessage(err, 'Failed to load permissions.'));
     } finally {
       setLoading(false);
     }
@@ -122,9 +142,25 @@ function ChannelPermissions({ communityId, channelId }) {
     setSaving(true);
     setError(null);
     try {
-      await channelPermissionsApi.updateOverrides(communityId, channelId, overrides);
+      const payload = Object.entries(overrides)
+        .map(([communityRoleId, roleMap]) => {
+          const grantScopes = [];
+          const denyScopes = [];
+          for (const [scopeName, state] of Object.entries(roleMap ?? {})) {
+            if (state === 'grant') grantScopes.push(scopeName);
+            else if (state === 'deny') denyScopes.push(scopeName);
+          }
+          return {
+            communityRoleId,
+            grantScopes,
+            denyScopes,
+            scope: overrideScopes[communityRoleId] ?? 'both',
+          };
+        })
+        .filter((entry) => entry.grantScopes.length > 0 || entry.denyScopes.length > 0);
+      await channelPermissionsApi.updateOverrides(communityId, channelId, payload);
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to save permissions.');
+      setError(getErrorMessage(err, 'Failed to save permissions.'));
     } finally {
       setSaving(false);
     }
@@ -274,7 +310,19 @@ function ChannelCard({ channel, onEdit, onDelete, communityId }) {
 }
 
 function ChannelForm({ initial, onSave, onCancel, saving }) {
-  const [form, setForm] = useState(initial ?? EMPTY_FORM);
+  const isEditing = Boolean(initial?.id);
+  const [form, setForm] = useState(() =>
+    initial
+      ? {
+          name: initial.name ?? '',
+          type: initial.type ?? 'chat',
+          description: initial.description ?? '',
+          sort_order: initial.sort_order ?? 0,
+          allow_ad_hoc_voice: Boolean(initial.allow_ad_hoc_voice),
+          is_broadcast: Boolean(initial.is_broadcast),
+        }
+      : EMPTY_FORM
+  );
 
   function set(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -298,7 +346,7 @@ function ChannelForm({ initial, onSave, onCancel, saving }) {
       className="bg-navy-800 border border-navy-600 rounded-lg p-4 mb-6"
     >
       <h3 className="text-sky-100 font-semibold mb-4">
-        {initial?.id ? 'Edit Channel' : 'Create Channel'}
+        {isEditing ? 'Edit Channel' : 'Create Channel'}
       </h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -314,13 +362,14 @@ function ChannelForm({ initial, onSave, onCancel, saving }) {
           />
         </div>
         <div>
-          <label htmlFor="admin-interaction-channels-type" className="block text-sm font-medium text-navy-300 mb-1">Type</label>
+          <label htmlFor="admin-interaction-channels-type" className="block text-sm font-medium text-navy-300 mb-1">Channel Type</label>
           <select
             id="admin-interaction-channels-type"
             data-testid="channel-type-select"
             value={form.type}
+            disabled={isEditing}
             onChange={(e) => set('type', e.target.value)}
-            className="bg-navy-800 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500"
+            className="bg-navy-800 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {CHANNEL_TYPES.map((t) => (
               <option key={t.value} value={t.value}>
@@ -328,6 +377,9 @@ function ChannelForm({ initial, onSave, onCancel, saving }) {
               </option>
             ))}
           </select>
+          {isEditing && (
+            <p className="text-xs text-navy-500 mt-1">Channel type cannot be changed after creation.</p>
+          )}
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="admin-interaction-channels-description" className="block text-sm font-medium text-navy-300 mb-1">Description</label>
@@ -360,50 +412,28 @@ function ChannelForm({ initial, onSave, onCancel, saving }) {
               className="h-4 w-4 rounded border-navy-600 bg-navy-800 text-gold-500 focus:ring-gold-500"
             />
             <label htmlFor="allow_ad_hoc_voice" className="text-sm font-medium text-navy-300">
-              Allow ad-hoc voice
+              Allow ad-hoc voice rooms
             </label>
           </div>
         )}
       </div>
 
-      {/* Capability toggles */}
       <div className="mt-4">
-        <p className="text-sm font-medium text-navy-300 mb-2">Capabilities</p>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {[
-            { id: 'has_chat', label: 'Chat' },
-            { id: 'has_voice', label: 'Voice' },
-            { id: 'has_video', label: 'Video' },
-            { id: 'is_broadcast', label: 'Broadcast' },
-            { id: 'is_temporary', label: 'Temporary' },
-          ].map(({ id, label }) => (
-            <label key={id} className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                id={id}
-                checked={form[id]}
-                onChange={(e) => set(id, e.target.checked)}
-                className="h-4 w-4 rounded border-navy-600 bg-navy-800 text-gold-500 focus:ring-gold-500"
-              />
-              <span className="text-sm text-navy-300">{label}</span>
-            </label>
-          ))}
-        </div>
-        {form.is_temporary && (
-          <div className="mt-3 max-w-xs">
-            <label htmlFor="admin-interaction-channels-duration-minutes" className="block text-sm font-medium text-navy-300 mb-1">
-              Duration (minutes)
-            </label>
-            <input
-              id="admin-interaction-channels-duration-minutes"
-              type="number"
-              min={1}
-              value={form.temp_duration_minutes}
-              onChange={(e) => set('temp_duration_minutes', Math.max(1, parseInt(e.target.value, 10) || 60))}
-              className="bg-navy-800 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500"
-            />
-          </div>
-        )}
+        <label htmlFor="is_broadcast" className="flex items-start gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            id="is_broadcast"
+            checked={form.is_broadcast}
+            onChange={(e) => set('is_broadcast', e.target.checked)}
+            className="mt-0.5 h-4 w-4 rounded border-navy-600 bg-navy-800 text-gold-500 focus:ring-gold-500"
+          />
+          <span>
+            <span className="block text-sm font-medium text-navy-300">Read-only (announcements)</span>
+            <span className="block text-xs text-navy-400">
+              Members can read/listen; only admins and moderators can post or speak
+            </span>
+          </span>
+        </label>
       </div>
 
       <div className="flex gap-2 mt-4">
@@ -412,7 +442,7 @@ function ChannelForm({ initial, onSave, onCancel, saving }) {
           disabled={saving}
           className="bg-gold-500 text-navy-900 hover:bg-gold-400 rounded-lg px-4 py-2 font-medium disabled:opacity-50 transition-colors"
         >
-          {saving ? 'Saving…' : initial?.id ? 'Save Changes' : 'Create Channel'}
+          {saving ? 'Saving…' : isEditing ? 'Save Changes' : 'Create Channel'}
         </button>
         <button
           type="button"
@@ -488,7 +518,7 @@ function ChannelCreationPolicy({ communityId }) {
       setPolicySaved(true);
       setTimeout(() => setPolicySaved(false), 3000);
     } catch (err) {
-      setPolicyError(err?.response?.data?.message ?? 'Failed to save policy.');
+      setPolicyError(getErrorMessage(err, 'Failed to save policy.'));
     } finally {
       setSavingPolicy(false);
     }
@@ -550,6 +580,7 @@ export default function AdminInteractionChannels() {
   const [editChannel, setEditChannel] = useState(null);
   const [deleteChannel, setDeleteChannel] = useState(null);
   const [gated, setGated] = useState(false);
+  const [disabledMessage, setDisabledMessage] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -558,23 +589,27 @@ export default function AdminInteractionChannels() {
     setError(null);
     try {
       const res = await interactionApi.getChannels(communityId);
-      // Normalize API camelCase fields to the snake_case the component expects
+      // Normalize API snake_case/camelCase fields into the shape the component renders
       const raw = res.data?.channels ?? [];
-      setChannels(raw.map((c) => ({
-        ...c,
-        type: c.channelType ?? c.type,
-        sort_order: c.sortOrder ?? c.sort_order ?? 0,
-        allow_ad_hoc_voice: c.allowAdHocVoice ?? c.allow_ad_hoc_voice ?? false,
-        has_chat: c.hasChat ?? c.has_chat ?? true,
-        has_voice: c.hasVoice ?? c.has_voice ?? false,
-        has_video: c.hasVideo ?? c.has_video ?? false,
-        is_broadcast: c.isBroadcast ?? c.is_broadcast ?? false,
-        is_temporary: c.isTemporary ?? c.is_temporary ?? false,
-        temp_duration_minutes: c.tempDurationMinutes ?? c.temp_duration_minutes ?? 60,
-      })));
+      setChannels(raw.map((c) => {
+        const channelType = c.channel_type ?? c.channelType ?? c.type;
+        return {
+          ...c,
+          type: channelType,
+          sort_order: c.sort_order ?? c.sortOrder ?? 0,
+          allow_ad_hoc_voice: c.allow_ad_hoc_voice ?? c.allowAdHocVoice ?? false,
+          has_chat: c.has_chat ?? c.hasChat ?? channelType !== 'voice',
+          has_voice: c.has_voice ?? c.hasVoice ?? channelType === 'voice',
+          has_video: c.has_video ?? c.hasVideo ?? false,
+          is_broadcast: c.is_broadcast ?? c.isBroadcast ?? false,
+          is_temporary: c.is_temporary ?? c.isTemporary ?? false,
+          temp_duration_minutes: c.temp_duration_minutes ?? c.tempDurationMinutes ?? 60,
+        };
+      }));
     } catch (err) {
       if (isLicensedFeatureError(err)) setGated(true);
-      setError(err?.response?.data?.message ?? 'Failed to load channels.');
+      else if (isFeatureDisabledError(err)) setDisabledMessage(getErrorMessage(err, ''));
+      setError(getErrorMessage(err, 'Failed to load channels.'));
     } finally {
       setLoading(false);
     }
@@ -588,14 +623,21 @@ export default function AdminInteractionChannels() {
   async function handleCreate(formData) {
     setSaving(true);
     try {
-      // Backend expects channel_type (snake_case), form state uses type
-      const payload = { ...formData, channel_type: formData.type };
-      delete payload.type;
+      const payload = {
+        name: formData.name,
+        channel_type: formData.type,
+        description: formData.description,
+        sort_order: formData.sort_order,
+        allow_ad_hoc_voice: formData.type === 'voice' ? Boolean(formData.allow_ad_hoc_voice) : false,
+        has_chat: formData.type !== 'voice',
+        has_voice: formData.type === 'voice',
+        is_broadcast: Boolean(formData.is_broadcast),
+      };
       await interactionApi.createChannel(communityId, payload);
       setShowCreate(false);
       await loadChannels();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to create channel.');
+      setError(getErrorMessage(err, 'Failed to create channel.'));
     } finally {
       setSaving(false);
     }
@@ -604,14 +646,18 @@ export default function AdminInteractionChannels() {
   async function handleUpdate(formData) {
     setSaving(true);
     try {
-      // Backend expects channel_type (snake_case), form state uses type
-      const payload = { ...formData, channel_type: formData.type };
-      delete payload.type;
+      const payload = {
+        name: formData.name,
+        description: formData.description,
+        sort_order: formData.sort_order,
+        allow_ad_hoc_voice: formData.type === 'voice' ? Boolean(formData.allow_ad_hoc_voice) : false,
+        is_broadcast: Boolean(formData.is_broadcast),
+      };
       await interactionApi.updateChannel(communityId, editChannel.id, payload);
       setEditChannel(null);
       await loadChannels();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to update channel.');
+      setError(getErrorMessage(err, 'Failed to update channel.'));
     } finally {
       setSaving(false);
     }
@@ -624,7 +670,7 @@ export default function AdminInteractionChannels() {
       setDeleteChannel(null);
       await loadChannels();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to delete channel.');
+      setError(getErrorMessage(err, 'Failed to delete channel.'));
     } finally {
       setDeleting(false);
     }
@@ -657,6 +703,15 @@ export default function AdminInteractionChannels() {
     return <UpgradeNotice feature="Interaction channels" />;
   }
 
+  if (disabledMessage !== null) {
+    return (
+      <FeatureDisabledNotice
+        feature="Interaction channels"
+        serverMessage={disabledMessage || undefined}
+      />
+    );
+  }
+
   return (
     <div>
       {/* Header */}
@@ -677,6 +732,7 @@ export default function AdminInteractionChannels() {
       {/* Inline form */}
       {showCreate && (
         <ChannelForm
+          key="new"
           initial={null}
           onSave={handleCreate}
           onCancel={() => setShowCreate(false)}
@@ -685,6 +741,7 @@ export default function AdminInteractionChannels() {
       )}
       {editChannel && (
         <ChannelForm
+          key={editChannel.id}
           initial={editChannel}
           onSave={handleUpdate}
           onCancel={() => setEditChannel(null)}

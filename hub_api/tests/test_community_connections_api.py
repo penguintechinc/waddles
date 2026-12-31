@@ -185,7 +185,7 @@ class TestListConnections:
         assert body["data"]["connections"][1]["connected"] is False
         mock_list.assert_awaited_once()
 
-    async def test_feature_disabled_is_402(
+    async def test_feature_disabled_is_403(
         self, client: Any, user_auth_headers: Any, community_db: Any, monkeypatch: Any
     ) -> None:
         dal, community_id = community_db
@@ -195,7 +195,8 @@ class TestListConnections:
             cpath(dal, "/api/v1/communities/{community_id}/connections", community_id),
             headers=user_auth_headers(user_id=1, scope="community.connections:read"),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
     async def test_wrong_scope_is_403(
         self, client: Any, user_auth_headers: Any, community_db: Any
@@ -344,7 +345,7 @@ class TestAuthorizeConnection:
         body = await response.get_json()
         assert body == {"error": "provider_not_configured", "provider": "youtube"}
 
-    async def test_feature_disabled_is_402(
+    async def test_feature_disabled_is_403(
         self, client: Any, user_auth_headers: Any, community_db: Any, monkeypatch: Any
     ) -> None:
         dal, community_id = community_db
@@ -358,7 +359,8 @@ class TestAuthorizeConnection:
             ),
             headers=user_auth_headers(user_id=1, scope="community.connections:write"),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
     async def test_cross_tenant_community_is_404(
         self, client: Any, user_auth_headers: Any, community_db: Any
@@ -612,7 +614,7 @@ class TestDeleteConnection:
         )
         assert response.status_code == 403
 
-    async def test_feature_disabled_is_402(
+    async def test_feature_disabled_is_403(
         self, client: Any, user_auth_headers: Any, community_db: Any, monkeypatch: Any
     ) -> None:
         dal, community_id = community_db
@@ -621,7 +623,8 @@ class TestDeleteConnection:
             cpath(dal, "/api/v1/communities/{community_id}/connections/youtube", community_id),
             headers=user_auth_headers(user_id=1, scope="community.connections:write"),
         )
-        assert response.status_code == 402
+        assert response.status_code == 403
+        assert (await response.get_json())["error"]["code"] == "FEATURE_DISABLED"
 
     async def test_cross_tenant_community_is_404(
         self, client: Any, user_auth_headers: Any, community_db: Any

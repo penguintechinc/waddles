@@ -66,7 +66,7 @@ from services import twitch_install_oauth as oauth_svc
 from services import twitch_install_state as state_svc
 from services.credential_resolver import TransportUnavailable
 from services.current_user import get_current_user_id
-from services.errors import ApiError, bad_request, forbidden, payment_required
+from services.errors import ApiError, bad_request, feature_disabled, forbidden
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ async def authorize() -> TwitchInstallAuthorizeResponse | tuple[dict[str, object
     assert ctx is not None  # nosec B101 - tenant_middleware always runs first
 
     if not await feature_enabled(FEATURE_TWITCH_INSTALL, tenant=ctx.tenant_slug):
-        return _err(payment_required("Twitch install requires a Professional plan or higher"))
+        return _err(feature_disabled("Twitch install is not enabled for this environment"))
 
     if ctx.is_default:
         return _err(forbidden("The global tenant cannot install a per-tenant Twitch app"))

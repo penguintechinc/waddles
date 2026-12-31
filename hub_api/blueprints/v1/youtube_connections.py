@@ -45,7 +45,7 @@ from blueprints.v1.provider_connections import (
 )
 from services import youtube_install as install
 from services.current_user import get_current_user_id
-from services.errors import ApiError, bad_request, forbidden, payment_required
+from services.errors import ApiError, bad_request, feature_disabled, forbidden
 from services.provider_connections.public_ref import translate_connection_id
 from services.provider_connections.youtube import PROVIDER_ID
 from services.route_guards import community_admin_scope
@@ -135,7 +135,7 @@ async def put_youtube_app(data: YoutubeAppRequest) -> YoutubeAppResponse:
     if ctx is None or actor is None:
         raise forbidden("Tenant context not resolved")
     if not await feature_enabled(FEATURE_PROVIDER_CONNECTIONS, tenant=ctx.tenant_slug):
-        raise payment_required("Provider connections are not enabled for this plan")
+        raise feature_disabled("Provider connections are not enabled for this environment")
     client_id = _client_field(data.client_id, "client_id")
     client_secret = _client_field(data.client_secret, "client_secret")
     try:

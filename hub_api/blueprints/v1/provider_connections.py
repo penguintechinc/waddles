@@ -46,7 +46,7 @@ from quart_schema import validate_request, validate_response
 
 from services.community_authz import authorize_community
 from services.current_user import get_current_user_id
-from services.errors import ApiError, forbidden, payment_required
+from services.errors import ApiError, feature_disabled, forbidden
 from services.provider_connections import (
     AdapterSpec,
     PlatformKeyVault,
@@ -374,7 +374,7 @@ def _err(exc: ApiError) -> tuple[dict[str, object], int]:
 #: 500 with the generic code -- an unmapped error is a bug to be seen, never an implicit 4xx.
 _STATUS_BY_ERROR: dict[type[pc_errors.ProviderConnectionError], tuple[int, str]] = {
     pc_errors.UnknownProvider: (400, "UNKNOWN_PROVIDER"),
-    pc_errors.FeatureNotEnabled: (402, "FEATURE_NOT_ENABLED"),
+    pc_errors.FeatureNotEnabled: (403, "FEATURE_DISABLED"),
     pc_errors.InvalidConnectionInput: (400, "BAD_REQUEST"),
     pc_errors.CredentialsRejected: (422, "CREDENTIALS_REJECTED"),
     pc_errors.InsufficientScopes: (422, "INSUFFICIENT_SCOPES"),
@@ -485,7 +485,7 @@ async def _admin_guard(community_id: int) -> tuple[int, int | None]:
         scope=SCOPE_PROVIDER_CONNECTIONS,
     )
     if not await feature_enabled(FEATURE_PROVIDER_CONNECTIONS, tenant=ctx.tenant_slug):
-        raise payment_required("Provider connections are not enabled for this plan")
+        raise feature_disabled("Provider connections are not enabled for this environment")
     return ctx.tenant_id, get_current_user_id(request)
 
 
@@ -507,7 +507,7 @@ async def list_connection_providers() -> ProviderListResponse:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101 - tenant_middleware guarantees this
     if not await feature_enabled(FEATURE_PROVIDER_CONNECTIONS, tenant=ctx.tenant_slug):
-        raise payment_required("Provider connections are not enabled for this plan")
+        raise feature_disabled("Provider connections are not enabled for this environment")
     static_on = await feature_enabled(FEATURE_STATIC_CONNECTIONS, tenant=ctx.tenant_slug)
     return ProviderListResponse(
         success=True,
@@ -563,7 +563,7 @@ async def create_provider_connection(
         ctx = get_tenant_context(request)
         assert ctx is not None  # nosec B101 - _admin_guard just resolved it
         if not await feature_enabled(FEATURE_STATIC_CONNECTIONS, tenant=ctx.tenant_slug):
-            raise payment_required("Static-secret connections are not enabled for this plan")
+            raise feature_disabled("Static-secret connections are not enabled for this environment")
         if data.secret is None or data.credentials is not None or data.api_credential is not None:
             raise pc_errors.InvalidConnectionInput("this provider takes 'secret' only")
         view = await service.create_static(

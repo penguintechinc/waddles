@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from services.errors import ApiError, bad_request, conflict, not_found
+from services.sql_util import execute_positional
 
 logger = logging.getLogger(__name__)
 
@@ -239,18 +240,125 @@ def _canvas_row(dal: Any, community_id: int) -> Any | None:
 WidgetKey = tuple[str, str]
 
 
+BUILTIN_BUNDLE_APP_ID = "waddles.core.presentation"
+
+#: Built-in core widgets always available in the Overlay Builder palette.
+_BUILTIN_CORE_WIDGETS: tuple[WidgetRecord, ...] = (
+    WidgetRecord(
+        widget_id="alert_box",
+        bundle_app_id=BUILTIN_BUNDLE_APP_ID,
+        display_name="Alert Box",
+        description="Real-time stream alerts (follows, tips, subscriptions, raids).",
+        category="alerts",
+        output_kind="sanitized_html",
+        surface_id=None,
+        allow_standalone_output=True,
+        default_x=660,
+        default_y=120,
+        default_width=600,
+        default_height=220,
+        default_z_index=20,
+    ),
+    WidgetRecord(
+        widget_id="chat_box",
+        bundle_app_id=BUILTIN_BUNDLE_APP_ID,
+        display_name="Chat Box",
+        description="Live community chat feed for your stream overlay.",
+        category="chat",
+        output_kind="sanitized_html",
+        surface_id=None,
+        allow_standalone_output=True,
+        default_x=48,
+        default_y=480,
+        default_width=420,
+        default_height=540,
+        default_z_index=10,
+    ),
+    WidgetRecord(
+        widget_id="event_ticker",
+        bundle_app_id=BUILTIN_BUNDLE_APP_ID,
+        display_name="Event Ticker",
+        description="Scrolling ticker of recent events and announcements.",
+        category="alerts",
+        output_kind="text",
+        surface_id=None,
+        allow_standalone_output=True,
+        default_x=0,
+        default_y=1010,
+        default_width=1920,
+        default_height=70,
+        default_z_index=15,
+    ),
+    WidgetRecord(
+        widget_id="media_share",
+        bundle_app_id=BUILTIN_BUNDLE_APP_ID,
+        display_name="Media Share",
+        description="Now-playing music and shared media display.",
+        category="music",
+        output_kind="sanitized_html",
+        surface_id=None,
+        allow_standalone_output=True,
+        default_x=1472,
+        default_y=48,
+        default_width=400,
+        default_height=150,
+        default_z_index=12,
+    ),
+)
+
+
+def _table_exists(dal: Any, table_name: str) -> bool:
+    """True when `table_name` exists in SQLite or Postgres."""
+    if getattr(dal, "_dbname", "") == "sqlite":
+        rows = execute_positional(
+            dal,
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $1",
+            placeholders=[table_name],
+        )
+    else:
+        rows = execute_positional(
+            dal,
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema = current_schema() AND table_name = $1",
+            placeholders=[table_name],
+        )
+    return bool(rows)
+
+
+def _collect_presentation_widgets(
+    app_id: str,
+    presentation: dict[str, Any],
+    *,
+    found: dict[WidgetKey, WidgetRecord],
+    surface_owner: dict[str, str],
+    contested: set[str],
+) -> None:
+    """Record declared owned surfaces and widgets from one bundle's `stages.presentation`."""
+    for surface in presentation.get("owned_surfaces") or []:
+        if surface_owner.setdefault(surface, app_id) != app_id:
+            contested.add(surface)
+    for entry in presentation.get("overlay_widgets") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("widget_id"), str):
+            widget = _widget_from_declaration(app_id, entry)
+            found[(app_id, widget.widget_id)] = widget
+
+
 def _widgets_sync(dal: Any, tenant_id: int, community_id: int) -> dict[WidgetKey, WidgetRecord]:
     """Widgets placeable by this community, keyed by `(bundle_app_id, widget_id)`.
 
-    Sources: enabled bundles' `stages.presentation.overlay_widgets` and the community's registry
-    rows (registered at runtime by an *enabled* bundle; a registry row overrides a manifest
-    declaration with the same key). Everything is filtered to this tenant + community. Withholds
-    any `surface` widget whose surface is contested or not owned by its own bundle.
+    Sources: built-in core widgets, v2 enabled bundles (`app_activations` JOIN `app_catalog`),
+    v3 active versions (`app_active_versions` JOIN `app_versions` JOIN `app_version_uploads`),
+    and the community's registry rows (registered at runtime by an *enabled* bundle; a registry
+    row overrides a manifest declaration with the same key). Everything is filtered to this tenant
+    + community. Withholds any `surface` widget whose surface is contested or not owned by its
+    own bundle.
     """
-    found: dict[WidgetKey, WidgetRecord] = {}
+    found: dict[WidgetKey, WidgetRecord] = {
+        (w.bundle_app_id, w.widget_id): w for w in _BUILTIN_CORE_WIDGETS
+    }
     surface_owner: dict[str, str] = {}
     contested: set[str] = set()
-    enabled_apps: set[str] = set()
+    enabled_apps: set[str] = {BUILTIN_BUNDLE_APP_ID}
 
     query = (
         (dal.app_activations.tenant_id == tenant_id)
@@ -264,15 +372,55 @@ def _widgets_sync(dal: Any, tenant_id: int, community_id: int) -> dict[WidgetKey
         enabled_apps.add(app_id)
         stages = row.app_catalog.stages
         presentation = stages.get("presentation") if isinstance(stages, dict) else None
-        if not isinstance(presentation, dict):
-            continue
-        for surface in presentation.get("owned_surfaces") or []:
-            if surface_owner.setdefault(surface, app_id) != app_id:
-                contested.add(surface)
-        for entry in presentation.get("overlay_widgets") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("widget_id"), str):
-                widget = _widget_from_declaration(app_id, entry)
-                found[(app_id, widget.widget_id)] = widget
+        if isinstance(presentation, dict):
+            _collect_presentation_widgets(
+                app_id,
+                presentation,
+                found=found,
+                surface_owner=surface_owner,
+                contested=contested,
+            )
+
+    if (
+        _table_exists(dal, "app_active_versions")
+        and _table_exists(dal, "app_versions")
+        and _table_exists(dal, "app_version_uploads")
+    ):
+        v3_rows = execute_positional(
+            dal,
+            """
+            SELECT a.app_id, u.manifest_json
+            FROM app_active_versions a
+            JOIN app_versions v ON v.id = a.version_id
+            JOIN app_version_uploads u ON u.app_version_id = v.id
+            WHERE a.tenant_id = $1 AND a.community_id IN ($2, 0)
+            ORDER BY a.community_id ASC
+            """,
+            placeholders=[tenant_id, community_id],
+        )
+        for app_id_raw, manifest_raw in v3_rows or []:
+            app_id = str(app_id_raw)
+            enabled_apps.add(app_id)
+            manifest: Any = manifest_raw
+            if isinstance(manifest, str):
+                try:
+                    manifest = json.loads(manifest)
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "overlay_widget_invalid_v3_manifest",
+                        extra={"community_id": community_id, "app_id": app_id},
+                    )
+                    continue
+            stages = manifest.get("stages") if isinstance(manifest, dict) else None
+            presentation = stages.get("presentation") if isinstance(stages, dict) else None
+            if isinstance(presentation, dict):
+                _collect_presentation_widgets(
+                    app_id,
+                    presentation,
+                    found=found,
+                    surface_owner=surface_owner,
+                    contested=contested,
+                )
 
     registry = dal.overlay_widget_registry
     for reg in dal(

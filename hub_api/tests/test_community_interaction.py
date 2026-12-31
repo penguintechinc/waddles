@@ -1427,3 +1427,82 @@ class TestInteractionPublicUuids:
             assert resp.status_code == 404, (method, url, resp.status_code)
         assert dal(dal.hub_forum_replies).count() == 1
         assert dal(dal.community_roles.id == numeric["role"]).count() == 1
+
+
+class TestChannelCapabilitiesAndReactivation:
+    """Q5 regressions: derived chat/voice flags, inactive reactivation, broadcast override sync."""
+
+    async def test_derives_capabilities_reactivates_deleted_and_syncs_broadcast(
+        self, client: Any, auth_headers: Any, community_db: Any
+    ) -> None:
+        dal, cid = community_db
+        member_role = dal.community_roles.insert(
+            community_id=cid, name="member", display_name="Member", priority=10
+        )
+        dal.commit()
+        admin = cpath(dal, "/api/v1/admin/{community_id}/interaction", cid)
+        headers = {
+            **auth_headers(scope="users:admin", user_id="1"),
+            "Content-Type": "application/json",
+        }
+
+        # Contradictory chat/voice flags are overridden from channel_type.
+        created = await client.post(
+            f"{admin}/channels",
+            headers=headers,
+            data=json_module.dumps(
+                {
+                    "name": "news",
+                    "channel_type": "chat",
+                    "has_chat": False,
+                    "has_voice": True,
+                    "is_broadcast": True,
+                }
+            ),
+        )
+        assert created.status_code == 201
+        ch = (await created.get_json())["channel"]
+        assert ch["has_chat"] is True
+        assert ch["has_voice"] is False
+        assert ch["is_broadcast"] is True
+        ch_num = dal.hub_channels(public_id=ch["id"]).id
+        ov = (
+            dal(
+                (dal.hub_channel_permission_overrides.hub_channel_id == ch_num)
+                & (dal.hub_channel_permission_overrides.community_role_id == member_role)
+            )
+            .select()
+            .first()
+        )
+        assert ov is not None and "channels:send_chat" in ov.deny_scopes
+
+        # Toggling is_broadcast OFF clears the member deny override.
+        upd = await client.put(
+            f"{admin}/channels/{ch['id']}",
+            headers=headers,
+            data=json_module.dumps({"is_broadcast": False}),
+        )
+        assert upd.status_code == 200
+        assert (
+            dal(
+                (dal.hub_channel_permission_overrides.hub_channel_id == ch_num)
+                & (dal.hub_channel_permission_overrides.community_role_id == member_role)
+            ).count()
+            == 0
+        )
+
+        # Soft-delete then recreate with same name reactivates cleanly instead of 409.
+        deleted = await client.delete(f"{admin}/channels/{ch['id']}", headers=headers)
+        assert deleted.status_code == 200
+        recreated = await client.post(
+            f"{admin}/channels",
+            headers=headers,
+            data=json_module.dumps({"name": "news", "channel_type": "voice", "is_broadcast": True}),
+        )
+        assert recreated.status_code == 201
+        ch2 = (await recreated.get_json())["channel"]
+        assert ch2["id"] == ch["id"]
+        assert ch2["channel_type"] == "voice"
+        assert ch2["has_chat"] is False
+        assert ch2["has_voice"] is True
+        assert ch2["is_active"] is True

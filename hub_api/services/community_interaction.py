@@ -154,10 +154,59 @@ def can_create_channel(dal: Any, community_id: int, user_id: int, is_admin_like:
     return "community:manage_channels" in scopes or "community:manage_members" in scopes
 
 
+_BROADCAST_DENY_SCOPES: tuple[str, ...] = ("channels:send_chat", "channels:speak")
+
+
+def _sync_broadcast_override(
+    dal: Any, community_id: int, channel_id: int, *, is_broadcast: bool
+) -> None:
+    """Keep the `member` role's broadcast deny override aligned with `is_broadcast`."""
+    member_role = (
+        dal(
+            (dal.community_roles.community_id == community_id)
+            & (dal.community_roles.name == "member")
+        )
+        .select()
+        .first()
+    )
+    if not member_role:
+        return
+    tbl = dal.hub_channel_permission_overrides
+    query = (tbl.hub_channel_id == channel_id) & (tbl.community_role_id == member_role.id)
+    existing = dal(query).select().first()
+    now = datetime.utcnow()
+    if is_broadcast:
+        if existing is None:
+            tbl.insert(
+                hub_channel_id=channel_id,
+                community_role_id=member_role.id,
+                deny_scopes=list(_BROADCAST_DENY_SCOPES),
+                grant_scopes=[],
+                created_at=now,
+                updated_at=now,
+            )
+        else:
+            deny = list(existing.deny_scopes or [])
+            for scope_name in _BROADCAST_DENY_SCOPES:
+                if scope_name not in deny:
+                    deny.append(scope_name)
+            grant = [s for s in (existing.grant_scopes or []) if s not in _BROADCAST_DENY_SCOPES]
+            dal(query).update(deny_scopes=deny, grant_scopes=grant, updated_at=now)
+    elif existing is not None:
+        deny = [s for s in (existing.deny_scopes or []) if s not in _BROADCAST_DENY_SCOPES]
+        grant = list(existing.grant_scopes or [])
+        if not deny and not grant:
+            dal(query).delete()
+        else:
+            dal(query).update(deny_scopes=deny, updated_at=now)
+    dal(dal.community_members.community_id == community_id).update(claims_cache=None)
+    dal.commit()
+
+
 def create_hub_channel(
     dal: Any, community_id: int, payload: dict[str, Any], user_id: int | None
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Create a hub channel + auto-provision its bridged server/server-channel."""
+    """Create a hub channel (or reactivate an inactive one with the same name)."""
     ensure_community_tables(dal)
     name = (payload.get("name") or "").strip()
     if not name:
@@ -166,11 +215,16 @@ def create_hub_channel(
     if channel_type not in {"chat", "forum", "voice"}:
         return None, "Invalid channel type"
 
-    has_chat = payload.get("has_chat", channel_type in {"chat", "forum"})
-    has_voice = payload.get("has_voice", channel_type == "voice")
-    has_video = payload.get("has_video", False)
-    is_temporary = payload.get("is_temporary", False)
-    is_broadcast = payload.get("is_broadcast", False)
+    # Derive chat/voice capabilities from channel_type so contradictory payloads stay consistent.
+    has_chat = channel_type != "voice"
+    has_voice = channel_type == "voice"
+    has_video = bool(payload.get("has_video", False))
+    is_temporary = bool(payload.get("is_temporary", False))
+    is_broadcast = bool(payload.get("is_broadcast", False))
+    allow_ad_hoc_voice = (
+        bool(payload.get("allow_ad_hoc_voice", False)) if channel_type == "voice" else False
+    )
+    now = datetime.utcnow()
 
     existing = (
         dal((dal.hub_channels.community_id == community_id) & (dal.hub_channels.name == name))
@@ -178,7 +232,43 @@ def create_hub_channel(
         .first()
     )
     if existing:
-        return None, "A channel with that name already exists"
+        if bool(existing.is_active):
+            return None, "A channel with that name already exists"
+        channel_id = int(existing.id)
+        dal(dal.hub_channels.id == channel_id).update(
+            description=payload.get("description") or "",
+            channel_type=channel_type,
+            sort_order=payload.get("sort_order", 0),
+            is_active=True,
+            allow_ad_hoc_voice=allow_ad_hoc_voice,
+            has_chat=has_chat,
+            has_voice=has_voice,
+            has_video=has_video,
+            is_temporary=is_temporary,
+            temp_duration_minutes=payload.get("temp_duration_minutes"),
+            is_broadcast=is_broadcast,
+            created_by=user_id,
+            updated_at=now,
+        )
+        dal.commit()
+        if existing.community_server_channel_id:
+            dal(dal.community_server_channels.id == existing.community_server_channel_id).update(
+                platform_channel_name=name,
+                channel_type=channel_type,
+                is_active=True,
+            )
+            dal.commit()
+        else:
+            hub_server_id = _ensure_hub_server(dal, community_id)
+            server_channel_id = _create_server_channel(
+                dal, hub_server_id, channel_id, name, channel_type
+            )
+            dal(dal.hub_channels.id == channel_id).update(
+                community_server_channel_id=server_channel_id
+            )
+            dal.commit()
+        _sync_broadcast_override(dal, community_id, channel_id, is_broadcast=is_broadcast)
+        return _channel_dto(dal.hub_channels[channel_id], _public_id(dal, community_id)), None
 
     channel_id = dal.hub_channels.insert(
         community_id=community_id,
@@ -186,7 +276,7 @@ def create_hub_channel(
         description=payload.get("description") or "",
         channel_type=channel_type,
         sort_order=payload.get("sort_order", 0),
-        allow_ad_hoc_voice=payload.get("allow_ad_hoc_voice", False),
+        allow_ad_hoc_voice=allow_ad_hoc_voice,
         has_chat=has_chat,
         has_voice=has_voice,
         has_video=has_video,
@@ -194,8 +284,8 @@ def create_hub_channel(
         temp_duration_minutes=payload.get("temp_duration_minutes"),
         is_broadcast=is_broadcast,
         created_by=user_id,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=now,
+        updated_at=now,
     )
     dal.commit()
 
@@ -205,24 +295,7 @@ def create_hub_channel(
     dal.commit()
 
     if is_broadcast:
-        member_role = (
-            dal(
-                (dal.community_roles.community_id == community_id)
-                & (dal.community_roles.name == "member")
-            )
-            .select()
-            .first()
-        )
-        if member_role:
-            dal.hub_channel_permission_overrides.insert(
-                hub_channel_id=channel_id,
-                community_role_id=member_role.id,
-                deny_scopes=["channels:send_chat", "channels:speak"],
-                grant_scopes=[],
-                created_at=datetime.utcnow(),
-                updated_at=datetime.utcnow(),
-            )
-            dal.commit()
+        _sync_broadcast_override(dal, community_id, channel_id, is_broadcast=True)
 
     return _channel_dto(dal.hub_channels[channel_id], _public_id(dal, community_id)), None
 
@@ -233,7 +306,8 @@ def update_hub_channel(
     """Partial update of a hub channel's mutable fields."""
     ensure_community_tables(dal)
     query = (dal.hub_channels.id == channel_id) & (dal.hub_channels.community_id == community_id)
-    if dal(query).select().first() is None:
+    existing = dal(query).select().first()
+    if existing is None:
         return None
 
     fields: dict[str, Any] = {"updated_at": datetime.utcnow()}
@@ -253,8 +327,18 @@ def update_hub_channel(
         if key in payload:
             value = payload[key]
             fields[key] = value.strip() if key == "name" and isinstance(value, str) else value
+    # Keep chat/voice capabilities consistent with the immutable channel_type.
+    channel_type = existing.channel_type
+    fields["has_chat"] = channel_type != "voice"
+    fields["has_voice"] = channel_type == "voice"
+    if channel_type != "voice":
+        fields["allow_ad_hoc_voice"] = False
     dal(query).update(**fields)
     dal.commit()
+    if "is_broadcast" in payload:
+        _sync_broadcast_override(
+            dal, community_id, channel_id, is_broadcast=bool(payload["is_broadcast"])
+        )
     return _channel_dto(dal.hub_channels[channel_id], _public_id(dal, community_id))
 
 
