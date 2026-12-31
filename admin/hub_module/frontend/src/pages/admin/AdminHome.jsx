@@ -7,6 +7,7 @@ import {
   UserGroupIcon,
   PuzzlePieceIcon,
   ComputerDesktopIcon,
+  GlobeAltIcon,
   InboxIcon,
   TicketIcon,
   BoltIcon,
@@ -33,10 +34,11 @@ function AdminHome() {
     let active = true;
     async function fetchStats() {
       try {
-        const [members, sources, bundles, joinReqs, supportStats, live] = await Promise.all([
+        const [members, sources, bundles, domains, joinReqs, supportStats, live] = await Promise.all([
           safeNull(adminApi.getMembers(communityId, { limit: 1 })),
           safeNull(adminApi.getBrowserSources(communityId)),
           safeNull(api.get(`/api/v1/apps/community/${communityId}/activation`)),
+          safeNull(adminApi.getDomains(communityId)),
           safeNull(api.get(`/api/v1/admin/${communityId}/join-requests`, { params: { status: 'pending', limit: 1 } })),
           safeNull(adminApi.getSupportStats(communityId)),
           api.get(`/api/v1/community/${communityId}/live-activity`, { params: { limit: 8 } }).catch((err) => {
@@ -49,6 +51,7 @@ function AdminHome() {
           memberCount: members?.data?.pagination?.total ?? null,
           sourceCount: sources?.data?.sources?.length ?? null,
           bundleCount: Array.isArray(bundles?.data?.bundles) ? bundles.data.bundles.length : null,
+          domainCount: Array.isArray(domains?.data?.domains) ? domains.data.domains.length : null,
           pendingJoins: joinReqs?.data?.pagination?.total ?? null,
           openTickets: supportStats?.data?.stats?.open ?? null,
         });
@@ -69,6 +72,7 @@ function AdminHome() {
     { to: `/admin/${communityId}/members`, icon: UserGroupIcon, label: 'Members', value: stats?.memberCount, color: 'bg-blue-500' },
     { to: `/admin/${communityId}/bundles`, icon: PuzzlePieceIcon, label: 'Active Bundles', value: stats?.bundleCount, color: 'bg-purple-500' },
     { to: `/admin/${communityId}/stream-overlays`, icon: ComputerDesktopIcon, label: 'Browser Sources', value: stats?.sourceCount, color: 'bg-green-500' },
+    { to: `/admin/${communityId}/domains`, icon: GlobeAltIcon, label: 'Custom Domains', value: stats?.domainCount, color: 'bg-orange-500' },
     { to: `/admin/${communityId}/join-requests`, icon: InboxIcon, label: 'Pending Join Requests', value: stats?.pendingJoins, color: 'bg-amber-500' },
     { to: `/admin/${communityId}/support`, icon: TicketIcon, label: 'Open Support Tickets', value: stats?.openTickets, color: 'bg-rose-500' },
   ];
@@ -83,7 +87,7 @@ function AdminHome() {
         </div>
       ) : (
         <>
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
             {cards.map((card) => (
               <Link key={card.to} to={card.to} className="card hover:shadow-md transition-shadow">
                 <div className="p-5">

@@ -1,127 +1,115 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import {
   PlayIcon,
   PauseIcon,
   ForwardIcon,
+  StopIcon,
   MusicalNoteIcon,
   Cog6ToothIcon,
   SparklesIcon,
   RadioIcon,
-  ChevronRightIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline';
 import { adminApi } from '../../services/api';
 
+const PROVIDER_COLORS = {
+  spotify: 'bg-green-500/20 text-green-300 border-green-500/30',
+  youtube: 'bg-red-500/20 text-red-300 border-red-500/30',
+  soundcloud: 'bg-orange-500/20 text-orange-300 border-orange-500/30',
+};
+
+const EMPTY_DASHBOARD = {
+  currentTrack: null,
+  mode: 'queue',
+  isPlaying: false,
+  volume: 50,
+  shuffle: false,
+  repeatMode: 'off',
+  queue: [],
+  recentRequests: [],
+  providers: [],
+};
+
 function AdminMusicDashboard() {
   const { communityId } = useParams();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [data, setData] = useState({
-    currentTrack: null,
-    mode: 'queue',
-    isPlaying: false,
-    queue: [],
-    recentRequests: [],
-    providers: [],
-  });
+  const [data, setData] = useState(EMPTY_DASHBOARD);
 
-  useEffect(() => {
-    fetchMusicData();
-  }, [communityId]);
-
-  const fetchMusicData = async () => {
+  const fetchMusicData = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-
-      // Attempt to fetch music data from the unified music module
-      // This assumes a GET endpoint exists for music dashboard data
-      const response = await adminApi.getMusicDashboard?.(communityId);
-
-      if (response?.data) {
-        setData({
-          currentTrack: response.data.currentTrack || null,
-          mode: response.data.mode || 'queue',
-          isPlaying: response.data.isPlaying || false,
-          queue: response.data.queue || [],
-          recentRequests: response.data.recentRequests || [],
-          providers: response.data.providers || [],
-        });
-      } else {
-        // Fallback: Set mock data for demonstration
-        setData({
-          currentTrack: {
-            title: 'No Track Playing',
-            artist: 'Waddles Music',
-            duration: 0,
-            progress: 0,
-            thumbnail: null,
-          },
-          mode: 'queue',
-          isPlaying: false,
-          queue: [],
-          recentRequests: [],
-          providers: [
-            { name: 'Spotify', status: 'disconnected', color: 'bg-green-500/20 text-green-300 border-green-500/30' },
-            { name: 'YouTube', status: 'disconnected', color: 'bg-red-500/20 text-red-300 border-red-500/30' },
-            { name: 'SoundCloud', status: 'disconnected', color: 'bg-orange-500/20 text-orange-300 border-orange-500/30' },
-          ],
-        });
-      }
+      const response = await adminApi.getMusicDashboard(communityId);
+      const payload = response?.data || {};
+      setData({
+        currentTrack: payload.currentTrack || null,
+        mode: payload.mode || 'queue',
+        isPlaying: Boolean(payload.isPlaying),
+        volume: typeof payload.volume === 'number' ? payload.volume : 50,
+        shuffle: Boolean(payload.shuffle),
+        repeatMode: payload.repeatMode || 'off',
+        queue: payload.queue || [],
+        recentRequests: payload.recentRequests || [],
+        providers: payload.providers || [],
+      });
     } catch (err) {
       console.error('Failed to fetch music data:', err);
-      // Set mock data for demonstration when API not available
-      setData({
-        currentTrack: {
-          title: 'No Track Playing',
-          artist: 'Waddles Music',
-          duration: 0,
-          progress: 0,
-          thumbnail: null,
-        },
-        mode: 'queue',
-        isPlaying: false,
-        queue: [],
-        recentRequests: [],
-        providers: [
-          { name: 'Spotify', status: 'disconnected', color: 'bg-green-500/20 text-green-300 border-green-500/30' },
-          { name: 'YouTube', status: 'disconnected', color: 'bg-red-500/20 text-red-300 border-red-500/30' },
-          { name: 'SoundCloud', status: 'disconnected', color: 'bg-orange-500/20 text-orange-300 border-orange-500/30' },
-        ],
-      });
+      setData(EMPTY_DASHBOARD);
+      setError(err.response?.data?.error?.message || 'Failed to load music dashboard');
     } finally {
       setLoading(false);
     }
-  };
+  }, [communityId]);
 
-  const handlePlayPause = async () => {
+  useEffect(() => {
+    fetchMusicData();
+  }, [fetchMusicData]);
+
+  const sendControl = async (payload, label) => {
     try {
-      if (data.isPlaying) {
-        await adminApi.pauseMusic?.(communityId);
-      } else {
-        await adminApi.playMusic?.(communityId);
+      setError(null);
+      const res = await adminApi.controlPlayback(communityId, payload);
+      const next = res?.data;
+      if (next) {
+        setData((prev) => ({
+          ...prev,
+          isPlaying: Boolean(next.isPlaying),
+          volume: typeof next.volume === 'number' ? next.volume : prev.volume,
+          shuffle: typeof next.shuffle === 'boolean' ? next.shuffle : prev.shuffle,
+          repeatMode: next.repeatMode || prev.repeatMode,
+          currentTrack: next.currentTrack !== undefined ? next.currentTrack : prev.currentTrack,
+        }));
       }
-      setData({
-        ...data,
-        isPlaying: !data.isPlaying,
-      });
+      if (payload.action === 'skip' || payload.action === 'stop') {
+        await fetchMusicData();
+      }
     } catch (err) {
-      console.error('Failed to toggle playback:', err);
-      setError('Failed to toggle playback');
+      console.error(`Failed to ${label}:`, err);
+      setError(err.response?.data?.error?.message || `Failed to ${label}`);
     }
   };
 
-  const handleSkip = async () => {
-    try {
-      await adminApi.skipTrack?.(communityId);
-      // Refresh data after skip
-      fetchMusicData();
-    } catch (err) {
-      console.error('Failed to skip track:', err);
-      setError('Failed to skip track');
-    }
+  const handlePlayPause = () =>
+    sendControl({ action: data.isPlaying ? 'pause' : 'play' }, 'toggle playback');
+
+  const handleSkip = () => sendControl({ action: 'skip' }, 'skip track');
+
+  const handleStop = () => sendControl({ action: 'stop' }, 'stop playback');
+
+  const handleShuffle = () => sendControl({ action: 'shuffle' }, 'toggle shuffle');
+
+  const handleRepeat = () => sendControl({ action: 'repeat' }, 'cycle repeat mode');
+
+  const handleVolumeChange = (e) => {
+    const nextVolume = Number(e.target.value);
+    setData((prev) => ({ ...prev, volume: nextVolume }));
+  };
+
+  const handleVolumeCommit = (e) => {
+    sendControl({ action: 'volume', volume: Number(e.target.value) }, 'update volume');
   };
 
   const formatDuration = (seconds) => {
@@ -209,11 +197,23 @@ function AdminMusicDashboard() {
         </div>
 
         {/* Quick Controls */}
-        <div className="flex items-center justify-center gap-4">
+        <div className="flex flex-wrap items-center justify-center gap-4">
+          <button
+            onClick={handleShuffle}
+            className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors ${
+              data.shuffle
+                ? 'bg-gold-500/20 text-gold-300 border-gold-500/40'
+                : 'bg-navy-700 text-navy-300 border-navy-600 hover:bg-navy-600'
+            }`}
+            title="Toggle Shuffle"
+          >
+            Shuffle: {data.shuffle ? 'On' : 'Off'}
+          </button>
           <button
             onClick={handlePlayPause}
             className="flex items-center justify-center w-12 h-12 rounded-full bg-gold-500 hover:bg-gold-600 text-navy-900 font-bold transition-colors"
             title={data.isPlaying ? 'Pause' : 'Play'}
+            aria-label={data.isPlaying ? 'Pause' : 'Play'}
           >
             {data.isPlaying ? (
               <PauseIcon className="w-6 h-6" />
@@ -226,9 +226,44 @@ function AdminMusicDashboard() {
             disabled={data.queue.length === 0 && !data.currentTrack}
             className="flex items-center justify-center w-12 h-12 rounded-full bg-navy-700 hover:bg-navy-600 disabled:opacity-50 disabled:cursor-not-allowed text-sky-100 transition-colors"
             title="Skip to Next"
+            aria-label="Skip to Next"
           >
             <ForwardIcon className="w-6 h-6" />
           </button>
+          <button
+            onClick={handleStop}
+            className="flex items-center justify-center w-10 h-10 rounded-full bg-navy-700 hover:bg-navy-600 text-sky-100 transition-colors"
+            title="Stop Playback"
+            aria-label="Stop Playback"
+          >
+            <StopIcon className="w-5 h-5" />
+          </button>
+          <button
+            onClick={handleRepeat}
+            className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors capitalize ${
+              data.repeatMode !== 'off'
+                ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                : 'bg-navy-700 text-navy-300 border-navy-600 hover:bg-navy-600'
+            }`}
+            title="Cycle Repeat Mode"
+          >
+            Repeat: {data.repeatMode}
+          </button>
+          <label className="flex items-center gap-2 text-xs text-navy-300">
+            <span>Volume</span>
+            <input
+              aria-label="Volume"
+              type="range"
+              min="0"
+              max="100"
+              value={data.volume}
+              onChange={handleVolumeChange}
+              onMouseUp={handleVolumeCommit}
+              onTouchEnd={handleVolumeCommit}
+              className="w-24 accent-gold-400"
+            />
+            <span className="w-8 text-right font-mono">{data.volume}%</span>
+          </label>
         </div>
       </div>
 
@@ -242,7 +277,7 @@ function AdminMusicDashboard() {
         {data.queue.length > 0 ? (
           <div className="space-y-3">
             {data.queue.slice(0, 5).map((track, index) => (
-              <div key={index} className="flex items-center justify-between p-3 bg-navy-900 rounded-lg hover:bg-navy-700/50 transition-colors">
+              <div key={track.id ?? index} className="flex items-center justify-between p-3 bg-navy-900 rounded-lg hover:bg-navy-700/50 transition-colors">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-sky-100 truncate">{track.title}</p>
                   <p className="text-xs text-navy-400 truncate">{track.artist}</p>
@@ -275,20 +310,22 @@ function AdminMusicDashboard() {
 
         {data.recentRequests.length > 0 ? (
           <div className="space-y-3">
-            {data.recentRequests.slice(0, 5).map((request, index) => (
+            {data.recentRequests.slice(0, 5).map((reqItem, index) => (
               <div key={index} className="flex items-center justify-between p-3 bg-navy-900 rounded-lg">
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-sky-100 truncate">{request.title}</p>
-                  <p className="text-xs text-navy-400">Requested by <span className="text-gold-400">{request.requester}</span></p>
+                  <p className="text-sm font-medium text-sky-100 truncate">{reqItem.title}</p>
+                  <p className="text-xs text-navy-400">Requested by <span className="text-gold-400">{reqItem.requester}</span></p>
                 </div>
-                <span className="text-xs text-navy-500 ml-2 flex-shrink-0">
-                  {new Date(request.requestedAt).toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
+                {reqItem.requestedAt && (
+                  <span className="text-xs text-navy-500 ml-2 flex-shrink-0">
+                    {new Date(reqItem.requestedAt).toLocaleDateString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -306,31 +343,43 @@ function AdminMusicDashboard() {
           <RadioIcon className="w-5 h-5 mr-2" />
           Provider Status
         </h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {data.providers.map((provider, index) => (
-            <div
-              key={index}
-              className={`rounded-lg border p-4 ${provider.color}`}
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="font-medium text-sm">{provider.name}</p>
-                  <p className="text-xs opacity-75 capitalize mt-1">{provider.status}</p>
+        {data.providers.length === 0 ? (
+          <div className="bg-navy-800 border border-navy-700 rounded-lg p-6 text-center text-navy-400 text-sm">
+            No providers configured yet.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {data.providers.map((provider, index) => {
+              const key = String(provider.providerName || provider.name || '').toLowerCase();
+              const colorClass = PROVIDER_COLORS[key] || 'bg-navy-700 text-navy-200 border-navy-600';
+              return (
+                <div
+                  key={provider.providerName || index}
+                  className={`rounded-lg border p-4 ${colorClass}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="font-medium text-sm">{provider.name}</p>
+                      <p className="text-xs opacity-75 capitalize mt-1">{provider.status}</p>
+                    </div>
+                    <div
+                      className="w-3 h-3 rounded-full"
+                      style={{
+                        backgroundColor: provider.status === 'connected' ? '#10b981' : '#6b7280',
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="w-3 h-3 rounded-full" style={{
-                  backgroundColor: provider.status === 'connected' ? '#10b981' : '#6b7280',
-                }} />
-              </div>
-            </div>
-          ))}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Quick Links Section */}
       <div>
         <h2 className="text-lg font-semibold text-sky-100 mb-4">Quick Navigation</h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Public queue page link */}
           <Link
             to={`/community/${communityId}/music`}
             target="_blank"
@@ -346,7 +395,6 @@ function AdminMusicDashboard() {
             </div>
           </Link>
 
-          {/* Settings Link */}
           <Link
             to={`/admin/${communityId}/music/settings`}
             className="bg-navy-800 border border-navy-700 hover:border-gold-500/50 rounded-lg p-6 transition-colors group"
@@ -360,7 +408,6 @@ function AdminMusicDashboard() {
             </div>
           </Link>
 
-          {/* Providers Link */}
           <Link
             to={`/admin/${communityId}/music/providers`}
             className="bg-navy-800 border border-navy-700 hover:border-gold-500/50 rounded-lg p-6 transition-colors group"
@@ -374,7 +421,6 @@ function AdminMusicDashboard() {
             </div>
           </Link>
 
-          {/* Radio Link */}
           <Link
             to={`/admin/${communityId}/music/radio`}
             className="bg-navy-800 border border-navy-700 hover:border-gold-500/50 rounded-lg p-6 transition-colors group"
@@ -412,7 +458,7 @@ function AdminMusicDashboard() {
               </thead>
               <tbody className="divide-y divide-navy-700">
                 {data.queue.map((track, index) => (
-                  <tr key={index} className="hover:bg-navy-700/50">
+                  <tr key={track.id ?? index} className="hover:bg-navy-700/50">
                     <td className="py-3 px-4 text-navy-400 text-sm">{index + 1}</td>
                     <td className="py-3 px-4">
                       <p className="font-medium text-sky-100 truncate">{track.title}</p>

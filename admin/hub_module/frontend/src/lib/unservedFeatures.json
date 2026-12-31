@@ -1,17 +1,4 @@
 {
-  "mirror-groups": {
-    "label": "Mirror groups",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/mirror-groups",
-      "POST /api/v1/admin/:communityId/mirror-groups",
-      "GET /api/v1/admin/:communityId/mirror-groups/:groupId",
-      "PUT /api/v1/admin/:communityId/mirror-groups/:groupId",
-      "DELETE /api/v1/admin/:communityId/mirror-groups/:groupId",
-      "POST /api/v1/admin/:communityId/mirror-groups/:groupId/members",
-      "PUT /api/v1/admin/:communityId/mirror-groups/:groupId/members/:memberId",
-      "DELETE /api/v1/admin/:communityId/mirror-groups/:groupId/members/:memberId"
-    ]
-  },
   "linked-servers": {
     "label": "Linked servers",
     "endpoints": [
@@ -22,39 +9,6 @@
       "POST /api/v1/admin/:communityId/server-link-requests",
       "POST /api/v1/admin/:communityId/server-link-requests/:requestId/approve",
       "POST /api/v1/admin/:communityId/server-link-requests/:requestId/reject"
-    ]
-  },
-  "custom-domains": {
-    "label": "Custom domains",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/domains",
-      "POST /api/v1/admin/:communityId/domains",
-      "POST /api/v1/admin/:communityId/domains/:domainId/verify",
-      "DELETE /api/v1/admin/:communityId/domains/:domainId"
-    ]
-  },
-  "bot-detection": {
-    "label": "Bot detection",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/bot-detection",
-      "POST /api/v1/admin/:communityId/bot-detection/:resultId/review",
-      "POST /api/v1/admin/:communityId/bot-detection/:resultId/mark-reviewed"
-    ]
-  },
-  "community-analytics": {
-    "label": "Community analytics",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/analytics/basic",
-      "GET /api/v1/admin/:communityId/analytics/health-score",
-      "GET /api/v1/admin/:communityId/analytics/bad-actors",
-      "GET /api/v1/admin/:communityId/analytics/retention"
-    ]
-  },
-  "ai-insights": {
-    "label": "AI insights",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/ai-insights",
-      "GET /api/v1/admin/:communityId/ai-insights/:insightId"
     ]
   },
   "software-discovery": {
@@ -100,26 +54,6 @@
       "POST /api/v1/user/oauth/credentials/:id/test"
     ]
   },
-  "community-security": {
-    "label": "Community security",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/security/config",
-      "PUT /api/v1/admin/:communityId/security/config",
-      "GET /api/v1/admin/:communityId/security/blocked-words",
-      "POST /api/v1/admin/:communityId/security/blocked-words",
-      "PUT /api/v1/admin/:communityId/security/blocked-words/:wordId",
-      "DELETE /api/v1/admin/:communityId/security/blocked-words/:wordId",
-      "GET /api/v1/admin/:communityId/security/warnings",
-      "GET /api/v1/admin/:communityId/security/moderation-log"
-    ]
-  },
-  "music-playback": {
-    "label": "Music dashboard and playback",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/music/dashboard",
-      "POST /api/v1/admin/:communityId/music/playback/control"
-    ]
-  },
   "member-server-link-requests": {
     "label": "Community link requests",
     "endpoints": [
@@ -142,21 +76,6 @@
       "PUT /api/v1/marketplace/vendor/github-sync/connections/:id",
       "DELETE /api/v1/marketplace/vendor/github-sync/connections/:id",
       "POST /api/v1/marketplace/vendor/github-sync/connections/:id/test"
-    ]
-  },
-  "ai-knowledge": {
-    "label": "AI knowledge sources",
-    "note": "Blocked on hub-api authz/encryption fix: source update/delete/reindex lack a community ownership check, list does not require communityId, and the token is stored as sent. Re-point returns after the hub-api fix.",
-    "endpoints": [
-      "GET /api/v1/admin/ai-knowledge/settings/:communityId",
-      "PUT /api/v1/admin/ai-knowledge/settings/:communityId",
-      "GET /api/v1/admin/ai-knowledge/health/:communityId"
-    ]
-  },
-  "media-byok": {
-    "label": "Media generation (Gemini key)",
-    "endpoints": [
-      "GET /api/v1/admin/:communityId/media/usage"
     ]
   }
 }

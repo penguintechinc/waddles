@@ -1834,6 +1834,7 @@ def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
         return
 
     bind_auth_tables(dal, migrate=migrate)
+    bind_community_domains_table(dal, migrate=migrate)
 
     dal.define_table(
         "platform_admins",
@@ -3642,5 +3643,212 @@ def bind_tenant_license_key_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("license_key_fingerprint", "string", length=16, notnull=True),
         Field("license_key_set_at", "datetime", notnull=True),
         Field("license_key_set_by", "integer"),
+        migrate=migrate,
+    )
+
+
+def bind_community_domains_table(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `community_domains` (migration `004_add_missing_tables.sql`). Idempotent."""
+    if "community_domains" in dal.tables:
+        return
+    dal.define_table(
+        "community_domains",
+        Field("community_id", "integer", notnull=True),
+        Field("domain", "string", length=255, notnull=True),
+        Field("is_verified", "boolean", default=False),
+        Field("verification_token", "string", length=255),
+        Field("verified_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_music_playback_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind legacy music playback tables (migrations `005` and `012`). Idempotent."""
+    if "music_playback_state" not in dal.tables:
+        dal.define_table(
+            "music_playback_state",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("current_track", "json"),
+            Field("queue", "json"),
+            Field("is_playing", "boolean", default=False),
+            Field("volume", "integer", default=50),
+            Field("repeat_mode", "string", length=20, default="off"),
+            Field("shuffle", "boolean", default=False),
+            Field("browser_source_active", "boolean", default=False),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "music_queue" not in dal.tables:
+        dal.define_table(
+            "music_queue",
+            Field("community_id", "integer", notnull=True),
+            Field("provider", "string", length=50, notnull=True),
+            Field("track_id", "string", length=255, notnull=True),
+            Field("track_name", "string", length=500),
+            Field("artist_name", "string", length=500),
+            Field("album_art_url", "string", length=500),
+            Field("duration_ms", "integer"),
+            Field("requested_by_user_id", "integer"),
+            Field("votes", "integer", default=0),
+            Field("position", "integer"),
+            Field("status", "string", length=20, default="queued"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+    if "music_playback_history" not in dal.tables:
+        dal.define_table(
+            "music_playback_history",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("track_id", "string", length=255, notnull=True),
+            Field("track_name", "string", length=500),
+            Field("artist_name", "string", length=500),
+            Field("album_name", "string", length=500),
+            Field("duration_ms", "integer"),
+            Field("played_at", "datetime"),
+            Field("played_by_username", "string", length=255),
+            Field("played_by_user_id", "integer"),
+            migrate=migrate,
+        )
+
+
+def bind_bot_detection_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind bot-detection tables (migrations `000` and `045`). Idempotent."""
+    if "bot_detection_results" not in dal.tables:
+        dal.define_table(
+            "bot_detection_results",
+            Field("community_id", "integer", notnull=True),
+            Field("user_id", "integer"),
+            Field("username", "string", length=255),
+            Field("confidence", "double", default=0.0),
+            Field("reasons", "json"),
+            Field("review_status", "string", length=20, default="pending"),
+            Field("review_action", "string", length=30),
+            Field("review_notes", "text"),
+            Field("detected_at", "datetime"),
+            Field("reviewed_at", "datetime"),
+            Field("reviewed_by", "integer"),
+            migrate=migrate,
+        )
+    if "analytics_bot_scores" not in dal.tables:
+        dal.define_table(
+            "analytics_bot_scores",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("score", "integer", notnull=True),
+            Field("grade", "string", length=1, notnull=True),
+            Field("bad_actor_score", "integer", default=0),
+            Field("reputation_score", "integer", default=0),
+            Field("security_score", "integer", default=0),
+            Field("ai_behavioral_score", "integer", default=0),
+            Field("suspected_bot_count", "integer", default=0),
+            Field("high_confidence_bot_count", "integer", default=0),
+            Field("total_users_analyzed", "integer", default=0),
+            Field("community_size_category", "string", length=20, default="small"),
+            Field("calculation_metadata", "json"),
+            Field("calculated_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "analytics_suspected_bots" not in dal.tables:
+        dal.define_table(
+            "analytics_suspected_bots",
+            Field("community_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("platform_user_id", "string", length=255, notnull=True),
+            Field("username", "string", length=255),
+            Field("confidence_score", "integer", notnull=True),
+            Field("detection_reasons", "json"),
+            Field("ai_analysis", "text"),
+            Field("behavioral_flags", "json"),
+            Field("first_detected_at", "datetime"),
+            Field("last_activity_at", "datetime"),
+            Field("is_confirmed_bot", "boolean", default=False),
+            Field("is_false_positive", "boolean", default=False),
+            Field("reviewed_by", "integer"),
+            Field("reviewed_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_mirror_group_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `mirror_groups` and `mirror_group_members` (migrations `046` & `057`). Idempotent."""
+    if "mirror_groups" not in dal.tables:
+        dal.define_table(
+            "mirror_groups",
+            Field("community_id", "integer", notnull=True),
+            Field("name", "string", length=100, notnull=True),
+            Field("description", "text", default=""),
+            Field("is_active", "boolean", default=True),
+            Field("config", "json"),
+            Field("channel_type", "string", length=30, default="chat"),
+            Field("created_by", "integer"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "mirror_group_members" not in dal.tables:
+        dal.define_table(
+            "mirror_group_members",
+            Field("mirror_group_id", "integer", notnull=True),
+            Field("community_server_id", "integer", notnull=True),
+            Field("community_server_channel_id", "integer"),
+            Field("direction", "string", length=20, default="both"),
+            Field("is_active", "boolean", default=True),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_community_security_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind community security / moderation tables (alembic `0008`, `000`, `072`). Idempotent."""
+    if "community_moderation_config" not in dal.tables:
+        dal.define_table(
+            "community_moderation_config",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("enabled_categories", "json"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            primarykey=["community_id"],
+            migrate=migrate,
+        )
+    _define_audit_log(dal, migrate=migrate)
+    if "music_moderation_log" not in dal.tables:
+        dal.define_table(
+            "music_moderation_log",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("actor_user_id", "integer"),
+            Field("action", "string", length=30, notnull=True),
+            Field("target_queue_id", "integer"),
+            Field("target_playlist_id", "string", length=64),
+            Field("reason", "text"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def bind_ai_insights_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `ai_insights` (migration `004_add_missing_tables.sql`). Idempotent."""
+    if "ai_insights" in dal.tables:
+        return
+    dal.define_table(
+        "ai_insights",
+        Field("community_id", "integer", notnull=True),
+        Field("insight_type", "string", length=100, notnull=True),
+        Field("title", "string", length=255, notnull=True),
+        Field("summary", "text"),
+        Field("metadata", "json"),
+        Field("data", "json"),
+        Field("confidence_score", "double"),
+        Field("priority", "string", length=20, default="normal"),
+        Field("status", "string", length=50, default="active"),
+        Field("created_at", "datetime"),
+        Field("expires_at", "datetime"),
         migrate=migrate,
     )

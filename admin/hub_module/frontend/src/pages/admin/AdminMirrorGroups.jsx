@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
+import { isFeatureServed } from '../../lib/unservedFeatures';
 import { FormModalBuilder } from '../../components/FormModal';
 import { getPlatformIcon } from '../../utils/platformConfig';
 import { WADDLES_COLORS } from '../../theme/waddlebotTheme';
@@ -43,7 +44,9 @@ function AdminMirrorGroups() {
     try {
       const [groupsRes, serversRes] = await Promise.all([
         adminApi.getMirrorGroups(communityId),
-        adminApi.getServers(communityId, { status: 'approved' }),
+        isFeatureServed('linked-servers')
+          ? adminApi.getServers(communityId, { status: 'approved' })
+          : Promise.resolve({ data: { servers: [] } }),
       ]);
       setGroups(groupsRes.data.groups || []);
       setServers(serversRes.data.servers || []);

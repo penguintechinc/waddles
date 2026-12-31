@@ -675,7 +675,10 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
     ),
     (
         _ra(AuditCategory.ADMIN, AuditAction.ADMIN_AI_CONFIG_CHANGED),
-        (("PUT", f"{_ADM}/ai/config"),),
+        (
+            ("PUT", f"{_ADM}/ai/config"),
+            ("PUT", f"{_P}/admin/ai-knowledge/settings/<cuuid:community_id>"),
+        ),
     ),
     (
         _ra(AuditCategory.ADMIN, AuditAction.ADMIN_MUSIC_CONFIG_CHANGED),
@@ -686,6 +689,7 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
             ("DELETE", f"{_ADM}/music/radio-stations/<puuid:station_id>"),
             ("POST", f"{_ADM}/music/radio-stations/<puuid:station_id>/test"),
             ("PUT", f"{_ADM}/music/radio-stations/<puuid:station_id>/default"),
+            ("POST", f"{_ADM}/music/playback/control"),
         ),
     ),
     (
@@ -732,6 +736,21 @@ _INLINE_AUTHZ_GROUPS: Final[tuple[tuple[RouteAudit, tuple[tuple[str, str], ...]]
                 "PUT",
                 "/api/v1/admin/<cuuid:community_id>/interaction/channels/<puuid:channel_id>/permissions",
             ),
+            ("POST", f"{_ADM}/domains"),
+            ("POST", f"{_ADM}/domains/<int:domain_id>/verify"),
+            ("DELETE", f"{_ADM}/domains/<int:domain_id>"),
+            ("POST", f"{_ADM}/bot-detection/<int:result_id>/review"),
+            ("POST", f"{_ADM}/bot-detection/<int:result_id>/mark-reviewed"),
+            ("POST", f"{_ADM}/mirror-groups"),
+            ("PUT", f"{_ADM}/mirror-groups/<int:group_id>"),
+            ("DELETE", f"{_ADM}/mirror-groups/<int:group_id>"),
+            ("POST", f"{_ADM}/mirror-groups/<int:group_id>/members"),
+            ("PUT", f"{_ADM}/mirror-groups/<int:group_id>/members/<int:member_id>"),
+            ("DELETE", f"{_ADM}/mirror-groups/<int:group_id>/members/<int:member_id>"),
+            ("PUT", f"{_ADM}/security/config"),
+            ("POST", f"{_ADM}/security/blocked-words"),
+            ("PUT", f"{_ADM}/security/blocked-words/<int:word_id>"),
+            ("DELETE", f"{_ADM}/security/blocked-words/<int:word_id>"),
         ),
     ),
     (

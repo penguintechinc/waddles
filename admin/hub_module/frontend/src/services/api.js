@@ -380,7 +380,19 @@ export const adminApi = {
   getMusicDashboard: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/music/dashboard`),
   controlPlayback: (communityId, action) =>
-    api.post(`/api/v1/admin/${communityId}/music/playback/control`, { action }),
+    api.post(
+      `/api/v1/admin/${communityId}/music/playback/control`,
+      typeof action === 'string' ? { action } : action,
+    ),
+  // Media BYOK (Gemini) keys & usage
+  getMediaByokKeys: (communityId) =>
+    api.get(`/api/v1/admin/${communityId}/media/byok-keys`),
+  setMediaByokKey: (communityId, data) =>
+    api.put(`/api/v1/admin/${communityId}/media/byok-keys`, data),
+  deleteMediaByokKey: (communityId, provider) =>
+    api.delete(`/api/v1/admin/${communityId}/media/byok-keys/${provider}`),
+  getMediaUsage: (communityId, params) =>
+    api.get(`/api/v1/admin/${communityId}/media/usage`, { params }),
 
   // ===== Live Streaming =====
   getStreamConfig: (communityId) =>

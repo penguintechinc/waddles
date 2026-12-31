@@ -1138,6 +1138,83 @@ async def submit_suggestion_feedback(data: SuggestionFeedbackRequest, suggestion
     return SuggestionFeedbackResponse(success=True, suggestion=await _suggestion_dto(suggestion))
 
 
+@dataclass(slots=True, frozen=True)
+class AIKnowledgeSettingsRequest:
+    """Request DTO for `PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`."""
+
+    confidenceThreshold: float | None = None
+    autoReply: bool | None = None
+    notifyOnNoMatch: bool | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class AIKnowledgeSettingsResponse:
+    """Response DTO for `GET/PUT /api/v1/admin/ai-knowledge/settings/<cuuid>`."""
+
+    success: bool
+    settings: bot_ai_knowledge.AIKnowledgeSettings
+
+
+@dataclass(slots=True, frozen=True)
+class AIKnowledgeHealthResponse:
+    """Response DTO for `GET /api/v1/admin/ai-knowledge/health/<cuuid>`."""
+
+    success: bool
+    health: bot_ai_knowledge.AIKnowledgeHealth | None
+
+
+@bot_bp.route("/ai-knowledge/settings/<cuuid:community_id>", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(AIKnowledgeSettingsResponse)
+async def get_ai_knowledge_settings_route(community_id: int) -> Any:
+    """Return per-community AI knowledge assistant settings."""
+    try:
+        settings = await _to_thread(
+            bot_ai_knowledge.get_ai_knowledge_settings, _dal(), community_id
+        )
+    except bot_ai_knowledge.KnowledgeServiceError as exc:
+        logger.warning("ai-knowledge settings read failed: status=%s", exc.status)
+        return _error(str(exc), exc.status, "NOT_FOUND" if exc.status == 404 else "BAD_REQUEST")
+    return AIKnowledgeSettingsResponse(success=True, settings=settings)
+
+
+@bot_bp.route("/ai-knowledge/settings/<cuuid:community_id>", methods=["PUT"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_request(AIKnowledgeSettingsRequest)
+@validate_response(AIKnowledgeSettingsResponse)
+async def update_ai_knowledge_settings_route(
+    data: AIKnowledgeSettingsRequest, community_id: int
+) -> Any:
+    """Persist per-community AI knowledge assistant settings."""
+    try:
+        settings = await _to_thread(
+            partial(
+                bot_ai_knowledge.update_ai_knowledge_settings,
+                _dal(),
+                community_id,
+                confidence_threshold=data.confidenceThreshold,
+                auto_reply=data.autoReply,
+                notify_on_no_match=data.notifyOnNoMatch,
+            )
+        )
+    except bot_ai_knowledge.KnowledgeServiceError as exc:
+        logger.warning("ai-knowledge settings update refused: status=%s", exc.status)
+        return _error(str(exc), exc.status, "NOT_FOUND" if exc.status == 404 else "BAD_REQUEST")
+    return AIKnowledgeSettingsResponse(success=True, settings=settings)
+
+
+@bot_bp.route("/ai-knowledge/health/<cuuid:community_id>", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(AIKnowledgeHealthResponse)
+async def get_ai_knowledge_health_route(community_id: int) -> Any:
+    """Return real index freshness, helpfulness, and match-rate metrics (`None` if empty)."""
+    health = await _to_thread(bot_ai_knowledge.get_ai_knowledge_health, _dal(), community_id)
+    return AIKnowledgeHealthResponse(success=True, health=health)
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Server Manager / RCON -- rconController.js
 # ═══════════════════════════════════════════════════════════════════════

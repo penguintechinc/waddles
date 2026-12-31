@@ -74,7 +74,7 @@ describe('AdminDomains listing', () => {
   it('shows DNS instructions only for unverified domains that have a token', async () => {
     await loaded();
     expect(screen.getAllByText('DNS Verification Required')).toHaveLength(1);
-    expect(screen.getByText('_waddlebot.pending.example.com')).toBeInTheDocument();
+    expect(screen.getByText('_waddles-verify.pending.example.com')).toBeInTheDocument();
     expect(screen.getByText('tok-abc')).toBeInTheDocument();
   });
 
@@ -252,14 +252,14 @@ describe('AdminDomains DNS copy helpers', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await loaded();
 
-    const nameRow = screen.getByText('_waddlebot.pending.example.com').closest('div.flex');
+    const nameRow = screen.getByText('_waddles-verify.pending.example.com').closest('div.flex');
     const tokenRow = screen.getByText('tok-abc').closest('div.flex');
 
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     await act(async () => {
       fireEvent.click(within(nameRow).getByRole('button'));
     });
-    expect(writeText).toHaveBeenCalledWith('_waddlebot.pending.example.com');
+    expect(writeText).toHaveBeenCalledWith('_waddles-verify.pending.example.com');
     expect(nameRow.querySelector('.text-green-400')).toBeInTheDocument();
 
     await act(async () => {
