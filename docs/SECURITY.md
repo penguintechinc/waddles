@@ -17,7 +17,7 @@ Waddles's threat model addresses risks across multiple attack vectors:
 
 **1. External Threats**
 - **Unauthorized API Access**: Mitigated through API key authentication, JWT tokens, and rate limiting
-- **DDoS Attacks**: Protected via Kong Gateway rate limiting and distributed architecture
+- **DDoS Attacks**: Protected via per-service rate limiting and Kubernetes Ingress-level controls
 - **SQL Injection**: Prevented through parameterized queries and ORM usage
 - **XSS/CSRF**: Frontend sanitization, CSP headers, and CSRF tokens
 - **Webhook Spoofing**: HMAC-SHA256 signature verification for all webhooks
@@ -92,18 +92,29 @@ Content-Type: application/json
 
 **Purpose**: User session management and browser-based authentication
 
-**Token Structure**:
+**Token Structure** (header carries `alg: ES256` and the signing key's `kid`; every claim in the first row is
+mandatory and a token missing any of them is rejected):
 ```json
 {
-  "sub": "user_12345",
-  "username": "streamername",
-  "email": "user@example.com",
-  "roles": ["community_owner", "moderator"],
+  "sub": "12345",
+  "iss": "waddlebot",
+  "aud": "waddlebot-services",
   "iat": 1702310400,
   "exp": 1702396800,
+  "scope": "community:read tenant:read",
+  "tenant": "global",
+  "teams": [],
+  "username": "streamername",
+  "email": "user@example.com",
+  "roles": ["viewer"],
   "type": "access"
 }
 ```
+
+**Keys** (Secrets T10): platform JWTs are signed ES256 by hub-api with a P-256 key sealed in
+`platform_vault`; every verifier holds public keys only (`kid` selects the key, the algorithm is
+pinned in code). There is no shared JWT secret and no HS256 acceptance anywhere. See
+[`PLATFORM_VAULT.md`](PLATFORM_VAULT.md#jwt-signing-es256-t10).
 
 **Token Generation**:
 ```python
@@ -114,16 +125,17 @@ token = create_jwt_token(
     username="streamername",
     email="user@example.com",
     roles=["community_owner", "moderator"],
-    secret_key=os.getenv('JWT_SECRET'),
-    expiration_hours=24
-)
+    tenant='global',            # mandatory -- there is no untenanted token
+    scope='community:read',
+    session_id='42',   # `sid` claim -- the login session (omit for service tokens)
+)                      # default lifetime 15 min; every token also carries a random `jti`
 ```
 
 **Token Verification**:
 ```python
 from flask_core.auth import verify_jwt_token
 
-payload = verify_jwt_token(token, secret_key=os.getenv('JWT_SECRET'))
+payload = verify_jwt_token(token)  # ES256, public key chosen by the token's `kid`
 if payload:
     user_id = payload['sub']
     roles = payload['roles']
@@ -133,16 +145,23 @@ else:
 ```
 
 **Security Features**:
-- HMAC-SHA256 signing algorithm
-- Short expiration windows (1-24 hours)
-- Refresh token rotation with grace periods
-- Automatic revocation on logout
+- HMAC-SHA256 signing algorithm, pinned: one algorithm per verifier, `alg: none` and every other
+  algorithm rejected, `jku`/`jwk`/`x5u`/`x5c`/`crit` headers rejected (RFC 8725) -- see
+  [JWT Verification](JWT_VERIFICATION.md)
+- `iss`, `aud`, `sub`, `iat`, `exp`, `scope` and `tenant` enforced on every verification; no
+  default-tenant fallback
+- Access tokens live 15 minutes (`JWT_ACCESS_TTL_SECONDS`, 300-900); no token may live over 1 h
+- Rotating, HttpOnly refresh token (digest at rest, reuse detection, parallel-refresh grace)
+- Server-side revocation before `exp`: by `jti`, by login session, or per-user "revoke all"
+  (logout, admin revoke, password / authenticator change) -- see
+  [Session Revocation](TOKEN_REVOCATION.md)
 - Role claims for authorization decisions
 
 **Token Lifecycle**:
-1. **Login**: User authenticates → JWT issued with 24h expiration
-2. **Refresh**: Before expiration → New token issued, old token grace period (7 days)
-3. **Logout**: Token added to blacklist (Redis TTL = remaining token lifetime)
+1. **Login**: User authenticates → 15-minute access JWT (`jti`, `sid`) + rotating refresh cookie
+2. **Refresh**: Refresh cookie → new access token, refresh token rotated; a reused token revokes the session
+3. **Logout / revoke**: session ended in the database and `sid`/`jti`/per-user cutoff written to the
+   revocation store (Valkey, TTL = remaining token lifetime); checked on every verification
 4. **Rotation**: JWT signing keys rotated annually with 7-day grace period
 
 ### 3. OAuth 2.0 Flows

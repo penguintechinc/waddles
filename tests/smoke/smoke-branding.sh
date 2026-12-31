@@ -131,18 +131,6 @@ test_infrastructure_identifiers() {
         record_fail "Helm values.yaml not found at $helm_values"
     fi
 
-    # pubspec.yaml package name should be "gazer_waddlebot"
-    local pubspec="${PROJECT_ROOT}/mobile/flutter_gazer/pubspec.yaml"
-    if [ -f "$pubspec" ]; then
-        if grep -q 'name: gazer_waddlebot' "$pubspec"; then
-            record_pass "pubspec.yaml package name is 'gazer_waddlebot'"
-        else
-            record_fail "pubspec.yaml package name is not 'gazer_waddlebot'"
-        fi
-    else
-        record_fail "pubspec.yaml not found at $pubspec"
-    fi
-
     # DB name/user in values.yaml should be "waddlebot"
     if [ -f "$helm_values" ]; then
         if grep -qE '(database|dbname|db_name|user).*waddlebot' "$helm_values"; then
@@ -201,18 +189,6 @@ test_display_names() {
         fi
     else
         record_fail "Hub frontend index.html not found"
-    fi
-
-    # Premium/Desktop/cmd/main.go Short/Long should contain "Waddles"
-    local main_go="${PROJECT_ROOT}/Premium/Desktop/cmd/main.go"
-    if [ -f "$main_go" ]; then
-        if grep -q 'Waddles' "$main_go"; then
-            record_pass "Premium Desktop main.go contains 'Waddles' branding"
-        else
-            record_fail "Premium Desktop main.go does not contain 'Waddles' branding"
-        fi
-    else
-        record_fail "Premium Desktop main.go not found"
     fi
 
     # AdminLayout.jsx heading should contain "Waddles"

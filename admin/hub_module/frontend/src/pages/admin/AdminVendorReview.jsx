@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { marketplaceAdminApi } from '../../services/api';
 import './AdminVendorReview.css';
 
 const RISK_COLORS = {
@@ -22,24 +23,24 @@ export default function AdminVendorReview() {
   const [publishImmediate, setPublishImmediate] = useState(false);
 
   useEffect(() => {
+    // The bare `/superadmin/vendor-submissions` route has no `:submissionId`; never request
+    // `vendor-submissions/undefined` -- wait for a real id instead.
+    if (!submissionId) {
+      setLoading(false);
+      return;
+    }
     fetchSubmission();
   }, [submissionId]);
 
   const fetchSubmission = async () => {
     try {
       setLoading(true);
-      const response = await fetch(`/api/v1/admin/vendor/submissions/${submissionId}`, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch submission');
-      }
-
-      const data = await response.json();
-      setSubmission(data.submission);
+      // SECURITY (security.md C4): the session JWT lives only in the HttpOnly
+      // `wb_session` cookie; the shared api client sends it (withCredentials).
+      const response = await marketplaceAdminApi.getVendorSubmission(submissionId);
+      setSubmission(response.data.submission);
     } catch (err) {
-      setError(err.message);
+      setError(err.response?.data?.message || 'Failed to fetch submission');
     } finally {
       setLoading(false);
     }
@@ -57,37 +58,17 @@ export default function AdminVendorReview() {
 
     setSubmitting(true);
     try {
-      let endpoint, body;
-
       if (action === 'approve') {
-        endpoint = `/api/v1/admin/vendor/submissions/${submissionId}/approve`;
-        body = {
+        await marketplaceAdminApi.approveVendorSubmission(submissionId, {
           adminNotes: message,
           publishImmediately: publishImmediate,
-        };
+        });
       } else if (action === 'reject') {
-        endpoint = `/api/v1/admin/vendor/submissions/${submissionId}/reject`;
-        body = {
-          rejectionReason: message,
-        };
+        await marketplaceAdminApi.rejectVendorSubmission(submissionId, { rejectionReason: message });
       } else if (action === 'request_info') {
-        endpoint = `/api/v1/admin/vendor/submissions/${submissionId}/request-info`;
-        body = {
-          message,
-        };
-      }
-
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${localStorage.getItem('token')}`,
-        },
-        body: JSON.stringify(body),
-      });
-
-      if (!response.ok) {
-        throw new Error('Action failed');
+        await marketplaceAdminApi.requestVendorSubmissionInfo(submissionId, { message });
+      } else {
+        throw new Error('Unknown action');
       }
 
       setAction(null);
@@ -96,11 +77,23 @@ export default function AdminVendorReview() {
       await fetchSubmission();
       alert('Action completed successfully');
     } catch (err) {
-      alert(`Error: ${err.message}`);
+      alert(`Error: ${err.response?.data?.message || err.message}`);
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (!submissionId) {
+    return (
+      <div className="admin-vendor-review" data-testid="no-submission-selected">
+        <h1>Vendor Module Submission Review</h1>
+        <p>No submission selected. Open a vendor request to review its submission.</p>
+        <button onClick={() => navigate('/superadmin/vendor-requests')} className="btn btn-primary">
+          Back to Vendor Requests
+        </button>
+      </div>
+    );
+  }
 
   if (loading) {
     return <div className="admin-vendor-review loading">Loading submission...</div>;
@@ -112,7 +105,7 @@ export default function AdminVendorReview() {
         <div className="error-message">
           <h2>Error</h2>
           <p>{error}</p>
-          <button onClick={() => navigate('/admin/vendor-submissions')} className="btn btn-primary">
+          <button onClick={() => navigate('/superadmin/vendor-requests')} className="btn btn-primary">
             Back to Submissions
           </button>
         </div>
@@ -217,7 +210,7 @@ export default function AdminVendorReview() {
           <div className="scopes-list">
             {submission.scopes && submission.scopes.length > 0 ? (
               submission.scopes.map((scope) => (
-                <div key={scope.id} className="scope-item" style={{borderLeftColor: RISK_COLORS[scope.risk_level]}}>
+                <div key={scope.scopeName ?? scope.scope_name ?? scope.id} className="scope-item" style={{borderLeftColor: RISK_COLORS[scope.risk_level]}}>
                   <div className="scope-header">
                     <h4>{scope.scope_name}</h4>
                     <span className={`risk-badge risk-${scope.risk_level}`}>
@@ -390,8 +383,9 @@ export default function AdminVendorReview() {
                 )}
 
                 <div className="form-group">
-                  <label>Message/Notes</label>
+                  <label htmlFor="admin-vendor-review-message-notes">Message/Notes</label>
                   <textarea
+                    id="admin-vendor-review-message-notes"
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
                     rows="4"
@@ -432,7 +426,7 @@ export default function AdminVendorReview() {
 
       <div className="review-footer">
         <button
-          onClick={() => navigate('/admin/vendor-submissions')}
+          onClick={() => navigate('/superadmin/vendor-requests')}
           className="btn btn-secondary"
         >
           ← Back to Submissions

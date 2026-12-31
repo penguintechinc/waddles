@@ -14,7 +14,9 @@ import {
   ClockIcon,
   ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
-import api from '../../services/api';
+import { vendorApi } from '../../services/api';
+import { PanelErrorState } from '../../components/ui';
+import { asArray, unwrapEnvelope, normalizeDiscountCodePage, normalizeModules } from './vendorWire';
 
 // ─── Toast ────────────────────────────────────────────────────────────────────
 
@@ -37,6 +39,7 @@ function Toast({ toasts, onDismiss }) {
           )}
           <span>{t.message}</span>
           <button
+            aria-label="Dismiss notification"
             onClick={() => onDismiss(t.id)}
             className="ml-2 opacity-60 hover:opacity-100 transition-opacity"
           >
@@ -54,11 +57,11 @@ function ConfirmDialog({ open, title, message, confirmLabel = 'Confirm', onConfi
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-      <div className="bg-navy-800 border border-navy-700 rounded-xl p-6 w-full max-w-sm shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="vendor-discount-codes-dialog-1-title" className="bg-navy-800 border border-navy-700 rounded-xl p-6 w-full max-w-sm shadow-2xl">
         <div className="flex items-start space-x-3 mb-4">
           <ExclamationTriangleIcon className="w-6 h-6 text-orange-400 flex-shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-white font-semibold">{title}</h3>
+            <h3 id="vendor-discount-codes-dialog-1-title" className="text-white font-semibold">{title}</h3>
             <p className="text-navy-300 text-sm mt-1">{message}</p>
           </div>
         </div>
@@ -230,9 +233,9 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
 
     try {
       if (editCode) {
-        await api.put(`/vendor/discount-codes/${editCode.id}`, payload);
+        await vendorApi.updateDiscountCode(editCode.id, payload);
       } else {
-        await api.post('/vendor/discount-codes', payload);
+        await vendorApi.createDiscountCode(payload);
       }
       onSaved(editCode ? 'Code updated.' : 'Code created.');
     } catch (err) {
@@ -246,13 +249,14 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
-      <div className="bg-navy-800 border border-navy-700 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="vendor-discount-codes-dialog-2-title" className="bg-navy-800 border border-navy-700 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
         {/* Modal header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-navy-700">
-          <h2 className="text-xl font-bold text-white">
+          <h2 id="vendor-discount-codes-dialog-2-title" className="text-xl font-bold text-white">
             {isEdit ? 'Edit Discount Code' : 'Create Discount Code'}
           </h2>
           <button
+            aria-label="Close"
             onClick={onClose}
             className="text-navy-400 hover:text-white transition-colors"
           >
@@ -270,31 +274,33 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
 
           {/* Code */}
           <div>
-            <label className="block text-sm font-medium text-navy-200 mb-1.5">
+            <label htmlFor="vendor-discount-codes-input" className="block text-sm font-medium text-navy-200 mb-1.5">
               Code <span className="text-red-400">*</span>
             </label>
             <input
+              id="vendor-discount-codes-input"
               type="text"
               value={form.code}
               onChange={handleCodeInput}
               disabled={isEdit}
               placeholder="e.g. LAUNCH50"
               maxLength={32}
-              className="w-full bg-navy-900 border border-navy-600 text-white font-mono tracking-widest rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500 disabled:opacity-50 disabled:cursor-not-allowed placeholder-navy-500"
+              className="w-full bg-navy-900 border border-navy-600 text-white font-mono tracking-widest rounded-lg px-3 py-2 text-sm focus:border-sky-500 disabled:opacity-50 disabled:cursor-not-allowed placeholder-navy-500"
             />
             <p className="text-xs text-navy-400 mt-1">Alphanumeric only — auto-uppercased.</p>
           </div>
 
           {/* Module */}
           <div>
-            <label className="block text-sm font-medium text-navy-200 mb-1.5">Module</label>
+            <label htmlFor="vendor-discount-codes-module" className="block text-sm font-medium text-navy-200 mb-1.5">Module</label>
             <select
+              id="vendor-discount-codes-module"
               value={form.module_id}
               onChange={(e) => set('module_id', e.target.value)}
-              className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500"
+              className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500"
             >
               <option value="">All My Modules</option>
-              {modules.map((m) => (
+              {asArray(modules).map((m) => (
                 <option key={m.id} value={m.id}>{m.name}</option>
               ))}
             </select>
@@ -344,6 +350,7 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
                   <span className="absolute left-3 top-1/2 -translate-y-1/2 text-navy-400 text-sm">$</span>
                 )}
                 <input
+                  aria-label="Discount value"
                   type="number"
                   min="0"
                   max={form.discount_type === 'percentage' ? '100' : undefined}
@@ -351,7 +358,7 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
                   value={form.discount_value}
                   onChange={(e) => set('discount_value', e.target.value)}
                   placeholder={form.discount_type === 'percentage' ? '25' : '5.00'}
-                  className={`w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500 ${
+                  className={`w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500 ${
                     form.discount_type === 'fixed' ? 'pl-7' : ''
                   } ${form.discount_type === 'percentage' ? 'pr-7' : ''}`}
                 />
@@ -365,28 +372,30 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
           {/* Two-column: Max Uses + Window Days */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-navy-200 mb-1.5">Max Uses</label>
+              <label htmlFor="vendor-discount-codes-max-uses" className="block text-sm font-medium text-navy-200 mb-1.5">Max Uses</label>
               <input
+                id="vendor-discount-codes-max-uses"
                 type="number"
                 min="1"
                 step="1"
                 value={form.max_uses}
                 onChange={(e) => set('max_uses', e.target.value)}
                 placeholder="Unlimited"
-                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500 placeholder-navy-500"
+                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500 placeholder-navy-500"
               />
               <p className="text-xs text-navy-400 mt-1">Leave empty for unlimited.</p>
             </div>
             <div>
-              <label className="block text-sm font-medium text-navy-200 mb-1.5">Window (days)</label>
+              <label htmlFor="vendor-discount-codes-window-days" className="block text-sm font-medium text-navy-200 mb-1.5">Window (days)</label>
               <input
+                id="vendor-discount-codes-window-days"
                 type="number"
                 min="1"
                 step="1"
                 value={form.usage_window_days}
                 onChange={(e) => set('usage_window_days', e.target.value)}
                 placeholder="No expiry"
-                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500 placeholder-navy-500"
+                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500 placeholder-navy-500"
               />
               <p className="text-xs text-navy-400 mt-1">Expires N days after creation.</p>
             </div>
@@ -394,15 +403,16 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
 
           {/* Application Months */}
           <div>
-            <label className="block text-sm font-medium text-navy-200 mb-1.5">Application Months</label>
+            <label htmlFor="vendor-discount-codes-application-months" className="block text-sm font-medium text-navy-200 mb-1.5">Application Months</label>
             <input
+              id="vendor-discount-codes-application-months"
               type="number"
               min="1"
               step="1"
               value={form.application_months}
               onChange={(e) => set('application_months', e.target.value)}
               placeholder="Forever"
-              className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500 placeholder-navy-500"
+              className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500 placeholder-navy-500"
             />
             <p className="text-xs text-navy-400 mt-1">Discount applies for first N months of subscription.</p>
           </div>
@@ -410,21 +420,23 @@ function CodeModal({ open, onClose, onSaved, editCode, modules }) {
           {/* Valid From / Until */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-navy-200 mb-1.5">Valid From</label>
+              <label htmlFor="vendor-discount-codes-valid-from" className="block text-sm font-medium text-navy-200 mb-1.5">Valid From</label>
               <input
+                id="vendor-discount-codes-valid-from"
                 type="date"
                 value={form.valid_from}
                 onChange={(e) => set('valid_from', e.target.value)}
-                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500"
+                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-navy-200 mb-1.5">Valid Until</label>
+              <label htmlFor="vendor-discount-codes-valid-until" className="block text-sm font-medium text-navy-200 mb-1.5">Valid Until</label>
               <input
+                id="vendor-discount-codes-valid-until"
                 type="date"
                 value={form.valid_until}
                 onChange={(e) => set('valid_until', e.target.value)}
-                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-sky-500"
+                className="w-full bg-navy-900 border border-navy-600 text-white rounded-lg px-3 py-2 text-sm focus:border-sky-500"
               />
             </div>
           </div>
@@ -513,14 +525,13 @@ function VendorDiscountCodes() {
       setLoading(true);
       const params = { page: pageNum, limit: LIMIT };
       if (statusFilter !== 'all') params.status = statusFilter;
-      const response = await api.get('/vendor/discount-codes', { params });
-      const data = response.data;
-      setCodes(data?.codes || data?.items || []);
-      const total = data?.total || data?.pagination?.total || 0;
+      const response = await vendorApi.getDiscountCodes(params);
+      const { codes: rows, total } = normalizeDiscountCodePage(unwrapEnvelope(response));
+      setCodes(rows);
       setTotalPages(Math.max(1, Math.ceil(total / LIMIT)));
       setError(null);
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Failed to load discount codes.');
+      setError(err);
       setCodes([]);
     } finally {
       setLoading(false);
@@ -529,8 +540,8 @@ function VendorDiscountCodes() {
 
   const loadModules = useCallback(async () => {
     try {
-      const response = await api.get('/vendor/modules');
-      setModules(response.data?.modules || []);
+      const response = await vendorApi.getModules();
+      setModules(normalizeModules(response.data));
     } catch {
       setModules([]);
     }
@@ -580,7 +591,7 @@ function VendorDiscountCodes() {
     setConfirm(null);
     setActionLoading(code.id + '-delete');
     try {
-      await api.delete(`/vendor/discount-codes/${code.id}`);
+      await vendorApi.deleteDiscountCode(code.id);
       addToast(`Code "${code.code}" deleted.`, 'success');
       loadCodes(page, filter);
     } catch (err) {
@@ -601,7 +612,7 @@ function VendorDiscountCodes() {
     setConfirm(null);
     setActionLoading(code.id + '-toggle');
     try {
-      await api.put(`/vendor/discount-codes/${code.id}`, { is_active: !code.is_active });
+      await vendorApi.updateDiscountCode(code.id, { is_active: !code.is_active });
       addToast(
         `Code "${code.code}" ${code.is_active ? 'deactivated' : 'activated'}.`,
         'success'
@@ -618,7 +629,7 @@ function VendorDiscountCodes() {
 
   const getModuleName = (module_id) => {
     if (!module_id) return 'All Modules';
-    const mod = modules.find((m) => String(m.id) === String(module_id));
+    const mod = asArray(modules).find((m) => String(m.id) === String(module_id));
     return mod ? mod.name : 'Unknown Module';
   };
 
@@ -689,9 +700,11 @@ function VendorDiscountCodes() {
 
         {/* Error */}
         {error && (
-          <div className="bg-red-500/10 border border-red-500/20 text-red-400 px-4 py-3 rounded-lg text-sm">
-            {error}
-          </div>
+          <PanelErrorState
+            feature="Discount codes"
+            error={error}
+            onRetry={() => loadCodes(page, filter)}
+          />
         )}
 
         {/* Filter tabs */}
@@ -716,7 +729,7 @@ function VendorDiscountCodes() {
           <div className="flex items-center justify-center h-48">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-gold-400" />
           </div>
-        ) : codes.length === 0 ? (
+        ) : error ? null : codes.length === 0 ? (
           /* Empty state */
           <div className="bg-navy-800 border border-navy-700 rounded-lg p-12 text-center">
             <TicketIcon className="w-14 h-14 text-navy-600 mx-auto mb-4" />

@@ -41,7 +41,6 @@ transport (stdio, SSE) the same way.
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, Dict, List, Optional
 
 from quart import Blueprint, current_app, jsonify, request
@@ -114,8 +113,7 @@ async def _resolve_identity(dal: Any) -> tuple[Any, Dict[str, Any]]:
     if not auth_header or not auth_header.startswith("Bearer "):
         raise _AuthError(401, "Authentication required")
 
-    secret_key = os.getenv("SECRET_KEY", "change-me-in-production")
-    payload = verify_jwt_token(auth_header[7:], secret_key)
+    payload = verify_jwt_token(auth_header[7:])
     if payload is None:
         raise _AuthError(401, "Invalid or expired token")
 

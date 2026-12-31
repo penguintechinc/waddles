@@ -1,0 +1,78 @@
+image:
+  repository: docker.io/libretranslate/libretranslate
+  tag: "v1.11.0"
+  # Multi-arch manifest index (linux/amd64 + linux/arm64).
+  digest: sha256:0fc2e45e252c94adb64046e8f21a6635f860bdeceeff1a15283434a7b7f98c30
+  pullPolicy: IfNotPresent
+
+namespace:
+  # Set true when installing into a new namespace to emit PSA `restricted` labels.
+  create: false
+
+libretranslate:
+  port: 5000
+  disableWebUi: true
+  updateModels: false
+  # Comma-separated ISO language codes to load (empty loads all installed models).
+  loadOnly: "en,es,fr,de,it,pt,ja,ko,zh,ru"
+  threads: 4
+  reqLimit: 0
+
+service:
+  port: 5000
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "2"
+    memory: 4Gi
+
+# STATEFUL EXCEPTION (approved): Argos Translate model package cache under /home/libretranslate/.local.
+persistence:
+  storageClassName: local-path
+  size: 10Gi
+
+securityContext:
+  runAsUser: 1032
+  runAsGroup: 1032
+
+network:
+  enabled: true
+  defaultDeny: true
+  consumerNamespaces:
+    - waddlebot
+  consumerLabel:
+    key: waddles.penguintech.io/libretranslate-client
+    value: "true"
+  # Hosts permitted when `libretranslate.updateModels` is true (keep empty when offline/cached).
+  modelRegistryFQDNs: []
+  clusterDnsMaxDepth: 6
+
+tetragon:
+  enabled: true
+  action: Sigkill
+  allowedExec:
+    - /app/venv/bin/libretranslate
+    - /app/venv/bin/python
+    - /app/venv/bin/python3
+    - /app/venv/bin/python3.11
+    - /usr/local/bin/python
+    - /usr/local/bin/python3
+    - /usr/local/bin/python3.11
+  runcCallers:
+    - /usr/bin/runc
+    - /usr/sbin/runc
+    - /usr/local/sbin/runc
+    - /usr/local/bin/runc
+  testAllowedExec:
+    - /bin/sh
+    - /usr/bin/curl
+    - /bin/grep
+    - /usr/bin/grep
+
+test:
+  image:
+    repository: docker.io/curlimages/curl
+    digest: sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69

@@ -1,0 +1,66 @@
+{{- /*
+One-shot, idempotent model pull (`ollama pull` skips layers already on the PVC). Emits ONE plain
+Job per configured model (`model` + `extraModels`) with `command: ["/bin/ollama", "pull", $model]`
+so no shell binary is ever needed under the enforced Tetragon `pull-exec-allowlist`.
+Not a Helm hook, so it never blocks `helm upgrade` (do not use --wait-for-jobs).
+*/}}
+{{- define "ollama.pullPodTemplate" -}}
+{{- $root := .root -}}
+{{- $model := .model -}}
+metadata:
+  labels:
+    {{- include "ollama.labels" (dict "root" $root "component" "model-pull") | nindent 4 }}
+spec:
+  restartPolicy: OnFailure
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with $root.Values.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $root.Values.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "ollama.podSecurityContext" $root | nindent 4 }}
+  containers:
+    - name: pull
+      image: {{ include "ollama.image" $root }}
+      imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+      command: ["/bin/ollama", "pull", {{ $model | quote }}]
+      env:
+        - name: OLLAMA_HOST
+          value: {{ include "ollama.url" $root | quote }}
+        - name: HOME
+          value: /tmp
+      resources:
+        {{- toYaml $root.Values.pullJob.resources | nindent 8 }}
+      securityContext:
+        {{- include "ollama.containerSecurityContext" $root | nindent 8 }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 64Mi
+{{- end -}}
+{{- $models := concat (list (required "model is required" .Values.model)) (.Values.extraModels | default list) -}}
+{{- range $idx, $model := $models }}
+{{- $ctx := dict "root" $ "model" $model -}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-pull-%s" (include "ollama.fullname" $) (include "ollama.pullPodTemplate" $ctx | sha256sum | trunc 8) }}
+  labels:
+    {{- include "ollama.labels" (dict "root" $ "component" "model-pull") | nindent 4 }}
+  annotations:
+    ollama/model: {{ $model | quote }}
+spec:
+  backoffLimit: {{ $.Values.pullJob.backoffLimit }}
+  activeDeadlineSeconds: {{ $.Values.pullJob.activeDeadlineSeconds }}
+  template:
+    {{- include "ollama.pullPodTemplate" $ctx | nindent 4 }}
+{{ end }}

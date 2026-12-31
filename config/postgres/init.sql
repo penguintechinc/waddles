@@ -1,3 +1,17 @@
+-- ============================================================================
+-- LOCAL DEVELOPMENT ONLY -- docker-compose's postgres initdb hook.
+--
+-- SECURITY (H-1, CWE-798): the `*_dev_changeme` / `dev123` passwords below are
+-- repo-public development credentials. This file is mounted ONLY by
+-- docker-compose.yml (infra-postgres -> /docker-entrypoint-initdb.d); the Helm
+-- chart ships its own credential-free init script (templates/infrastructure/
+-- postgres.yaml) and NO container image, chart, or migration copies this file
+-- (asserted by alembic/tests/test_repo_credentials_guard.py). On any shared
+-- database these roles are stripped of LOGIN + password by
+-- alembic/versions/0055_per_service_db_roles.py. Never run this file against
+-- alpha/beta/gamma/production, and never reuse any value from it there.
+-- ============================================================================
+
 -- Waddles Development Database Initialization
 -- This script sets up the basic database structure for development
 
@@ -123,14 +137,6 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'alias_interaction') THEN
         CREATE ROLE alias_interaction WITH LOGIN PASSWORD 'mod_alias_interaction_dev_changeme';
-    END IF;
-END
-$$;
-
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'calendar_interaction') THEN
-        CREATE ROLE calendar_interaction WITH LOGIN PASSWORD 'mod_calendar_interaction_dev_changeme';
     END IF;
 END
 $$;
@@ -403,9 +409,6 @@ GRANT USAGE ON SCHEMA public TO ai_interaction;
 
 GRANT CONNECT ON DATABASE waddlebot TO alias_interaction;
 GRANT USAGE ON SCHEMA public TO alias_interaction;
-
-GRANT CONNECT ON DATABASE waddlebot TO calendar_interaction;
-GRANT USAGE ON SCHEMA public TO calendar_interaction;
 
 GRANT CONNECT ON DATABASE waddlebot TO inventory_interaction;
 GRANT USAGE ON SCHEMA public TO inventory_interaction;

@@ -1,0 +1,15 @@
+# Beta overrides.
+libretranslate:
+  updateModels: true
+  loadOnly: "en,es,fr,de,it,pt,ja,ko,zh,ru"
+  threads: 4
+
+network:
+  modelRegistryFQDNs:
+    - argos-net.com
+    - www.argosopentech.com
+    - data.argosopentech.com
+    - raw.githubusercontent.com
+    - github.com
+    - objects.githubusercontent.com
+    - release-assets.githubusercontent.com

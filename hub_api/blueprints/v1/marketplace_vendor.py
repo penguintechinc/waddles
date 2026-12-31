@@ -26,23 +26,83 @@ auto-discovery -- no edit to `routers/v1.py` needed.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
 from flask_core.tenancy import tenant_middleware
 from quart import Blueprint, Response, current_app, jsonify, request
+from quart_schema import validate_response
 
 from services import marketplace_analytics_service as analytics
 from services import marketplace_review_service as review
 from services import marketplace_vendor_service as vendor
 from services.current_user import get_current_user_id
+from services.db_routing import get_read_dal, reads_from_replica
 from services.errors import ApiError
+from services.marketplace_public_ids import body_id, global_target, marketplace_view_arg_hook
+from services.public_ids import UNKNOWN_ID, parse_public_id
 from services.schema import bind_marketplace_vendor_tables
 
 vendor_bp = Blueprint("v1_marketplace_vendor", __name__, url_prefix="/api/v1/marketplace/vendor")
 vendor_public_bp = Blueprint(
     "v1_marketplace_vendor_public", __name__, url_prefix="/api/v1/marketplace/public/vendor"
 )
+
+
+#: `<puuid:module_id>` -> `marketplace_modules`; ownership (`_owned_module_or_404`) is the fence.
+vendor_bp.before_request(
+    marketplace_view_arg_hook(
+        {"module_id": global_target("marketplace_modules")}, bind_marketplace_vendor_tables
+    )
+)
+
+
+@dataclass(slots=True, frozen=True)
+class SellerDTO:
+    """Vendor's own seller row (payout/revenue = financial data)."""
+
+    id: int
+    userId: int
+    displayName: str
+    description: str | None
+    websiteUrl: str | None
+    payoutMethod: str | None
+    totalRevenueCents: int
+    totalSubscribers: int
+    isVerified: bool
+    createdAt: str | None
+    updatedAt: str | None
+
+
+@dataclass(slots=True, frozen=True)
+class SellerResponse:
+    """`{success, seller}` envelope for the vendor-profile routes."""
+
+    success: bool
+    seller: SellerDTO | None
+
+
+@dataclass(slots=True, frozen=True)
+class VendorRequestDTO:
+    """Vendor-role request as its requester sees it (no contact PII)."""
+
+    id: int
+    requestId: str | None = None
+    status: str | None = None
+    companyName: str | None = None
+    rejectionReason: str | None = None
+    requestedAt: str | None = None
+    reviewedAt: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class VendorRequestResponse:
+    """`{success, request}` envelope for the vendor-request routes."""
+
+    success: bool
+    request: VendorRequestDTO | None
+    message: str | None = None
 
 
 def _dal() -> Any:
@@ -68,7 +128,8 @@ def _int_query_arg(name: str, default: int) -> int:
 
 
 @vendor_bp.route("/profile", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@validate_response(SellerResponse, 200)
 async def get_vendor_profile() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/profile`."""
     dal = _dal()
@@ -78,7 +139,8 @@ async def get_vendor_profile() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/profile", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@validate_response(SellerResponse, 201)
 async def create_vendor_profile() -> tuple[dict[str, Any], int]:
     """`POST /api/v1/marketplace/vendor/profile`."""
     dal = _dal()
@@ -92,7 +154,8 @@ async def create_vendor_profile() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/profile", methods=["PUT"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@validate_response(SellerResponse, 200)
 async def update_vendor_profile() -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/marketplace/vendor/profile`."""
     dal = _dal()
@@ -110,7 +173,7 @@ async def update_vendor_profile() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/dashboard", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_vendor_dashboard() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/dashboard`."""
     dal = _dal()
@@ -128,7 +191,7 @@ async def get_vendor_dashboard() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/sales", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_sales_metrics() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/sales`."""
     dal = _dal()
@@ -141,7 +204,7 @@ async def get_sales_metrics() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/installs", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_install_time_series() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/installs`."""
     dal = _dal()
@@ -153,7 +216,7 @@ async def get_install_time_series() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/api-usage", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_api_usage_metrics() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/api-usage`."""
     get_current_user_id(request)  # auth check only, matches Node (userId unused downstream)
@@ -163,7 +226,7 @@ async def get_api_usage_metrics() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/discount-codes", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_discount_code_performance() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/discount-codes`."""
     dal = _dal()
@@ -173,7 +236,7 @@ async def get_discount_code_performance() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/communities", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_community_drilldown() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/communities`."""
     dal = _dal()
@@ -181,12 +244,13 @@ async def get_community_drilldown() -> tuple[dict[str, Any], int]:
     module_id_raw = request.args.get("moduleId")
     module_id = None
     if module_id_raw:
-        try:
-            module_id = int(module_id_raw)
-            if module_id <= 0:
-                raise ValueError
-        except ValueError:
+        # `moduleId` is the module's public UUID; malformed -> 400, unknown/foreign -> an id no
+        # row holds (the drill-down is already scoped to the caller's own modules).
+        if parse_public_id(module_id_raw) is None:
             return {"success": False, "error": "Invalid moduleId"}, 400
+        module_id = body_id(dal, "marketplace_modules", module_id_raw)
+        if module_id is None:
+            module_id = UNKNOWN_ID
     page = max(1, _int_query_arg("page", 1))
     limit = min(100, max(1, _int_query_arg("limit", 25)))
     sort_by = request.args.get("sortBy", "installed_at")
@@ -197,7 +261,7 @@ async def get_community_drilldown() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/analytics/export", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def export_analytics_csv() -> Response:
     """`GET /api/v1/marketplace/vendor/analytics/export`."""
     dal = _dal()
@@ -217,7 +281,7 @@ async def export_analytics_csv() -> Response:
 
 
 @vendor_bp.route("/analytics/overview", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_vendor_analytics_overview() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/analytics/overview`."""
     dal = _dal()
@@ -233,7 +297,7 @@ async def get_vendor_analytics_overview() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/modules", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_vendor_modules() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/modules`."""
     dal = _dal()
@@ -245,7 +309,7 @@ async def get_vendor_modules() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/modules", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def create_vendor_module() -> tuple[dict[str, Any], int]:
     """`POST /api/v1/marketplace/vendor/modules`."""
     dal = _dal()
@@ -258,8 +322,8 @@ async def create_vendor_module() -> tuple[dict[str, Any], int]:
     return {"success": True, "module": module}, 201
 
 
-@vendor_bp.route("/modules/<int:module_id>", methods=["PUT"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@vendor_bp.route("/modules/<puuid:module_id>", methods=["PUT"])
+@tenant_middleware  # type: ignore[misc]
 async def update_vendor_module(module_id: int) -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/marketplace/vendor/modules/<id>` -- IDOR-safe (own modules only)."""
     dal = _dal()
@@ -272,8 +336,8 @@ async def update_vendor_module(module_id: int) -> tuple[dict[str, Any], int]:
     return {"success": True, **result}, 200
 
 
-@vendor_bp.route("/modules/<int:module_id>/submit", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@vendor_bp.route("/modules/<puuid:module_id>/submit", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
 async def submit_module_for_review(
     module_id: int,
 ) -> tuple[dict[str, Any], int] | tuple[Response, int]:
@@ -316,7 +380,8 @@ async def submit_module_for_review(
 
 
 @vendor_bp.route("/request", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@validate_response(VendorRequestResponse, 200)
 async def get_vendor_request() -> tuple[dict[str, Any], int]:
     """`GET /api/v1/marketplace/vendor/request`."""
     dal = _dal()
@@ -326,7 +391,8 @@ async def get_vendor_request() -> tuple[dict[str, Any], int]:
 
 
 @vendor_bp.route("/request", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@validate_response(VendorRequestResponse, 201)
 async def create_vendor_request() -> tuple[dict[str, Any], int]:
     """`POST /api/v1/marketplace/vendor/request`."""
     dal = _dal()
@@ -380,9 +446,10 @@ async def get_submission_status(submission_id: str) -> tuple[dict[str, Any], int
 
 
 @vendor_public_bp.route("/modules", methods=["GET"])
+@reads_from_replica("marketplace_vendor.get_published_modules")
 async def get_published_modules() -> tuple[dict[str, Any], int]:
-    """`GET /api/v1/marketplace/public/vendor/modules` -- unauthenticated listing."""
-    dal = _dal()
+    """`GET /api/v1/marketplace/public/vendor/modules` -- unauthenticated listing (replica)."""
+    dal = get_read_dal(binders=(bind_marketplace_vendor_tables,))
     page = max(1, _int_query_arg("page", 1))
     limit = min(100, max(1, _int_query_arg("limit", 20)))
     featured = request.args.get("featured") == "true"

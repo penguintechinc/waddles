@@ -24,18 +24,28 @@ tokens on a premium feature is a normal member action, not an admin one.
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
+from flask_core.feature_flags import feature_enabled
+from flask_core.service_jwt import SCOPE_TOKEN_DEBIT
 from flask_core.tenancy import tenant_middleware
-from quart import Blueprint, current_app, request
+from quart import Blueprint, current_app, g, request
 from quart_schema import validate_request, validate_response
 
 from services import token_billing_service as svc
-from services.community_authz import authorize_community
-from services.errors import ApiError, bad_request
+from services import token_pool_service as pool_svc
+from services.community_authz import authorize_community, get_caller_community_role
+from services.community_public_id import lookup_public_id
+from services.errors import ApiError, bad_request, forbidden
+from services.machine_auth import machine_authenticated
+from services.scope_registry import SCOPE_TOKEN_BILLING
+
+logger = logging.getLogger(__name__)
 
 token_products_bp = Blueprint(
     "v1_marketplace_token_products", __name__, url_prefix="/api/v1/marketplace/token-products"
@@ -44,7 +54,20 @@ tokens_bp = Blueprint(
     "v1_marketplace_tokens", __name__, url_prefix="/api/v1/marketplace/communities"
 )
 
-BLUEPRINTS = [token_products_bp, tokens_bp]
+#: Service-to-service debit (svc-streaming acting for a member) -- machine JWT, never a user JWT.
+tokens_internal_bp = Blueprint(
+    "v1_marketplace_tokens_internal", __name__, url_prefix="/api/v1/internal/communities"
+)
+
+BLUEPRINTS = [token_products_bp, tokens_bp, tokens_internal_bp]
+
+#: Opt-out kill-switch for the tenant token pool debit (core mechanism, see critical-rules).
+FLAG_DISABLE_TENANT_TOKEN_POOL = "waddles.disable-tenant-token-pool"  # noqa: S105  # nosec B105
+_SYSTEM_TENANT = "system"
+
+#: The only service identity allowed to debit on a member's behalf (SPIFFE id, any environment).
+
+_DEBIT_CALLER_RE = re.compile(r"spiffe://penguintech\.io/[a-z0-9-]+/svc-streaming")
 
 
 def _dal() -> tuple[Any, Any]:
@@ -102,7 +125,7 @@ class TokenBalancesResponse:
     """Response DTO for a community's token balances."""
 
     success: bool
-    community_id: int
+    community_id: str
     balances: list[TokenBalanceDTO]
 
 
@@ -114,6 +137,18 @@ class CreditTokensRequest:
     amount: int
     reason: str
     ref: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class ServiceDebitRequest:
+    """Request DTO for the service-to-service debit: the debit plus the acting member's id."""
+
+    product_key: str
+    amount: int
+    reason: str
+    actor_user_id: int
+    ref: str | None = None
+    idempotency_key: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -139,7 +174,9 @@ class TokenLedgerResponse:
     """
 
     success: bool
-    balance_after: int
+    #: Community-scoped position after the call. Tenant-pool debits report the community's own
+    #: remaining weekly allowance (null = unlimited cap), never the tenant-wide pool balance.
+    balance_after: int | None
     transaction_id: int
 
 
@@ -148,13 +185,13 @@ class TokenTransactionDTO:
     """One ledger row."""
 
     id: int
-    community_id: int
+    community_id: str
     product_id: int
     product_key: str
     delta: int
     reason: str
     ref: str | None
-    balance_after: int
+    balance_after: int | None
     created_at: str | None
 
 
@@ -177,6 +214,9 @@ _BLOCKED_STATUS: dict[str, int] = {
     svc.REASON_INSUFFICIENT_BALANCE: 402,
     svc.REASON_NO_BALANCE: 402,
     svc.REASON_LEDGER_UNAVAILABLE: 503,
+    svc.REASON_IDEMPOTENCY_CONFLICT: 409,
+    pool_svc.REASON_CAP_REACHED: 402,
+    pool_svc.REASON_POOL_EMPTY: 402,
 }
 _BLOCKED_MESSAGES: dict[str, str] = {
     svc.REASON_UNKNOWN_PRODUCT: "Unknown or inactive token product.",
@@ -185,6 +225,23 @@ _BLOCKED_MESSAGES: dict[str, str] = {
     svc.REASON_LEDGER_UNAVAILABLE: (
         "Token ledger is temporarily unavailable -- please try again shortly."
     ),
+    svc.REASON_IDEMPOTENCY_CONFLICT: (
+        "Idempotency key already used by another request or its replay window has closed."
+    ),
+    pool_svc.REASON_CAP_REACHED: (
+        "This community has reached its weekly token cap. A tenant admin can raise the cap "
+        "or upgrade the community to Premium."
+    ),
+    pool_svc.REASON_POOL_EMPTY: (
+        "Your organization's weekly token pool is used up. Buy more tokens or wait for the "
+        "weekly reset."
+    ),
+}
+
+#: Upsell targets (402 bodies, never an error page) and their stable upper-case codes.
+_POOL_REFUSALS: dict[str, tuple[str, str]] = {
+    pool_svc.REASON_CAP_REACHED: ("CAP_REACHED", "/api/v1/tenant/{tenant}/tokens/caps"),
+    pool_svc.REASON_POOL_EMPTY: ("POOL_EMPTY", "/api/v1/marketplace/token-products"),
 }
 
 
@@ -205,6 +262,11 @@ def _blocked_response(result: svc.TokenLedgerResult) -> tuple[dict[str, object],
     }
     if reason in (svc.REASON_INSUFFICIENT_BALANCE, svc.REASON_NO_BALANCE):
         body["upgrade_path"] = "/api/v1/marketplace/token-products"
+    if reason in _POOL_REFUSALS:
+        code, path = _POOL_REFUSALS[reason]
+        body["code"] = code
+        body["upgrade_path"] = path
+        body["upsell"] = True
     return body, status
 
 
@@ -225,7 +287,7 @@ def _parse_iso(raw: str | None, *, field: str) -> datetime | None:
 
 
 @token_products_bp.route("", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_response(TokenProductsResponse)
 async def list_token_products() -> TokenProductsResponse:
     """The active token-product catalog -- any authenticated tenant caller."""
@@ -253,8 +315,8 @@ async def list_token_products() -> TokenProductsResponse:
 # ---------------------------------------------------------------------------
 
 
-@tokens_bp.route("/<int:community_id>/tokens/balances", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tokens_bp.route("/<cuuid:community_id>/tokens/balances", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
 @validate_response(TokenBalancesResponse)
 async def get_balances(
     community_id: int,
@@ -268,7 +330,7 @@ async def get_balances(
         return _err(exc)
     return TokenBalancesResponse(
         success=True,
-        community_id=community_id,
+        community_id=await lookup_public_id(community_id),
         balances=[
             TokenBalanceDTO(
                 product_id=b.product_id,
@@ -283,8 +345,8 @@ async def get_balances(
     )
 
 
-@tokens_bp.route("/<int:community_id>/tokens/credit", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tokens_bp.route("/<cuuid:community_id>/tokens/credit", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
 @validate_request(CreditTokensRequest)
 @validate_response(TokenLedgerResponse)
 async def credit_tokens(
@@ -293,7 +355,14 @@ async def credit_tokens(
     """Grant tokens to a community -- community-admin action (manual grant or purchase credit)."""
     async_dal, dal = _dal()
     try:
-        await authorize_community(request, async_dal, dal, community_id=community_id, admin=True)
+        await authorize_community(
+            request,
+            async_dal,
+            dal,
+            community_id=community_id,
+            admin=True,
+            scope=SCOPE_TOKEN_BILLING,
+        )
         result = await svc.credit_tokens(
             async_dal,
             dal,
@@ -304,6 +373,7 @@ async def credit_tokens(
             ref=data.ref,
         )
     except ApiError as exc:
+        logger.debug("handled %s in token_billing: %s", type(exc).__name__, exc)
         return _err(exc)
     if not result.ok:
         return _blocked_response(result)
@@ -313,8 +383,8 @@ async def credit_tokens(
     )
 
 
-@tokens_bp.route("/<int:community_id>/tokens/debit", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tokens_bp.route("/<cuuid:community_id>/tokens/debit", methods=["POST"])
+@tenant_middleware  # type: ignore[misc]
 @validate_request(DebitTokensRequest)
 @validate_response(TokenLedgerResponse)
 async def debit_tokens(
@@ -322,15 +392,21 @@ async def debit_tokens(
 ) -> TokenLedgerResponse | tuple[dict[str, object], int]:
     """Spend tokens from a community's balance -- the HTTP face of a metered feature's own spend.
 
-    Community-member action (`admin=False`): a member consuming a
-    premium feature on their own community's behalf, not a financial/
-    admin operation. Other backend features that meter their own
-    consumption should call `token_billing_service.debit_tokens()`
-    directly instead of round-tripping through this HTTP endpoint.
+    Community-admin action (`admin=True` + `token.billing:manage`): a debit mutates the
+    community's money-equivalent ledger, so a plain member must never be able to drain it.
+    Services that meter on a member's behalf (svc-streaming) use `service_debit_tokens`
+    below with a machine identity; they never forward the member's JWT here.
     """
     async_dal, dal = _dal()
     try:
-        await authorize_community(request, async_dal, dal, community_id=community_id, admin=False)
+        await authorize_community(
+            request,
+            async_dal,
+            dal,
+            community_id=community_id,
+            admin=True,
+            scope=SCOPE_TOKEN_BILLING,
+        )
         result = await svc.debit_tokens(
             async_dal,
             dal,
@@ -341,6 +417,7 @@ async def debit_tokens(
             ref=data.ref,
         )
     except ApiError as exc:
+        logger.debug("handled %s in token_billing: %s", type(exc).__name__, exc.code)
         return _err(exc)
     if not result.ok:
         return _blocked_response(result)
@@ -350,8 +427,90 @@ async def debit_tokens(
     )
 
 
-@tokens_bp.route("/<int:community_id>/tokens/transactions", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+_service_debit_auth = machine_authenticated(
+    SCOPE_TOKEN_DEBIT,
+    bind_community=True,
+    unconfigured_event="token_billing.service_auth_unconfigured",
+    rejected_event="token_billing.service_auth_rejected",
+    wrong_tenant_event="token_billing.service_auth_wrong_tenant",
+)
+
+
+@tokens_internal_bp.route("/<cuuid:community_id>/tokens/debit", methods=["POST"])
+@_service_debit_auth
+@validate_request(ServiceDebitRequest)
+@validate_response(TokenLedgerResponse)
+async def service_debit_tokens(
+    data: ServiceDebitRequest, community_id: int
+) -> TokenLedgerResponse | tuple[dict[str, object], int]:
+    """Debit the community's TENANT token pool on behalf of an ACTIVE member -- machine only.
+
+    Draws grant then purchased tokens from the tenant's weekly pool, capped by the community's
+    weekly tier cap (`token_pool_service`). Refusals: 402 `CAP_REACHED` / `POOL_EMPTY` (upsell
+    bodies), 409 idempotency conflict, 503 ledger unavailable.
+
+    Auth: community-bound machine JWT (`token.billing:debit`, `system` tenant, `community`
+    claim == the numeric id of the community whose public UUID is `<id>`; see
+    `machine_authenticated`) from the allow-listed `svc-streaming`
+    identity. The acting member (`actor_user_id`) must hold an active membership row in this
+    very community, so a service can never spend a community's tokens for an outsider or a
+    member of another tenant's community. 403 otherwise; no ledger mutation.
+    """
+    if _DEBIT_CALLER_RE.fullmatch(getattr(g, "machine_subject", "")) is None:
+        logger.warning("token_billing.service_debit_caller_not_allow_listed")
+        return _err(forbidden("service not permitted to debit"))
+    async_dal, dal = _dal()
+    role = await get_caller_community_role(
+        async_dal, dal, community_id=community_id, user_id=data.actor_user_id
+    )
+    if role is None:
+        logger.warning(
+            "token_billing.service_debit_actor_not_member", extra={"community_id": community_id}
+        )
+        return _err(forbidden("actor is not an active member of this community"))
+    try:
+        # Token model (alembic 0147): spend from the community's TENANT weekly pool, limited by
+        # the community's tier cap -- `cap_reached` / `pool_empty` are distinct 402 upsells.
+        # Core-mechanism opt-out kill-switch (unseen/OFF = tenant pool ON; ON = legacy
+        # per-community balance debit).
+        if await feature_enabled(FLAG_DISABLE_TENANT_TOKEN_POOL, tenant=_SYSTEM_TENANT):
+            result = await svc.debit_tokens(
+                async_dal,
+                dal,
+                community_id=community_id,
+                product_key=data.product_key,
+                amount=data.amount,
+                reason=data.reason,
+                ref=data.ref,
+                idempotency_key=data.idempotency_key,
+                actor_user_id=data.actor_user_id,
+            )
+        else:
+            result = await pool_svc.debit_from_tenant_pool(
+                async_dal,
+                dal,
+                community_id=community_id,
+                product_key=data.product_key,
+                amount=data.amount,
+                reason=data.reason,
+                ref=data.ref,
+                idempotency_key=data.idempotency_key,
+                actor_user_id=data.actor_user_id,
+                fetcher=pool_svc.get_token_pool_fetcher(current_app),
+            )
+    except ApiError as exc:
+        logger.debug("handled %s in token_billing: %s", type(exc).__name__, exc.code)
+        return _err(exc)
+    if not result.ok:
+        return _blocked_response(result)
+    assert result.transaction_id is not None  # noqa: S101
+    return TokenLedgerResponse(
+        success=True, balance_after=result.balance_after, transaction_id=result.transaction_id
+    )
+
+
+@tokens_bp.route("/<cuuid:community_id>/tokens/transactions", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
 @validate_response(TokenTransactionsResponse)
 async def get_transactions(
     community_id: int,
@@ -365,7 +524,14 @@ async def get_transactions(
         # caller gets the same 403 regardless of whether their query
         # string happens to be malformed, never a 400 that would confirm
         # "you reached the validation logic" ahead of the authz check.
-        await authorize_community(request, async_dal, dal, community_id=community_id, admin=True)
+        await authorize_community(
+            request,
+            async_dal,
+            dal,
+            community_id=community_id,
+            admin=True,
+            scope=SCOPE_TOKEN_BILLING,
+        )
 
         try:
             limit = int(request.args.get("limit", "50"))
@@ -390,13 +556,15 @@ async def get_transactions(
             offset=offset,
         )
     except ApiError as exc:
+        logger.debug("handled %s in token_billing: %s", type(exc).__name__, exc)
         return _err(exc)
+    public_community_id = await lookup_public_id(community_id)
     return TokenTransactionsResponse(
         success=True,
         transactions=[
             TokenTransactionDTO(
                 id=r.id,
-                community_id=r.community_id,
+                community_id=public_community_id,
                 product_id=r.product_id,
                 product_key=r.product_key,
                 delta=r.delta,

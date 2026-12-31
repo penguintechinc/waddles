@@ -1,24 +1,48 @@
 # Waddles Environment Variables Reference
 
-This document provides a comprehensive reference for all environment variables used across Waddles modules. Each module's configuration is organized by category with descriptions and default values where applicable.
+This document provides a comprehensive reference for environment variables used across Waddles's legacy per-module services (still running today alongside the v3.0.x 8-container pipeline — see [`ARCHITECTURE.md`](../ARCHITECTURE.md#build-status-caveats)). Each module's configuration is organized by category with descriptions and default values where applicable. For the v3 control-plane API (hub-api), see [`hub_api/README.md`](../../hub_api/README.md).
 
 ## Table of Contents
 
+- [svc-ingest (Rust data plane)](#svc-ingest-rust-data-plane)
 - [Twitch Module](#twitch-module)
 - [Discord Module](#discord-module)
 - [Slack Module](#slack-module)
 - [AI Interaction Module](#ai-interaction-module)
 - [Router Module](#router-module)
 - [Hub Module](#hub-module)
+- [hub-api Outbound Email](#hub-api-outbound-email)
 - [Labels Core Module](#labels-core-module)
 - [Inventory Interaction Module](#inventory-interaction-module)
-- [Calendar Interaction Module](#calendar-interaction-module)
 - [Memories Interaction Module](#memories-interaction-module)
 - [YouTube Music Interaction Module](#youtube-music-interaction-module)
 - [Spotify Interaction Module](#spotify-interaction-module)
 - [Browser Source Core Module](#browser-source-core-module)
 - [Identity Core Module](#identity-core-module)
 - [Common Environment Variables](#common-environment-variables)
+
+---
+
+## svc-ingest (Rust data plane)
+
+`core/svc_ingest` — the outbound drain is the **only** platform egress, so it alone holds the platform bot token and detokenizes `{user:<token>}` placeholders immediately before each send. svc-action holds no platform token.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DISCORD_BOT_TOKEN` | — (required for Discord) | Discord bot token for the gateway receiver and outbound REST sends. Injected from the chart Secret (`secretKeyRef`), never a CLI arg or values literal. |
+| `PII_DETOKENIZATION_ENABLED` | unset (= enabled) | Plain env off-switch for egress detokenization, independent of the `waddles.core.disable-pii-detokenization` PostHog kill-switch. `false` sends `{user:<token>}` placeholders unchanged (dev/air-gapped escape hatch; never in a production tenant). The chart renders `false` only when `pipeline.piiTokenization.enabled=false`. Detokenization reads display names directly from Postgres via `DATABASE_URL` (the pod's own read-only `waddles_svc_ingest` role, rendered by `waddlebot.dbEnv`); no hub-api call. |
+
+---
+
+## svc-process / svc-action (live bundle config, issue #1306)
+
+`core/svc_process` and `core/svc_action` read per-community bundle config (`get-context().config_json`) directly from Postgres through `core/bundle_config_db/src/lib.rs` -- hub-api (the control-plane writer) is not on the hot path and the stages keep serving config while it is down. Details: `docs/BUNDLE_COMMUNITY_CONFIG_LIVE.md`.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DATABASE_REPLICA_URL` | unset | DSN of the **read-only replica**; preferred. Same column-scoped per-service role as the primary (`waddles_svc_process` / `waddles_svc_action`, alembic `0107_bundle_config_db_reads`). The chart renders it only when `infrastructure.postgresql.readReplicas.host` is set (password via `$(DB_PASSWORD)` expansion, never a literal). |
+| `DATABASE_URL` | rendered by `waddlebot.dbEnv` | Primary DSN, used **only** when `DATABASE_REPLICA_URL` is unset -- a WARN is logged ("reading bundle config from the PRIMARY database"). With neither set the DB path is unavailable (ERROR). |
+| `waddles.disable-db-bundle-config-reads` (PostHog flag, not an env var) | OFF | Opt-out kill switch: unseen/OFF/license-server-unreachable = direct database reads; ON = legacy hub-api gRPC path (`HUB_API_GRPC_ENDPOINT`). Never env/CLI-bypassable. |
 
 ---
 
@@ -325,29 +349,6 @@ MODULE_PORT=8024
 
 ---
 
-## Calendar Interaction Module
-
-Configuration for the event management system with approval workflows.
-
-```bash
-# Database
-DATABASE_URL=postgresql://user:pass@host:5432/waddlebot
-
-# Core API Integration
-CORE_API_URL=http://router-service:8000
-ROUTER_API_URL=http://router-service:8000/router
-
-# Labels Core Integration (for event-autoapprove label)
-LABELS_API_URL=http://labels-core-service:8025
-
-# Module Info
-MODULE_NAME=calendar_interaction_module
-MODULE_VERSION=1.0.0
-MODULE_PORT=8030
-```
-
----
-
 ## Memories Interaction Module
 
 Configuration for the community memory management system.
@@ -557,7 +558,7 @@ VERIFICATION_TIMEOUT_MINUTES=10
 RESEND_COOLDOWN_SECONDS=60
 MAX_VERIFICATION_ATTEMPTS=5
 
-# Email Configuration (py4web Mailer)
+# Email Configuration (SMTP)
 SMTP_HOST=smtp.company.com
 SMTP_PORT=587
 SMTP_USERNAME=identity@company.com
@@ -587,6 +588,25 @@ SYSLOG_FACILITY=LOCAL0
 ENABLE_EMAIL_VERIFICATION=false
 ENABLE_TWO_FACTOR=false
 ENABLE_OAUTH_PROVIDERS=false
+```
+
+---
+
+## hub-api Outbound Email
+
+Full policy and Helm mapping: [docs/email-verification.md](../email-verification.md).
+
+```bash
+SMTP_HOST=smtp-relay.gmail.com        # blank = email off (flows needing it fail loud)
+SMTP_PORT=587
+SMTP_TLS=starttls                      # starttls (mandatory) | tls
+SMTP_EHLO_NAME=waddles-alpha.penguintech.cloud   # required FQDN; hub-api refuses to start otherwise
+SMTP_FROM=no-reply@penguintech.io
+SMTP_FROM_NAME=Waddles
+SMTP_TOTAL_TIMEOUT=30
+SMTP_USERNAME= / SMTP_PASSWORD=        # optional AUTH, from a Secret only
+EMAIL_VERIFICATION_TTL_HOURS=24
+EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS=60
 ```
 
 ---
@@ -714,7 +734,6 @@ MAX_API_KEYS_PER_USER=5                     # Per-user key limit
 
 ## Related Documentation
 
-- [Architecture Overview](../CLAUDE.md)
-- [Module Development Guide](module-development.md)
-- [Deployment Guide](deployment.md)
-- [Security Best Practices](security.md)
+- [Architecture Overview](../ARCHITECTURE.md)
+- [Deployment Guide](../getting-started/deployment-guide.md)
+- [Security Policy](../SECURITY.md)

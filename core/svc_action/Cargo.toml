@@ -1,0 +1,246 @@
+[package]
+name = "svc-action"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97.0"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Waddles ACTION stage-runner -- terminal pipeline stage: dispatch outcomes to platform senders, retry-with-backoff, audit to action_dispatch_log."
+
+[lib]
+name = "svc_action"
+path = "src/lib.rs"
+
+[[bin]]
+name = "svc-action"
+path = "src/main.rs"
+
+# Exact-version pins only (no ^ / * ranges) -- see rules/critical-rules.md
+# Dependency Pinning. Cargo.lock is committed alongside this file. Versions
+# match core/svc_streaming's Cargo.toml exactly (the reference template,
+# already vetted) for every dependency the two crates share -- see that
+# crate's Cargo.toml for the `aws_lc_rs`/rustls rationale this inherits.
+#
+# THE penguin-libs DEPENDENCY PATTERN (established in core/svc_process's
+# Cargo.toml, M4 -- copied verbatim here, M3): `git = "...", rev =
+# "<full 40-char sha>", package = "<crate-name>", version = "=X.Y.Z"`. See
+# that file's header comment for the full rationale. `deny.toml`'s
+# `[sources] allow-git` must list this exact repository URL.
+[dependencies]
+tokio = { version = "=1.53.3", features = ["full"] }
+# Host-API acceptor TCP keepalive (fix/executor-link-heartbeat, alpha
+# 2026-10-02 incident: a rolled svc pod left the executor's socket
+# half-open with no OS-level signal) -- already resolves to this exact
+# version transitively (tokio/rustls), pinned directly here so
+# `SockRef::set_tcp_keepalive` is available without bumping anything else.
+socket2 = { version = "=0.6.5", features = ["all"] }
+axum = "=0.8.9"
+tower-http = { version = "=0.7.1", features = ["trace"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+tracing = "=0.1.44"
+prometheus = "=0.14.0"
+thiserror = "=2.0.20"
+anyhow = "=1.0.104"
+clap = { version = "=4.6.6", features = ["derive", "env"] }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json", "stream"] }
+# `crate::egress`'s response-size cap (spec SS8.2 row 11: "larger bodies are
+# truncated") streams the response body instead of buffering it whole --
+# `reqwest`'s `stream` feature above returns a `Stream`, and `StreamExt::next`
+# (this crate, not re-exported by `reqwest`) is what drives it. Pinned to the
+# version already resolved transitively (Cargo.lock) so this promotion adds
+# no new version to the dependency graph.
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+# `crate::egress`'s `http.send` result payload encodes the WIT `list<u8>`
+# response/request body as base64 (this crate's own wire-JSON convention,
+# same rationale as `crate::dispatch::invoke_dispatch`'s doc comment) rather
+# than a JSON array of byte values or lossy UTF-8. Pinned to the version
+# already resolved transitively (Cargo.lock).
+base64 = "=0.22.1"
+# Envelope `ts` parsing (`crate::dispatch`) + sea-orm `with-time` column types; replaces chrono.
+time = { version = "=0.3.55", features = ["parsing"] }
+# This service owns `action_dispatch_log` (config/postgres/migrations/074) --
+# see `rules/backend-database.md` Per-Service Database Accounts. No other
+# tables are queried by this crate.
+sea-orm = { version = "=2.0.2", default-features = false, features = [
+    "sqlx-postgres",
+    "sqlx-sqlite",
+    "runtime-tokio-rustls",
+    "macros",
+    "with-time",
+] }
+# `penguin-logging` owns the tracing-subscriber/OTel/OTLP stack internally
+# (spec SS4.9) -- see `src/telemetry.rs`. Pinned to the HEAD of
+# `release/rust-logging/v0.1.x` at the time of this commit.
+penguin-logging = { git = "https://github.com/penguintechinc/penguin-libs.git", rev = "0a320ba2b08a6850b66e3062f6a9dfb44fec6950", package = "penguin-logging", version = "=0.1.0" }
+# `penguin-spine` (spec SS4.7): the action-stage's own `:action` stream
+# `XREADGROUP` consumer (single consumer group `{app_id}`) -- see
+# `src/dispatch.rs`. Pinned to the tip of `release/rust-spine/v0.1.x`,
+# which now carries the `binding` module (`compute_binding_mac`/
+# `verify_binding`, spec SS5.11) and the `Delivered.group`/`dead_letter`
+# XACK fix -- see `src/hop.rs`'s module doc for why this crate keeps its
+# own byte-identical MAC implementation rather than switching to the
+# landed `binding` module (a separate follow-up, re-verified against this
+# rev's own canonical test vectors, not done here), and `src/dispatch.rs`'s
+# `fixture_delivered` for the `group` field this rev added.
+penguin-spine = { git = "https://github.com/penguintechinc/penguin-libs.git", rev = "1df082257597e05b1f8e4c2568fb934422d3e36c", package = "penguin-spine", version = "=0.2.0" }
+# `penguin-bundle-host::wire` (spec SS6.6): the host-API frame codec and
+# Frame/Message shapes shared verbatim with `bundle-executor` -- see
+# `src/host_api.rs`. Pinned to the HEAD of `release/rust-bundle-host/v0.1.x`
+# (PR penguintechinc/penguin-libs#93, same commit `core/bundle_executor`
+# pins).
+penguin-bundle-host = { git = "https://github.com/penguintechinc/penguin-libs.git", rev = "dcfbadac813d7203e6f1764c363aee21ebd20c1c", package = "penguin-bundle-host", version = "=0.6.0" }
+# Spec SS13.5's two flags this crate gates on (`waddles.core.rust-data-plane`,
+# `waddles.core.bundle-egress`) -- see `src/flags.rs`. Pinned to the tip of
+# `release/rust-licensing/v0.1.x`.
+penguin-licensing = { git = "https://github.com/penguintechinc/penguin-libs.git", rev = "f512126656cfca0dc0d52f47a92180eceeddbbed", package = "penguin-licensing", version = "=0.1.1" }
+# D30 envelope binding MAC (spec SS5.11): HMAC-SHA256 hop verification --
+# `src/hop.rs`. Same exact pins `penguin-spine` itself uses internally for
+# byte-identical behavior. `penguin-spine`'s own `binding` module (above)
+# now implements the identical formula -- `src/hop.rs`'s module doc records
+# the cross-check against that module's canonical test vectors and why this
+# crate keeps its own copy rather than switching over in this landing.
+hmac = "=0.12.1"
+sha2 = "=0.10.9"
+subtle = "=2.6.1"
+hex = "=0.4.3"
+# Ed25519 VERIFY of the platform-unban event signature (`src/platform_unban.rs`): this stage holds
+# public keys only. Same exact version rustls already resolves in this Cargo.lock (no new crate).
+ring = "=0.17.14"
+# mTLS host-API server (spec SS6.6/SS7.1): the executor dials `:8302`: this
+# crate is the TLS *server* side, mirroring `core/bundle_executor/src/tls.rs`
+# (the client side) with the roles reversed. Same exact version pins.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "=0.26.5", default-features = false, features = ["tls12"] }
+rustls-pki-types = "=1.15.1"
+# `relay` host capability (Twitch outbound, spec SS7.4) LPUSHes onto
+# `waddle_transports.transports.irc_relay`'s Valkey key -- ported exactly
+# in `src/capabilities.rs` -- and `src/usage.rs`'s `waddles:usage` XADD
+# (spec SS5.12/D31). Not `penguin-spine`'s `SpineClient` here: neither
+# operation is envelope-typed (`SpineClient::append` requires a
+# `StageEnvelope`), so this is a second, direct `redis` connection, same
+# crate/feature pins `penguin-spine` itself uses internally.
+# `script` for the atomic fixed-window counter behind the `dm.send` throttle
+# (`capabilities::INCR_WINDOW_SCRIPT`) -- already compiled in via
+# `bundle-host-kv`'s own redis dependency; declared here too so this crate
+# never relies on cargo feature unification for it.
+redis = { version = "=1.7.0", default-features = false, features = ["connection-manager", "tokio-comp", "tls-rustls", "tokio-rustls-comp", "script"] }
+# Unguessable id for each queued Discord op's confirmation handshake
+# (`capabilities::handle_discord_queued_op`'s `op_id`). Already in this
+# crate's lockfile transitively at the same exact version.
+uuid = { version = "=1.26.1", features = ["v4"] }
+# The DB-driven active-bundle loader's shared, read-only Postgres query +
+# diff logic (`src/bundle_loader.rs`) -- a same-repo `path` dependency, NOT
+# a `penguin-libs` git dependency: this schema
+# (app_active_versions/app_versions/app_install_approvals) is owned by
+# *this* repo's own Alembic migrations, not penguin-libs. `core/svc_process`
+# declares the identical dependency so the query/diff logic is written and
+# tested exactly once. See `core/bundle_active_set/Cargo.toml`.
+bundle-active-set = { path = "../bundle_active_set", version = "=0.1.0" }
+# The `kv` bundle host capability's shared key-derivation/isolation/quota
+# logic (`src/capabilities.rs`'s `handle_kv`) -- a same-repo `path`
+# dependency, NOT a `penguin-libs` git dependency: like `bundle-active-set`
+# above, this is this repo's own security boundary for `stage.wit`'s
+# `interface kv`, evolved alongside the manifest schema and executor this
+# repo owns. `core/svc_process` declares the identical dependency so the
+# capability is written and tested exactly once. See
+# `core/bundle_host_kv/Cargo.toml`.
+bundle-host-kv = { path = "../bundle_host_kv", version = "=0.1.0", features = ["grpc"] }
+# The standard enforcement gate every host capability arm calls first
+# (`docs/superpowers/specs/2026-09-28-bundle-permissions-and-capability-gate.md`
+# SS5, `src/capabilities.rs`).
+bundle-capability-gate = { path = "../bundle_capability_gate", version = "=0.1.0" }
+# Shared, stage-agnostic `tool.invoke` policy (bundle-MCP-tools P3b): request
+# validation, self/cycle/depth guard, P1 matrix, P2 gate, target resolution --
+# one authorization path for both stages' `handle_tool`.
+bundle-tool-call = { path = "../bundle_tool_call", version = "=0.1.0" }
+# Per-source circuit breaker for guest faults (connector spec SS0 condition
+# 5) -- a same-repo `path` dependency (NOT `penguin-libs`: purely generic,
+# no dependency on this repo's schema/wire protocol). `core/svc_process`
+# declares the identical dependency so the breaker logic is written and
+# tested exactly once. See `core/circuit_breaker/Cargo.toml`.
+circuit-breaker = { path = "../circuit_breaker", version = "=0.1.0" }
+# Command-latency SLA telemetry (owner SLA 2026-11-14): first-door stamp in the tracestate, per-hop and
+# end-to-end histograms, bounded label registries, kill switch `waddles.disable-command-latency-telemetry`.
+command-latency = { path = "../command_latency", version = "=0.1.0" }
+# `db` bundle host capability (`src/capabilities.rs::handle_db`) -- same
+# same-repo path dependency as `core/svc_process`'s identical line: this
+# crate's identifier-safety/tenant-isolation rules are owned by this
+# repo's own bundle-db-capability design doc, not penguin-libs.
+bundle-host-db = { path = "../bundle_host_db", version = "=0.1.0" }
+# The bundle `http` host capability's shared, SSRF-hardened egress guard
+# (`src/egress.rs`, now a thin re-export shim) -- extracted here (PR #459
+# follow-up) so `core/svc_process` can enforce the identical pipeline for
+# its own `http` capability without a second copy. Same same-repo `path`-
+# dependency rationale as `bundle-active-set` above: this pipeline is
+# specific to this repo's own bundle-host wire shapes, not a penguin-libs
+# crate.
+bundle-host-http = { path = "../bundle_host_http", version = "=0.1.0" }
+# Per-community / host-minted credentials + Valkey quota for bundle http.send secret refs (host-seams-2).
+bundle-host-credentials = { path = "../bundle_host_credentials", version = "=0.1.0" }
+# Discord `allowed_mentions` mass-mention backstop (`src/capabilities.rs`'s Discord
+# relay body, `src/senders.rs`'s webhook body) -- one definition shared with
+# `core/svc_ingest`'s bot-token REST sender so no Discord send path can forget
+# it. Same-repo path dependency, same rationale as `bundle-active-set` above.
+discord-mentions = { path = "../discord_mentions", version = "=0.1.0" }
+# `waddles.hub.internal.v1.IdentityService.ResolvePlatformUser` client
+# (`crate::platform_user`'s producer-side host-tool user resolver).
+hub_client = { path = "../hub_client", version = "=0.1.0" }
+# Live per-community bundle config read straight from the read-only replica (issue #1306); kept
+# out of hub_client so crates that only need hub-api gRPC do not pull sea-orm into their graph.
+bundle-config-db = { path = "../bundle_config_db", version = "=0.1.0" }
+# `crate::platform_user` classifies `hub_client`'s gRPC status codes (producer-side user
+# detokenization) -- same exact pin hub_client already resolves, no new version in the graph.
+tonic = { version = "=0.14.6", default-features = false }
+# `crate::surface`: the stage side of `overlay.publish-surface` (gRPC delivery to svc-presentation,
+# host-derived community + app-id namespace ownership). Same-repo path dependency; its build.rs
+# compiles `proto/waddles/presentation/internal/v1` with the same protoc/`proto` context as
+# `hub_client` (see Dockerfile.rust).
+bundle-host-surface = { path = "../bundle_host_surface", version = "=0.1.0" }
+# Community-bound machine JWT (`BoundMachineJwtClient`) for the surface delivery host.
+service_auth = { path = "../service_auth", version = "=0.1.0" }
+
+# `src/stage_metrics.rs`: OTel instruments built from the global meter
+# provider `penguin-logging` installs (never a provider of its own). Same
+# exact pin `penguin-logging` and the `bundle-host-*` crates use, already
+# resolved in this Cargo.lock.
+opentelemetry = "=0.32.0"
+# `src/metrics_facade.rs`: `bundle-capability-gate` records its audit
+# counters (`waddles_bundle_capability_{denied,authorized}_total`) through
+# the `metrics` facade and installs no recorder itself; this service
+# installs an OTel-backed one so they are no longer silently dropped. Same
+# exact pin the gate crate uses, already resolved in this Cargo.lock.
+metrics = "=0.24.6"
+
+[dev-dependencies]
+# `crate::surface` tests run a real in-process tonic `SurfaceService` on loopback.
+async-trait = "=0.1.89"
+tokio-stream = { version = "=0.1.19", features = ["net"] }
+# `InMemoryMetricExporter` (the SDK's `testing` feature) so tests read back
+# the metric data points a collector would actually receive -- proving the
+# instruments EMIT, not merely exist. Same exact version `penguin-logging`
+# pins, so no second copy enters the graph.
+opentelemetry_sdk = { version = "=0.32.1", features = ["testing"] }
+# `test-util` (already-declared `tokio` crate, dev-only feature) unlocks
+# `tokio::time::{pause,advance}` for retry-backoff tests. Never linked into
+# the release binary.
+tokio = { version = "=1.53.3", features = ["test-util"] }
+# `ServiceExt::oneshot` -- drives a request through the full `http::router`
+# (middleware included) in tests without binding a real socket. Test-only;
+# never linked into the release binary.
+tower = { version = "=0.5.3", features = ["util"] }
+# Test-only: throwaway self-signed CA/client cert+key pairs generated at
+# test run time (`src/host_api.rs`'s TLS tests) -- same rationale as
+# `core/bundle_executor`'s own dev-dependency: no private key material,
+# test-only or otherwise, ever lands in source control.
+rcgen = "=0.14.10"
+# `MockDatabase` for `src/db/entities/action_dispatch_log.rs`'s insert
+# test -- Cargo unifies this with the main `sea-orm` dependency's features
+# for test builds only, never linked into the release binary.
+sea-orm = { version = "=2.0.2", default-features = false, features = ["mock"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

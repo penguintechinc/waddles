@@ -23,20 +23,21 @@ Complete technical reference for deploying, managing, and operating Waddles on K
 
 ## Overview
 
+> **v3.0.x Note:** Waddles has consolidated from the legacy 31-container layout to the **8-container Rust data plane + Python/Quart + React topology** backed by **Valkey** (not Redis). See [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) and [`k8s/helm/waddlebot/PIPELINE_MAPPING.md`](../k8s/helm/waddlebot/PIPELINE_MAPPING.md) for the current container list and mapping.
+
 Waddles is a microservices-based application designed for Kubernetes deployment. The platform consists of:
 
 - **32 Services**: 24+ application modules + 6 infrastructure services
-- **5 Infrastructure Services**: PostgreSQL, Redis, MinIO, Qdrant, Ollama
+- **5 Infrastructure Services**: PostgreSQL, Redis, SeaweedFS, Qdrant, Ollama
 - **8 Core Modules**: Router, Hub, Identity, Labels, Browser Source, Reputation, Community, AI Researcher
 - **5 Collector Modules**: Twitch, Discord, Slack, YouTube Live, Kick
 - **9 Interactive Modules**: AI, Alias, Shoutout, Inventory, Calendar, Memories, YouTube Music, Spotify, Loyalty
 - **4 Platform Action Modules**: Discord, Slack, Twitch, YouTube
 
 **Deployment Options**:
-- Automated installation scripts (MicroK8s, kind, minikube)
-- Helm chart (recommended for production)
-- Raw Kubernetes manifests
-- GitHub Actions CI/CD (automated deployments)
+- Automated installation scripts (MicroK8s, kind, minikube) — wrap Helm
+- Helm chart directly (`helm install`/`helm upgrade`) — the only supported method
+- GitHub Actions CI/CD (automated Helm deployments to beta)
 
 ---
 
@@ -127,12 +128,15 @@ cd /home/penguin/code/Waddles/k8s
 
 ## Deployment Tool by Environment
 
-| Environment | Tool | Rationale |
-|---|---|---|
-| **Beta** (`dal2-beta`) | **Helm** | Release tracking, rollback history, atomic upgrades, values-based config per env |
-| **Alpha** (local/minikube) | **Kustomize** | Lightweight, no Helm dependency for local dev, fast iteration |
+**Helm is the only supported deployment path, alpha through production** — see
+[`QUICKSTART.md`](../QUICKSTART.md#deploy-with-helm). The legacy Kustomize overlays and raw
+manifests were removed; the install scripts below (`install-microk8s.sh`, `install-k8s.sh`) deploy
+the Helm chart only.
 
-> **This split is canonical.** Do not mix deployment tools within an environment.
+| Environment | Tool |
+|---|---|
+| **Beta** (`dal2-beta`) | **Helm** — release tracking, rollback history, atomic upgrades |
+| **Alpha** (local/MicroK8s/kind/minikube) | **Helm** |
 
 ### Beta Deploy Command
 
@@ -157,9 +161,6 @@ helm upgrade --install waddlebot k8s/helm/waddlebot \
 ```bash
 # Full installation with image builds
 ./install-microk8s.sh --build-images
-
-# Using raw manifests instead of Helm
-./install-microk8s.sh --manifests --build-images
 
 # Skip MicroK8s setup (if already configured)
 ./install-microk8s.sh --skip-setup --build-images
@@ -216,218 +217,9 @@ helm install waddlebot ./k8s/helm/waddlebot \
 - Release management
 - Values file customization
 
-### Method 3: Raw Manifests
-
-**Deploy with Kustomize**:
-```bash
-kubectl apply -k ./k8s/manifests/
-```
-
-**Deploy with kubectl**:
-```bash
-kubectl apply -f ./k8s/manifests/namespace.yaml
-kubectl apply -f ./k8s/manifests/configmap.yaml
-kubectl apply -f ./k8s/manifests/secrets.yaml
-kubectl apply -f ./k8s/manifests/infrastructure/
-kubectl apply -f ./k8s/manifests/core/
-kubectl apply -f ./k8s/manifests/collectors/
-kubectl apply -f ./k8s/manifests/interactive/
-kubectl apply -f ./k8s/manifests/pushing/
-kubectl apply -f ./k8s/manifests/ingress.yaml
-```
-
-**Advantages**:
-- Simple, transparent YAML files
-- No Helm dependency
-- Direct kubectl control
-- Easy to version control
-
 ---
 
-## Kubectl Deployment Steps
-
-### Step 1: Create Namespace
-
-```bash
-kubectl create namespace waddlebot
-```
-
-**Verify**:
-```bash
-kubectl get namespace waddlebot
-```
-
-### Step 2: Configure Secrets
-
-**Create secrets file** (do NOT commit to git):
-```yaml
-# k8s/manifests/secrets.yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: waddlebot-secrets
-  namespace: waddlebot
-type: Opaque
-stringData:
-  # Database
-  POSTGRES_PASSWORD: "your-secure-password"
-  DB_PASSWORD: "your-secure-password"
-
-  # Redis
-  REDIS_PASSWORD: "your-redis-password"
-
-  # MinIO
-  MINIO_ROOT_USER: "admin"
-  MINIO_ROOT_PASSWORD: "your-minio-password"
-  MINIO_ACCESS_KEY: "admin"
-  MINIO_SECRET_KEY: "your-minio-password"
-
-  # Platform API Keys
-  TWITCH_CLIENT_ID: "your-twitch-client-id"
-  TWITCH_CLIENT_SECRET: "your-twitch-secret"
-  DISCORD_BOT_TOKEN: "your-discord-token"
-  SLACK_BOT_TOKEN: "your-slack-token"
-  YOUTUBE_API_KEY: "your-youtube-key"
-
-  # AI Providers
-  OPENAI_API_KEY: "your-openai-key"
-```
-
-**Apply secrets**:
-```bash
-kubectl apply -f k8s/manifests/secrets.yaml
-```
-
-### Step 3: Deploy Infrastructure Services
-
-**PostgreSQL**:
-```bash
-kubectl apply -f k8s/manifests/infrastructure/postgres.yaml
-```
-
-**Redis**:
-```bash
-kubectl apply -f k8s/manifests/infrastructure/redis.yaml
-```
-
-**MinIO**:
-```bash
-kubectl apply -f k8s/manifests/infrastructure/minio.yaml
-```
-
-**Qdrant**:
-```bash
-kubectl apply -f k8s/manifests/infrastructure/qdrant.yaml
-```
-
-**Ollama**:
-```bash
-kubectl apply -f k8s/manifests/infrastructure/ollama.yaml
-```
-
-**Verify infrastructure**:
-```bash
-kubectl get pods -n waddlebot -l tier=infrastructure
-kubectl get svc -n waddlebot -l tier=infrastructure
-```
-
-**Wait for infrastructure to be ready**:
-```bash
-kubectl wait --for=condition=ready pod -l tier=infrastructure -n waddlebot --timeout=300s
-```
-
-### Step 4: Deploy Core Modules
-
-**Router (Central Processing)**:
-```bash
-kubectl apply -f k8s/manifests/core/router.yaml
-```
-
-**Hub (Admin Portal)**:
-```bash
-kubectl apply -f k8s/manifests/core/hub.yaml
-```
-
-**Identity, Labels, Community, etc.**:
-```bash
-kubectl apply -f k8s/manifests/core/identity.yaml
-kubectl apply -f k8s/manifests/core/labels.yaml
-kubectl apply -f k8s/manifests/core/community.yaml
-kubectl apply -f k8s/manifests/core/reputation.yaml
-kubectl apply -f k8s/manifests/core/browser-source.yaml
-kubectl apply -f k8s/manifests/core/ai-researcher.yaml
-```
-
-**Verify core modules**:
-```bash
-kubectl get pods -n waddlebot -l tier=core
-```
-
-### Step 5: Deploy Collector Modules
-
-**Platform Collectors**:
-```bash
-kubectl apply -f k8s/manifests/collectors/twitch.yaml
-kubectl apply -f k8s/manifests/collectors/discord.yaml
-kubectl apply -f k8s/manifests/collectors/slack.yaml
-kubectl apply -f k8s/manifests/collectors/youtube-live.yaml
-kubectl apply -f k8s/manifests/collectors/kick.yaml
-```
-
-**Verify collectors**:
-```bash
-kubectl get pods -n waddlebot -l tier=collector
-```
-
-### Step 6: Deploy Interactive Modules
-
-**Interactive Action Modules**:
-```bash
-kubectl apply -f k8s/manifests/interactive/ai.yaml
-kubectl apply -f k8s/manifests/interactive/alias.yaml
-kubectl apply -f k8s/manifests/interactive/shoutout.yaml
-kubectl apply -f k8s/manifests/interactive/inventory.yaml
-kubectl apply -f k8s/manifests/interactive/calendar.yaml
-kubectl apply -f k8s/manifests/interactive/memories.yaml
-kubectl apply -f k8s/manifests/interactive/youtube-music.yaml
-kubectl apply -f k8s/manifests/interactive/spotify.yaml
-kubectl apply -f k8s/manifests/interactive/loyalty.yaml
-```
-
-**Verify interactive modules**:
-```bash
-kubectl get pods -n waddlebot -l tier=interactive
-```
-
-### Step 7: Deploy Platform Action Modules
-
-**Platform Pushers**:
-```bash
-kubectl apply -f k8s/manifests/pushing/discord-action.yaml
-kubectl apply -f k8s/manifests/pushing/slack-action.yaml
-kubectl apply -f k8s/manifests/pushing/twitch-action.yaml
-kubectl apply -f k8s/manifests/pushing/youtube-action.yaml
-```
-
-### Step 8: Configure Ingress
-
-**Apply ingress**:
-```bash
-kubectl apply -f k8s/manifests/ingress.yaml
-```
-
-**Add to /etc/hosts**:
-```bash
-echo "127.0.0.1 waddlebot.local" | sudo tee -a /etc/hosts
-```
-
-**Verify ingress**:
-```bash
-kubectl get ingress -n waddlebot
-kubectl describe ingress waddlebot-ingress -n waddlebot
-```
-
-### Step 9: Verify Deployment
+## Verify Deployment
 
 **Check all pods**:
 ```bash
@@ -439,7 +231,7 @@ kubectl get pods -n waddlebot
 NAME                              READY   STATUS    RESTARTS   AGE
 postgres-xxxxx                    1/1     Running   0          5m
 redis-xxxxx                       1/1     Running   0          5m
-minio-xxxxx                       1/1     Running   0          5m
+seaweedfs-xxxxx                   1/1     Running   0          5m
 qdrant-xxxxx                      1/1     Running   0          5m
 ollama-xxxxx                      1/1     Running   0          5m
 router-xxxxx                      2/2     Running   0          3m
@@ -583,27 +375,6 @@ global:
   imageRegistry: "ghcr.io/penguintechinc/waddlebot"
   imageTag: "latest"
   imagePullPolicy: IfNotPresent
-  storageClass: "standard"
-```
-
-**Resource Presets**:
-```yaml
-resourcePresets:
-  small:
-    cpu: "100m"
-    memory: "128Mi"
-    cpuLimit: "500m"
-    memoryLimit: "512Mi"
-  medium:
-    cpu: "250m"
-    memory: "256Mi"
-    cpuLimit: "1000m"
-    memoryLimit: "1Gi"
-  large:
-    cpu: "500m"
-    memory: "512Mi"
-    cpuLimit: "2000m"
-    memoryLimit: "2Gi"
 ```
 
 **Module Configuration Example**:
@@ -631,41 +402,9 @@ processing:
 
 ### Environment Variables
 
-**Shared Environment Variables** (applied to all modules):
-```yaml
-sharedEnv:
-  # Database
-  DB_HOST: "postgresql"
-  DB_PORT: "5432"
-  DB_NAME: "waddlebot"
-  DB_USER: "waddlebot"
-  DB_POOL_SIZE: "20"
-
-  # Redis
-  REDIS_HOST: "redis"
-  REDIS_PORT: "6379"
-  REDIS_DB: "0"
-
-  # MinIO
-  MINIO_ENDPOINT: "minio:9000"
-  MINIO_SECURE: "false"
-
-  # Ollama
-  OLLAMA_HOST: "http://ollama:11434"
-  OLLAMA_MODEL: "llama3.1"
-
-  # Qdrant
-  QDRANT_HOST: "qdrant"
-  QDRANT_PORT: "6333"
-
-  # Service URLs
-  ROUTER_URL: "http://router:8000"
-  HUB_URL: "http://hub:8060"
-
-  # Logging
-  LOG_LEVEL: "INFO"
-  LOG_FORMAT: "json"
-```
+**Shared configuration**: the chart renders one `waddlebot-config` ConfigMap
+(`templates/configmap.yaml`) from the `infrastructure.*`, `global.*` and `config.*` values;
+there is no free-form shared env map (the old `sharedEnv` key was removed -- nothing read it).
 
 ### Secrets Management
 
@@ -696,31 +435,15 @@ kubectl create secret generic waddlebot-secrets \
 
 ### Storage Classes
 
-**MicroK8s**:
+Set per component (there is no global storage class key; empty = cluster default):
 ```yaml
-global:
-  storageClass: "microk8s-hostpath"
-```
-
-**kind/minikube**:
-```yaml
-global:
-  storageClass: "standard"
-```
-
-**Cloud Providers**:
-```yaml
-# AWS
-global:
-  storageClass: "gp3"
-
-# GCP
-global:
-  storageClass: "standard-rwo"
-
-# Azure
-global:
-  storageClass: "managed-premium"
+infrastructure:
+  postgresql:
+    persistence:
+      storageClass: "gp3"   # AWS; GCP standard-rwo; Azure managed-premium
+  seaweedfs:
+    persistence:
+      storageClass: "microk8s-hostpath"
 ```
 
 ### Ingress Configuration
@@ -792,15 +515,12 @@ kubectl top nodes
 kubectl top pods -n waddlebot
 ```
 
-**Apply HPA Configurations**:
-```bash
-# Apply all HPA configs
-kubectl apply -f k8s/hpa/
-
-# Or individually
-kubectl apply -f k8s/hpa/router-hpa.yaml
-kubectl apply -f k8s/hpa/receiver-modules-hpa.yaml
-kubectl apply -f k8s/hpa/action-modules-hpa.yaml
+**Enable HPAs** (rendered by the chart, `templates/autoscaling.yaml`):
+```yaml
+autoscaling:
+  services:
+    hubApi: { enabled: true }
+    svcProcessRust: { enabled: true }
 ```
 
 **HPA Configuration Example** (Router):
@@ -1158,7 +878,7 @@ kubectl describe nodes | grep -A 5 "Allocated resources"
 
 # Delete and recreate PVC (WARNING: data loss)
 kubectl delete pvc postgres-pvc -n waddlebot
-kubectl apply -f k8s/manifests/infrastructure/postgres.yaml
+helm upgrade waddlebot ./k8s/helm/waddlebot -n waddlebot -f ./k8s/helm/waddlebot/values-<env>.yaml
 ```
 
 ### Ingress Not Working
@@ -1253,8 +973,7 @@ kubectl set resources deployment router -n waddlebot \
   --limits=cpu=2000m,memory=2Gi \
   --requests=cpu=500m,memory=512Mi
 
-# Enable HPA
-kubectl apply -f k8s/hpa/router-hpa.yaml
+# Enable HPA: set autoscaling.services.<key>.enabled=true in the values file, then helm upgrade
 ```
 
 ### Application Errors
@@ -1376,20 +1095,9 @@ spec:
 
 ### External Databases
 
-**Use Managed Services** (recommended):
-```yaml
-sharedEnv:
-  DB_HOST: "postgres.rds.amazonaws.com"
-  REDIS_HOST: "redis.cache.amazonaws.com"
-```
-
-**Connection Pooling**:
-```yaml
-sharedEnv:
-  DB_POOL_SIZE: "50"
-  DB_MAX_OVERFLOW: "20"
-  DB_POOL_TIMEOUT: "30"
-```
+The chart wires every workload to its in-cluster PostgreSQL/Valkey (TLS, verify-full against the
+chart's internal CA); there are no external-database values. The old `sharedEnv.DB_HOST` /
+`REDIS_HOST` overrides were removed -- nothing read them.
 
 ### TLS/SSL Configuration
 
@@ -1579,18 +1287,12 @@ spec:
 
 ## Related Documentation
 
-- **WORKFLOWS.md**: GitHub Actions CI/CD workflows
-- **STANDARDS.md**: Microservices architecture patterns
-- **k8s/README.md**: Kubernetes deployment overview
-- **k8s/QUICKSTART.md**: Quick start guide
-- **k8s/INSTALL.md**: Installation guide
-- **k8s/hpa/README.md**: Horizontal Pod Autoscaler guide
-- **k8s/helm/waddlebot/README.md**: Helm chart documentation
+- [`QUICKSTART.md`](../QUICKSTART.md) — fastest path to a running Helm deployment
+- [`ARCHITECTURE.md`](../ARCHITECTURE.md) — the v3.0.x 8-container pipeline and build status
+- [`WORKFLOWS.md`](../WORKFLOWS.md) — GitHub Actions CI/CD workflows
+- [`k8s/helm/waddlebot/README.md`](../../k8s/helm/waddlebot/README.md) — Helm chart documentation
 
 ---
 
-**Last Updated**: 2025-12-16
-**Waddles Version**: 0.2.0
 **Kubernetes Minimum**: 1.23+
 **Helm Version**: 3.x
-**Total Services**: 32 (24+ app modules + 6 infrastructure + 2 optional)

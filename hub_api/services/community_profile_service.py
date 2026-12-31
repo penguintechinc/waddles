@@ -1,7 +1,7 @@
 """Community profile management -- ported from `communityProfileController.js`.
 
 About section, social links, visibility, and logo/banner uploads for a
-community entity. Community is a Core-tenancy entity per SCCEMBS (the
+community entity. Community is a Core-tenancy entity per SCCEBM (the
 community ENTITY, not the Community engagement module) -- see
 `hub_api/PORTING.md`.
 
@@ -23,8 +23,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from services import community_authz
 from services.community_authz import require_community_scope
-from services.errors import bad_request, forbidden, not_found
+from services.errors import bad_request, not_found
+from services.scope_registry import SCOPE_BRANDING_MANAGE, SCOPE_PROFILE_MANAGE
 from services.storage_service import (
     MAX_BANNER_SIZE_BYTES,
     MAX_LOGO_SIZE_BYTES,
@@ -34,10 +36,6 @@ from services.storage_service import (
 )
 
 VALID_VISIBILITIES = ("public", "registered", "members_only")
-_ADMIN_ROLE_NAMES = frozenset({"community-owner", "community-admin", "super-admin"})
-#: OR-check, mirrors `requireCommunityAdmin`'s own `scopes.includes('community:manage_members')
-#: || scopes.includes('community:manage_channels')`.
-_ADMIN_SCOPES = ("community:manage_members", "community:manage_channels")
 _DISCORD_INVITE_RE = re.compile(r"^https?://(discord\.gg|discord\.com/invite)/[a-zA-Z0-9]+$")
 
 
@@ -118,26 +116,6 @@ def _format_community(row: Any, *, owner_username: str | None) -> CommunityProfi
     )
 
 
-async def _resolve_owner_username(dal: Any, async_dal: Any, owner_id: str | None) -> str | None:
-    """Resolve `communities.owner_id` (legacy VARCHAR) to a `hub_users.username`.
-
-    Node's own `getCommunityById()` does this via a raw SQL
-    `LEFT JOIN hub_users u ON c.owner_id = u.id` -- `owner_id` is VARCHAR
-    and `hub_users.id` is INTEGER, an operand-type mismatch real Postgres
-    has no implicit cast for (`operator does not exist: character varying
-    = integer`), a pre-existing gap in the same family documented in
-    `services/schema.py` (Node's own query would 500 against the real
-    schema). This resolves the same information as a safe two-step lookup
-    instead of porting a join that's guaranteed to fail -- matches
-    `hub_api/PORTING.md` Gotcha #4's own precedent (gap 2: adapt to
-    something that works rather than port guaranteed breakage).
-    """
-    if not owner_id or not owner_id.isdigit():
-        return None
-    rows = await async_dal.select_async(dal(dal.hub_users.id == int(owner_id)))
-    return rows.first().username if rows else None
-
-
 async def get_community_profile(
     async_dal: Any, dal: Any, *, community_id: int, viewer_id: int | None
 ) -> CommunityProfile | None:
@@ -171,7 +149,9 @@ async def get_community_profile(
             restricted=True,
         )
 
-    owner_username = await _resolve_owner_username(dal, async_dal, row.owner_id)
+    owner_username = await community_authz.community_owner_username(
+        async_dal, dal, community_id=community_id
+    )
     return _format_community(row, owner_username=owner_username)
 
 
@@ -201,11 +181,10 @@ async def update_community_profile(
     async_dal: Any, dal: Any, *, community_id: int, user_id: int, fields: dict[str, Any]
 ) -> CommunityProfile:
     """Update a community's profile. Owner/admin only (stricter than logo/banner)."""
-    role = await require_community_scope(
-        async_dal, dal, community_id=community_id, user_id=user_id, any_of=_ADMIN_SCOPES
+    # Dedicated per-action scope (admin-kind only by default) -- never a role-name check.
+    await require_community_scope(
+        async_dal, dal, community_id=community_id, user_id=user_id, any_of=(SCOPE_PROFILE_MANAGE,)
     )
-    if role.name not in _ADMIN_ROLE_NAMES:
-        raise forbidden("Admin access required")
 
     visibility = fields.get("visibility")
     if visibility and visibility not in VALID_VISIBILITIES:
@@ -238,7 +217,9 @@ async def update_community_profile(
 
     row = await _get_active_community(dal, async_dal, community_id)
     assert row is not None  # nosec B101 - just updated the same row above
-    owner_username = await _resolve_owner_username(dal, async_dal, row.owner_id)
+    owner_username = await community_authz.community_owner_username(
+        async_dal, dal, community_id=community_id
+    )
     return _format_community(row, owner_username=owner_username)
 
 
@@ -269,9 +250,9 @@ async def upload_community_logo(
     content_type: str,
     size: int,
 ) -> str:
-    """Upload a community logo. Moderator+ (`community:manage_channels`)."""
+    """Upload a community logo. Needs `community.branding:manage`."""
     await require_community_scope(
-        async_dal, dal, community_id=community_id, user_id=user_id, any_of=_ADMIN_SCOPES
+        async_dal, dal, community_id=community_id, user_id=user_id, any_of=(SCOPE_BRANDING_MANAGE,)
     )
     if not is_allowed_image_type(content_type):
         raise bad_request("Invalid file type. Allowed: JPEG, PNG, GIF, WebP")
@@ -293,9 +274,9 @@ async def upload_community_logo(
 async def delete_community_logo(
     async_dal: Any, dal: Any, *, community_id: int, user_id: int
 ) -> None:
-    """Delete a community logo. Moderator+ (`community:manage_channels`)."""
+    """Delete a community logo. Needs `community.branding:manage`."""
     await require_community_scope(
-        async_dal, dal, community_id=community_id, user_id=user_id, any_of=_ADMIN_SCOPES
+        async_dal, dal, community_id=community_id, user_id=user_id, any_of=(SCOPE_BRANDING_MANAGE,)
     )
     row = await _get_active_community(dal, async_dal, community_id)
     if row is None:
@@ -317,9 +298,9 @@ async def upload_community_banner(
     content_type: str,
     size: int,
 ) -> str:
-    """Upload a community banner. Moderator+ (`community:manage_channels`)."""
+    """Upload a community banner. Needs `community.branding:manage`."""
     await require_community_scope(
-        async_dal, dal, community_id=community_id, user_id=user_id, any_of=_ADMIN_SCOPES
+        async_dal, dal, community_id=community_id, user_id=user_id, any_of=(SCOPE_BRANDING_MANAGE,)
     )
     if not is_allowed_image_type(content_type):
         raise bad_request("Invalid file type. Allowed: JPEG, PNG, GIF, WebP")
@@ -343,9 +324,9 @@ async def upload_community_banner(
 async def delete_community_banner(
     async_dal: Any, dal: Any, *, community_id: int, user_id: int
 ) -> None:
-    """Delete a community banner. Moderator+ (`community:manage_channels`)."""
+    """Delete a community banner. Needs `community.branding:manage`."""
     await require_community_scope(
-        async_dal, dal, community_id=community_id, user_id=user_id, any_of=_ADMIN_SCOPES
+        async_dal, dal, community_id=community_id, user_id=user_id, any_of=(SCOPE_BRANDING_MANAGE,)
     )
     row = await _get_active_community(dal, async_dal, community_id)
     if row is None:

@@ -78,19 +78,16 @@ missing `tenant_id` column to the EXISTING `communities` binding --
 gap, not a new table). `communities`/`community_members` are the same M1/
 M6-owned tables every other Community-module blueprint already reads.
 
-Known inherited behavior (preserved, not fixed -- migration plan's
-Non-goals: "no behavior changes"): `analyticsService.js`'s axios calls
-never set `err.statusCode`, so Node's `errorHandler.js` masks EVERY
-downstream failure (analytics-core 4xx/5xx, timeout, connection refused)
-to a generic 500 -- identical bug shape to `blueprints/v1/event.py`'s own
-documented "Known inherited behavior". Reproduced here via
-`services/community_common.py::api_error` on any `ProxyResult(ok=False)`
-(see `services/analytics_service.py::_relay`).
+Upstream failures (gh-894): `analytics-core` transport failures (timeout,
+connection refused) and upstream 5xx are relayed as a 502 JSON envelope naming
+the upstream dependency, as are upstream 401/403/other 4xx (hub-api's own
+service auth, never the client's); {400,404,409,422,429} keep their status with a
+re-wrapped `api_error` body -- see `services/analytics_service.py::_upstream_error`. Never a
+masked 500.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from flask_core.auth import verify_jwt_token
@@ -103,8 +100,12 @@ from services import analytics_service as svc
 from services.analytics_proxy import AnalyticsCoreProxyClient
 from services.community_common import api_error, community_in_tenant
 from services.current_user import get_current_user_id
+from services.db_routing import get_read_async_dal, reads_from_replica
+from services.route_guards import platform_analytics_guard
+from services.user_public_id import use_user_public_ids
 
 analytics_bp = Blueprint("v1_analytics", __name__, url_prefix="/api/v1/analytics")
+use_user_public_ids(analytics_bp)
 
 #: Scenario 4 -- pre-existing scope name (security.md SCOPE_BUNDLES table's
 #: own `maintainer -> analytics:read` entry); see module docstring.
@@ -141,8 +142,7 @@ def _is_super_admin(req: Any) -> bool:
     auth_header = req.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
         return False
-    secret_key = os.getenv("SECRET_KEY", "change-me-in-production")
-    payload = verify_jwt_token(auth_header[7:], secret_key)
+    payload = verify_jwt_token(auth_header[7:])
     if payload is None:
         return False
     roles = payload.get("roles") or []
@@ -171,7 +171,7 @@ def _clamp_limit(
 
 
 @analytics_bp.route("/me/stats", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_my_stats() -> Any:
     """`GET /api/v1/analytics/me/stats`."""
     user_id = get_current_user_id(request)
@@ -179,7 +179,7 @@ async def get_my_stats() -> Any:
 
 
 @analytics_bp.route("/me/reputation", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 async def get_my_reputation() -> Any:
     """`GET /api/v1/analytics/me/reputation`."""
     user_id = get_current_user_id(request)
@@ -191,9 +191,11 @@ async def get_my_reputation() -> Any:
 # ---------------------------------------------------------------------------
 
 
-@analytics_bp.route("/community/<int:community_id>/members/<int:user_id>/stats", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[untyped-decorator]
+@analytics_bp.route(
+    "/community/<cuuid:community_id>/members/<uuuid:user_id>/stats", methods=["GET"]
+)
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
 async def get_member_stats(community_id: int, user_id: int) -> Any:
     """`GET /api/v1/analytics/community/<communityId>/members/<userId>/stats`."""
     ctx = get_tenant_context(request)
@@ -208,10 +210,10 @@ async def get_member_stats(community_id: int, user_id: int) -> Any:
 
 
 @analytics_bp.route(
-    "/community/<int:community_id>/members/<int:user_id>/reputation", methods=["GET"]
+    "/community/<cuuid:community_id>/members/<uuuid:user_id>/reputation", methods=["GET"]
 )
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_COMMUNITY_ADMIN)  # type: ignore[misc]
 async def get_member_reputation(community_id: int, user_id: int) -> Any:
     """`GET /api/v1/analytics/community/<communityId>/members/<userId>/reputation`."""
     ctx = get_tenant_context(request)
@@ -231,24 +233,29 @@ async def get_member_reputation(community_id: int, user_id: int) -> Any:
 
 
 @analytics_bp.route("/platform/overview", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[misc]
+@platform_analytics_guard  # type: ignore[misc]
+@reads_from_replica("analytics.get_platform_overview")
 async def get_platform_overview() -> Any:
     """`GET /api/v1/analytics/platform/overview`."""
-    return await svc.platform_overview(_proxy_client)
+    return await svc.platform_overview(_proxy_client, get_read_async_dal())
 
 
 @analytics_bp.route("/platform/reputation", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[misc]
+@platform_analytics_guard  # type: ignore[misc]
+@reads_from_replica("analytics.get_platform_reputation")
 async def get_platform_reputation() -> Any:
     """`GET /api/v1/analytics/platform/reputation`."""
-    return await svc.reputation_distribution(_proxy_client)
+    return await svc.reputation_distribution(get_read_async_dal())
 
 
 @analytics_bp.route("/platform/growth", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[misc]
+@platform_analytics_guard  # type: ignore[misc]
 async def get_platform_growth() -> Any:
     """`GET /api/v1/analytics/platform/growth`."""
     period = request.args.get("period", "90d")
@@ -256,16 +263,18 @@ async def get_platform_growth() -> Any:
 
 
 @analytics_bp.route("/platform/activity", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[misc]
+@platform_analytics_guard  # type: ignore[misc]
 async def get_platform_activity() -> Any:
     """`GET /api/v1/analytics/platform/activity`."""
     return await svc.activity_breakdown(_proxy_client)
 
 
 @analytics_bp.route("/platform/community-health", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_PLATFORM_READ)  # type: ignore[misc]
+@platform_analytics_guard  # type: ignore[misc]
 async def get_platform_community_health() -> Any:
     """`GET /api/v1/analytics/platform/community-health`.
 
@@ -278,7 +287,11 @@ async def get_platform_community_health() -> Any:
     ctx = get_tenant_context(request)
     assert ctx is not None  # nosec B101
     if not await feature_enabled(FEATURE_COMMUNITY_HEALTH, tenant=ctx.tenant_slug):
-        return api_error("Community health analytics requires a Professional plan or higher", 402)
+        return svc.analytics_error(
+            "Community health analytics requires a Professional plan or higher",
+            402,
+            svc.CODE_FEATURE_NOT_ENABLED,
+        )
     limit = _clamp_limit(request.args.get("limit"))
     return await svc.community_health_summaries(_proxy_client, limit)
 
@@ -288,18 +301,18 @@ async def get_platform_community_health() -> Any:
 # ---------------------------------------------------------------------------
 
 
-@analytics_bp.route("/admin/users/<int:user_id>/stats", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_USERS_ADMIN)  # type: ignore[untyped-decorator]
+@analytics_bp.route("/admin/users/<uuuid:user_id>/stats", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_USERS_ADMIN)  # type: ignore[misc]
 async def get_admin_user_stats(user_id: int) -> Any:
     """`GET /api/v1/analytics/admin/users/<userId>/stats`."""
     caller_id = get_current_user_id(request)
     return await svc.user_self_stats(_proxy_client, user_id, caller_id, _caller_role(request))
 
 
-@analytics_bp.route("/admin/users/<int:user_id>/reputation", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope(SCOPE_USERS_ADMIN)  # type: ignore[untyped-decorator]
+@analytics_bp.route("/admin/users/<uuuid:user_id>/reputation", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@require_scope(SCOPE_USERS_ADMIN)  # type: ignore[misc]
 async def get_admin_user_reputation(user_id: int) -> Any:
     """`GET /api/v1/analytics/admin/users/<userId>/reputation`."""
     caller_id = get_current_user_id(request)

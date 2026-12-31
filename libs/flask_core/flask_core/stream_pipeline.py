@@ -7,12 +7,16 @@ Provides a high-level event streaming pipeline with:
 - Consumer group management
 - Event acknowledgment and retry logic
 - Stream monitoring and diagnostics
+- Frozen typed stage-to-stage pipeline contract (PlatformEvent, StageEnvelope)
 """
+
+from __future__ import annotations
 
 import os
 import json
 import logging
 import asyncio
+from collections.abc import Mapping
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, asdict, field
 from datetime import datetime
@@ -39,7 +43,7 @@ from datetime import datetime
 # of a single shared stream per stage.
 #
 # `app_id` is a dot-delimited reverse-DNS-style identifier (e.g.
-# `waddles.bot.shoutout.default`). Dots are valid Valkey/Redis key bytes,
+# `penguintechinc.waddles.shoutout-pipeline`). Dots are valid Valkey/Redis key bytes,
 # so `app_id` passes through these builders unescaped and intact.
 
 BUNDLE_STAGES = ("ingest", "process", "action")
@@ -92,6 +96,29 @@ def bundle_stream_key(
     """
     _validate_bundle_stage(stage)
     return f"{_bundle_key_base(tenant, community, app_id)}:{stage}"
+
+
+def source_stream_key(
+    tenant: str, community: Optional[str], platform: str, source_id: str
+) -> str:
+    """Build the per-ingest-source event stream key svc-ingest XADDs onto and svc-process reads.
+
+    `waddles:t:{tenant}:c:{community|_tenant}:src:{platform}:{source_id}:events`
+    -- mirrors penguin-spine's Rust `Scope::source_stream` EXACTLY
+    (`penguin-libs` `packages/rust-spine/src/scope.rs`); the two must
+    never drift, since hub-api (this function) provisions the consumer
+    group svc-process (that Rust code) reads from. `community=None` ->
+    tenant-wide, rendered as `c:_tenant` (never omitted), same convention
+    as `bundle_stream_key` above. This is a DIFFERENT key family from
+    `bundle_stream_key` -- source streams are keyed by (platform,
+    source_id), not (app_id, stage); an app's `app_source_bindings` row
+    (hub-api migration 0025) resolves which source streams a given app_id
+    is granted a consumer group on.
+    """
+    return (
+        f"waddles:t:{tenant}:c:{_bundle_community_segment(community)}"
+        f":src:{platform}:{source_id}:events"
+    )
 
 
 def bundle_config_key(tenant: str, community: Optional[str], app_id: str) -> str:
@@ -147,12 +174,502 @@ class BundleIsolationKeys:
         """Consumer group name for one stage; see `bundle_consumer_group`."""
         return bundle_consumer_group(self.app_id, stage)
 
+
+# --- Frozen typed stage-to-stage pipeline contract ---
+#
+# Root cause this fixes: stage handlers passed untyped dicts over Valkey, and
+# one stage wrapped an already-normalized dict under a second `payload` key,
+# leaving real fields one level too deep for the next stage to find -- a
+# lookup that returns None silently instead of raising. `PlatformEvent`/
+# `StageEnvelope` are the ONLY typed objects stage code should pass to each
+# other from here on; the queue-crossing field is deliberately named `event`
+# (never `payload`) precisely so that double-nesting a payload dict under a
+# `payload` key can no longer happen structurally. Frozen + slots: a stage
+# produces a NEW instance (`dataclasses.replace`) rather than mutating one in
+# place.
+#
+# D30 (workstream identity, end-to-end trace, tenant wall): the Rust data
+# plane's `penguin-spine` envelope type requires `schema_version`,
+# `workstream_id`, `event_id` and `binding` on every envelope, with no
+# dual-read of the pre-D30 shape. This module carries the SAME field names
+# and shapes -- golden fixtures under `tests/fixtures/spine/` are asserted
+# against by both readers -- but keeps all six new fields additive-optional
+# (absent/null -> None) here rather than hard-required: this module is still
+# imported by the pre-cut-over Python-only stage runners, which have not yet
+# been migrated to mint them. A fully populated D30 envelope validates
+# identically on both sides; a legacy envelope missing them stays valid
+# here and would be refused by the Rust reader -- an intentional,
+# documented asymmetry during the transition, not a gap.
+
+
+class EnvelopeError(ValueError):
+    """Raised when a queue-crossing pipeline object is malformed on read.
+
+    Covers a missing/wrong-typed required field, an unknown top-level key,
+    and, deliberately, any legacy pre-fix shape (e.g. a dict with no `event`
+    key). A malformed or legacy-shaped message is refused, never silently
+    coerced.
+    """
+
+
+def _require_str(d: Mapping[str, Any], key: str) -> str:
+    """Fetch a required non-empty string field, or raise `EnvelopeError`."""
+    value = d.get(key)
+    if not isinstance(value, str) or not value:
+        raise EnvelopeError(f"{key!r} must be a non-empty string, got {value!r}")
+    return value
+
+
+def _optional_str(d: Mapping[str, Any], key: str) -> str | None:
+    """Fetch an optional string field (`None` allowed), or raise `EnvelopeError`."""
+    value = d.get(key)
+    if value is not None and not isinstance(value, str):
+        raise EnvelopeError(f"{key!r} must be a string or null, got {value!r}")
+    return value
+
+
+def _require_object(d: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """Fetch a required JSON-object field as a `dict`, or raise `EnvelopeError`."""
+    value = d.get(key)
+    if not isinstance(value, dict):
+        raise EnvelopeError(
+            f"{key!r} must be a JSON object, got {type(value).__name__}"
+        )
+    return value
+
+
+def _reject_unknown_keys(d: Mapping[str, Any], allowed: frozenset[str], what: str) -> None:
+    """Raise `EnvelopeError` if `d` carries a key outside `allowed`.
+
+    Shared strict-deserialization helper (spec Sec6.1.2): "an unknown
+    top-level field ... is an error. No coercion, ever." Applied to every
+    queue-crossing object in this module, not just `StageEnvelope`.
+    """
+    unknown = set(d) - allowed
+    if unknown:
+        raise EnvelopeError(f"unknown {what} field(s): {sorted(unknown)}")
+
+
+@dataclass(slots=True, frozen=True)
+class PlatformEvent:
+    """A normalized inbound platform event.
+
+    Transport-neutral metadata (`platform`, `event_type`, `actor`,
+    `occurred_at`) plus a platform-specific `payload` dict (text,
+    channel_id, guild_id, message_id, author_id, ...).
+    """
+
+    platform: str
+    event_type: str
+    actor: str | None
+    payload: dict[str, Any]
+    occurred_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a plain, JSON-ready dict."""
+        return {
+            "platform": self.platform,
+            "event_type": self.event_type,
+            "actor": self.actor,
+            "payload": dict(self.payload),
+            "occurred_at": self.occurred_at,
+        }
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> PlatformEvent:
+        """Deserialize from a plain dict; raises `EnvelopeError` on a bad shape."""
+        platform = _require_str(d, "platform")
+        event_type = _require_str(d, "event_type")
+        actor = _optional_str(d, "actor")
+        payload = _require_object(d, "payload")
+        occurred_at = _require_str(d, "occurred_at")
+        _reject_unknown_keys(d, _PLATFORM_EVENT_ALLOWED_KEYS, "PlatformEvent")
+        return cls(
+            platform=platform,
+            event_type=event_type,
+            actor=actor,
+            payload=payload,
+            occurred_at=occurred_at,
+        )
+
+
+_PLATFORM_EVENT_ALLOWED_KEYS = frozenset(
+    {"platform", "event_type", "actor", "payload", "occurred_at"}
+)
+
+
+#: Reserved `PlatformEvent.payload` key a process-stage `transform()` sets
+#: to request cross-app routing (gh #298). `transform_fn`'s frozen contract
+#: is `PlatformEvent -> PlatformEvent | None` -- it never sees or returns a
+#: `StageEnvelope` -- so this payload key is the only channel available for
+#: a bundle to communicate a `target_app_id` back to the runner that DOES
+#: build the outbound `StageEnvelope`. `core/svc_process/runner.py` pops
+#: this key back out of the payload before enqueuing, so it never leaks
+#: into the actual message data an action-stage bundle (or a relayed chat
+#: reply) sees. General mechanism -- any process bundle may set it, not
+#: forum-specific.
+PROCESS_TARGET_APP_ID_KEY = "_target_app_id"
+
+#: The current `StageEnvelope.schema_version`: the D30 shape PLUS the
+#: AUTHORITATIVE numeric scope keys `tenant_id`/`community_id` (data-plane
+#: numeric-id migration), both bound into `binding.mac` by the Rust
+#: `penguin-spine` v3 formula. Mirrors `penguin_spine::ENVELOPE_SCHEMA_VERSION`.
+ENVELOPE_SCHEMA_VERSION = 3
+
+#: The previous (D30, string-scope-only) `schema_version`, still accepted:
+#: producers that have not yet been taught numeric scope keep stamping it.
+#: A `2` envelope MUST NOT carry `tenant_id`/`community_id` (a v2 MAC does
+#: not cover them). Mirrors `penguin_spine::LEGACY_ENVELOPE_SCHEMA_VERSION`.
+LEGACY_ENVELOPE_SCHEMA_VERSION = 2
+
+#: Accepted PRESENT `schema_version` values. Additive-optional here (see the
+#: module note above): an ABSENT `schema_version` still means "pre-D30
+#: legacy shape" and is accepted, but a PRESENT value outside this set is
+#: rejected outright -- no coercion, no silent reinterpretation.
+_ACCEPTED_SCHEMA_VERSIONS = frozenset(
+    {LEGACY_ENVELOPE_SCHEMA_VERSION, ENVELOPE_SCHEMA_VERSION}
+)
+
+#: `community_id` value meaning "tenant-wide" (the `_tenant` stream segment's
+#: numeric twin). A real community id is always >= 1.
+TENANT_WIDE_COMMUNITY_ID = 0
+
+#: Upper bound of the wire's signed 64-bit `tenant_id` / 32-bit `community_id`
+#: (Rust `i64`/`i32`); anything larger is rejected, never truncated.
+_MAX_TENANT_ID = 2**63 - 1
+_MAX_COMMUNITY_ID = 2**31 - 1
+
+
+@dataclass(slots=True, frozen=True)
+class Trace:
+    """W3C trace context carried on every envelope (D30, spec Sec5.11/6.1.2).
+
+    Supersedes the pre-D30 single-field `trace_context` (A11): absent means
+    "no parent span", exactly like `target_app_id`. `traceparent` is
+    required whenever a `Trace` object itself is present; `tracestate` is
+    optional.
+    """
+
+    traceparent: str
+    tracestate: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a plain, JSON-ready dict."""
+        return {"traceparent": self.traceparent, "tracestate": self.tracestate}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Trace:
+        """Deserialize from a plain dict; raises `EnvelopeError` on a bad shape."""
+        traceparent = _require_str(d, "traceparent")
+        tracestate = _optional_str(d, "tracestate")
+        _reject_unknown_keys(d, _TRACE_ALLOWED_KEYS, "trace")
+        return cls(traceparent=traceparent, tracestate=tracestate)
+
+
+_TRACE_ALLOWED_KEYS = frozenset({"traceparent", "tracestate"})
+
+
+@dataclass(slots=True, frozen=True)
+class Binding:
+    """Envelope tenant-binding MAC (D30, spec Sec5.11/6.1.2): `{kid, mac}`.
+
+    `kid` names the active HMAC key version; `mac` is the lowercase-hex
+    HMAC-SHA256 output of the Sec5.11 formula. Computed and verified by the
+    Rust stage services -- this module only carries the shape.
+    """
+
+    kid: str
+    mac: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a plain, JSON-ready dict."""
+        return {"kid": self.kid, "mac": self.mac}
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> Binding:
+        """Deserialize from a plain dict; raises `EnvelopeError` on a bad shape."""
+        kid = _require_str(d, "kid")
+        mac = _require_str(d, "mac")
+        _reject_unknown_keys(d, _BINDING_ALLOWED_KEYS, "binding")
+        return cls(kid=kid, mac=mac)
+
+
+_BINDING_ALLOWED_KEYS = frozenset({"kid", "mac"})
+
+
+def _optional_schema_version(d: Mapping[str, Any]) -> int | None:
+    """Fetch the optional `schema_version` field (D30, spec Sec6.1.2).
+
+    Additive-optional: absent or explicit `null` -> `None`, preserving every
+    pre-D30 envelope's validity (a round-tripped envelope's own `to_dict()`
+    always emits this key, so `null` must be treated identically to
+    "absent" here). A PRESENT non-null value must equal
+    `ENVELOPE_SCHEMA_VERSION` -- this module carries the D30 shape but,
+    unlike the Rust reader, does not treat absence itself as an error (see
+    the module note above).
+    """
+    value = d.get("schema_version")
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise EnvelopeError(f"'schema_version' must be an integer, got {value!r}")
+    if value not in _ACCEPTED_SCHEMA_VERSIONS:
+        raise EnvelopeError(
+            f"'schema_version' must be {LEGACY_ENVELOPE_SCHEMA_VERSION} or "
+            f"{ENVELOPE_SCHEMA_VERSION}, got {value!r}"
+        )
+    return value
+
+
+def _optional_int(d: Mapping[str, Any], key: str) -> int | None:
+    """Fetch an optional integer field (`None` allowed); a bool is NOT an int."""
+    value = d.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise EnvelopeError(f"{key!r} must be an integer or null, got {value!r}")
+    return value
+
+
+def _validate_numeric_scope(
+    schema_version: int | None, tenant_id: int | None, community_id: int | None
+) -> None:
+    """Enforce the schema-version <-> numeric-scope contract (mirrors Rust).
+
+    A v3 envelope REQUIRES `tenant_id >= 1` and `community_id >= 0` (0 =
+    tenant-wide); a v2 / pre-D30 envelope must carry NEITHER (they would sit
+    outside its MAC, so honouring them would be an unauthenticated scope).
+    """
+    if schema_version == ENVELOPE_SCHEMA_VERSION:
+        if tenant_id is None or not 1 <= tenant_id <= _MAX_TENANT_ID:
+            raise EnvelopeError(
+                f"'tenant_id' is required and must be in [1, {_MAX_TENANT_ID}] on a "
+                f"schema_version {ENVELOPE_SCHEMA_VERSION} envelope, got {tenant_id!r}"
+            )
+        if community_id is None or not TENANT_WIDE_COMMUNITY_ID <= community_id <= _MAX_COMMUNITY_ID:
+            raise EnvelopeError(
+                f"'community_id' is required and must be in "
+                f"[{TENANT_WIDE_COMMUNITY_ID}, {_MAX_COMMUNITY_ID}] (0 = tenant-wide) on a "
+                f"schema_version {ENVELOPE_SCHEMA_VERSION} envelope, got {community_id!r}"
+            )
+    elif tenant_id is not None or community_id is not None:
+        raise EnvelopeError(
+            "'tenant_id'/'community_id' are only permitted on a schema_version "
+            f"{ENVELOPE_SCHEMA_VERSION} envelope (a v{LEGACY_ENVELOPE_SCHEMA_VERSION} "
+            "binding.mac does not cover them)"
+        )
+
+
+def _optional_trace(d: Mapping[str, Any]) -> Trace | None:
+    """Fetch the optional `trace` object (D30, spec Sec5.11/6.1.2, A11).
+
+    Supersedes the pre-D30 single-field `trace_context`; absent or explicit
+    `null` -> `None` ("no parent span"), exactly like `target_app_id`. When
+    present, strictly validated via `Trace.from_dict`.
+    """
+    value = d.get("trace")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise EnvelopeError(
+            f"'trace' must be a JSON object or null, got {type(value).__name__}"
+        )
+    return Trace.from_dict(value)
+
+
+def _optional_binding(d: Mapping[str, Any]) -> Binding | None:
+    """Fetch the optional `binding` object (D30, spec Sec5.11/6.1.2).
+
+    Additive-optional for the same reason as `schema_version`: the
+    tenant-binding MAC is computed and verified by the Rust stage services,
+    not by this module, so a pre-D30 envelope with no `binding` key stays a
+    valid legacy shape here. When present, strictly validated via
+    `Binding.from_dict`.
+    """
+    value = d.get("binding")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise EnvelopeError(
+            f"'binding' must be a JSON object or null, got {type(value).__name__}"
+        )
+    return Binding.from_dict(value)
+
+
+_STAGE_ENVELOPE_ALLOWED_KEYS = frozenset(
+    {
+        "schema_version",
+        "tenant",
+        "community",
+        "tenant_id",
+        "community_id",
+        "app_id",
+        "stage",
+        "event",
+        "ts",
+        "target_app_id",
+        "workstream_id",
+        "event_id",
+        "session_id",
+        "trace",
+        "binding",
+    }
+)
+
+
+@dataclass(slots=True, frozen=True)
+class StageEnvelope:
+    """One pipeline queue message routed between stages.
+
+    `event` (a `PlatformEvent`) is the payload being carried -- NOT named
+    `payload`, deliberately: this rename makes payload-under-payload
+    double-nesting structurally impossible, since the real message data is
+    always reached at `envelope.event.payload[...]`, never
+    `envelope.event["payload"][...]`.
+
+    `target_app_id` (gh #298, feature-bundle-routing): OPTIONAL, defaults to
+    `None` for 100% backward compatibility with every existing envelope.
+    Routing between stages is otherwise strict-by-queue-key -- a consumer
+    dispatches whatever it popped from its own `app_id:stage` key, no
+    content-based re-route (see `core/svc_action/runner.py`'s module
+    docstring). `target_app_id` is the one sanctioned escape hatch: when a
+    process-stage bundle produces an event that belongs to a DIFFERENT
+    app's action stage (e.g. `bot_process` delegating `!forum` to the
+    community-forums feature bundle), it sets this field and the enqueuing
+    stage (`core/svc_process/runner.py`) pushes to that app's `:action` key
+    instead of the originating `bundle.app_id`'s. This changes the
+    destination QUEUE KEY only -- `tenant`/`community` above are still
+    sourced exclusively from `flask_core.get_bundle_context()`, never from
+    event payload, so the security/tenancy invariant is untouched.
+
+    `tenant_id` / `community_id` (schema v3): the AUTHORITATIVE numeric scope
+    keys (`community_id == 0` is tenant-wide). `tenant` / `community` are then
+    DISPLAY-ONLY metadata -- never a lookup, stream, cache, routing or authz
+    key. Both default to `None` (a v2 / pre-D30 envelope carries neither) and
+    are validated against `schema_version` by `from_dict`; the Rust stage
+    services bind them into `binding.mac`.
+
+    `schema_version`, `workstream_id`, `event_id`, `session_id`, `trace` and
+    `binding` are the D30 workstream-identity/trace/tenant-wall fields
+    (spec Sec5.11/6.1.2), minted once by svc-ingest and copied verbatim by
+    every later stage -- never accepted from a bundle's own output. All six
+    are additive-optional here (see the module note above): every existing
+    envelope that predates D30 stays valid.
+    """
+
+    tenant: str
+    community: str | None
+    app_id: str
+    stage: str
+    event: PlatformEvent
+    ts: str
+    target_app_id: str | None = None
+    schema_version: int | None = None
+    workstream_id: str | None = None
+    event_id: str | None = None
+    session_id: str | None = None
+    trace: Trace | None = None
+    binding: Binding | None = None
+    tenant_id: int | None = None
+    community_id: int | None = None
+
+    def __post_init__(self) -> None:
+        """Reject an envelope whose numeric scope contradicts its schema_version."""
+        _validate_numeric_scope(self.schema_version, self.tenant_id, self.community_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a plain, JSON-ready dict; `event` nests under an `event` key.
+
+        `tenant_id`/`community_id` are emitted ONLY when set, so a v2 / legacy
+        envelope's serialized form is byte-for-byte what it was before numeric
+        scope existed (matching the Rust writer's `skip_serializing_if`).
+        """
+        d: dict[str, Any] = {
+            "schema_version": self.schema_version,
+            "tenant": self.tenant,
+            "community": self.community,
+            "app_id": self.app_id,
+            "stage": self.stage,
+            "event": self.event.to_dict(),
+            "ts": self.ts,
+            "target_app_id": self.target_app_id,
+            "workstream_id": self.workstream_id,
+            "event_id": self.event_id,
+            "session_id": self.session_id,
+            "trace": self.trace.to_dict() if self.trace is not None else None,
+            "binding": self.binding.to_dict() if self.binding is not None else None,
+        }
+        if self.tenant_id is not None:
+            d["tenant_id"] = self.tenant_id
+        if self.community_id is not None:
+            d["community_id"] = self.community_id
+        return d
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> StageEnvelope:
+        """Deserialize from a plain dict; raises `EnvelopeError` on a bad/legacy shape.
+
+        Requires an `event` key holding a JSON object; a legacy pre-fix
+        message shaped without one (e.g. carrying its data directly under
+        `payload` at the top level instead) is refused, not coerced.
+        `target_app_id` and the D30 fields (`schema_version`,
+        `workstream_id`, `event_id`, `session_id`, `trace`, `binding`) are
+        all optional -- absent or explicit `null` deserialize to `None`,
+        preserving every pre-D30 envelope's validity. A PRESENT value for
+        any of them is still strictly validated: wrong type, a malformed
+        nested object, or a `schema_version` other than
+        `ENVELOPE_SCHEMA_VERSION` is rejected outright, as is any unknown
+        top-level key.
+        """
+        tenant = _require_str(d, "tenant")
+        app_id = _require_str(d, "app_id")
+        stage = _require_str(d, "stage")
+        if stage not in BUNDLE_STAGES:
+            raise EnvelopeError(f"'stage' {stage!r} is not one of {BUNDLE_STAGES}")
+        community = _optional_str(d, "community")
+        ts = _require_str(d, "ts")
+        event = _require_object(d, "event")
+        target_app_id = _optional_str(d, "target_app_id")
+
+        schema_version = _optional_schema_version(d)
+        workstream_id = _optional_str(d, "workstream_id")
+        event_id = _optional_str(d, "event_id")
+        session_id = _optional_str(d, "session_id")
+        trace = _optional_trace(d)
+        binding = _optional_binding(d)
+        tenant_id = _optional_int(d, "tenant_id")
+        community_id = _optional_int(d, "community_id")
+
+        _reject_unknown_keys(d, _STAGE_ENVELOPE_ALLOWED_KEYS, "StageEnvelope")
+        _validate_numeric_scope(schema_version, tenant_id, community_id)
+
+        return cls(
+            tenant=tenant,
+            community=community,
+            app_id=app_id,
+            stage=stage,
+            event=PlatformEvent.from_dict(event),
+            ts=ts,
+            target_app_id=target_app_id,
+            schema_version=schema_version,
+            workstream_id=workstream_id,
+            event_id=event_id,
+            session_id=session_id,
+            trace=trace,
+            binding=binding,
+            tenant_id=tenant_id,
+            community_id=community_id,
+        )
+
+
 try:
     import redis.asyncio as redis
     REDIS_AVAILABLE = True
 except ImportError:
     REDIS_AVAILABLE = False
     redis = None
+
+from flask_core.valkey_tls import build_tls_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +801,8 @@ class StreamPipeline:
                 encoding="utf-8",
                 decode_responses=True,
                 socket_connect_timeout=5,
-                socket_timeout=5
+                socket_timeout=5,
+                **build_tls_kwargs(self.redis_url)
             )
 
             # Test connection
@@ -313,7 +831,9 @@ class StreamPipeline:
     def _make_dlq_name(self, stream: str) -> str:
         """Create dead letter queue name for a stream"""
         # Extract just the stream name without prefix
-        stream_name = stream.replace(f"{self.stream_prefix}:", "")
+        # removeprefix, not replace(): replace() also stripped every later occurrence of
+        # the prefix inside the stream name itself ("s:events:process" -> "eventprocess").
+        stream_name = stream.removeprefix(f"{self.stream_prefix}:")
         return f"{self.dlq_prefix}:{stream_name}"
 
     async def publish_event(

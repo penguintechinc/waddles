@@ -12,18 +12,17 @@ every data structure, `frozen=True` for a value object built once at
 startup and never mutated.
 
 Two field names deliberately mirror `flask_core` verbatim rather than
-inventing a hub-api-local name: `secret_key` reads `SECRET_KEY` (not
-`JWT_SECRET_KEY`) because `flask_core.tenancy.tenant_middleware` and
-`flask_core.authz.require_scope` both call `os.getenv("SECRET_KEY", ...)`
-directly at request time -- a differently-named env var here would leave
-those decorators silently falling back to the
-`"change-me-in-production"` default. Likewise `posthog_api_key`/
-`posthog_host` mirror `flask_core.entitlement`'s own `POSTHOG_API_KEY`/
-`POSTHOG_HOST` lookups. Config.from_env() exists so hub-api's own code
-(logging, health blueprint naming, OpenAPI info) has one place to read
-these from, while flask_core's decorators keep reading the environment
-directly -- documented here rather than re-plumbed through app.config to
-avoid a second, driftable source of truth.
+inventing a hub-api-local name: `secret_key` reads `SESSION_MAC_KEY`. It is NOT a JWT key (platform
+JWTs are ES256 with keys in `platform_vault`, see `flask_core.jwt_keyring`); it only keys the
+Flask session cookie and the refresh-token MAC, and `require_secret_key()` fails closed (raises
+`InsecureSecretError`) rather than silently falling back to the `"change-me-in-production"`
+placeholder when running in a production-like environment (C1, security audit).
+Likewise `posthog_api_key`/`posthog_host` mirror `flask_core.entitlement`'s
+own `POSTHOG_API_KEY`/`POSTHOG_HOST` lookups. Config.from_env() exists so
+hub-api's own code (logging, health blueprint naming, OpenAPI info) has
+one place to read these from, while flask_core's decorators keep reading
+the environment directly -- documented here rather than re-plumbed
+through app.config to avoid a second, driftable source of truth.
 """
 
 from __future__ import annotations
@@ -31,6 +30,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from urllib.parse import quote_plus
+
+from flask_core.auth import DEFAULT_TENANT_SLUG
+from flask_core.secrets import require_secret_key
 
 #: DB_TYPE values this config understands (backend-database.md Database
 #: Support Matrix minus MariaDB Galera, which is not yet in hub-api's plan).
@@ -44,6 +46,24 @@ _DB_URI_SCHEMES: dict[str, str] = {
 def _bool_env(name: str, default: bool) -> bool:
     """Parse a boolean env var; anything not in the truthy set is False."""
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _bounded_int_env(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    """Parse an integer env var that must lie within `[minimum, maximum]` (else ValueError).
+
+    Used for the session-lifetime knobs: a typo'd value must stop startup rather than silently
+    produce a session that never expires (or one that expires instantly).
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer number of seconds") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be within [{minimum}, {maximum}] seconds")
+    return value
 
 
 def _build_db_url(
@@ -90,9 +110,8 @@ class HubAPIConfig:
     db_max_retries: int
     db_retry_delay: int
 
-    # Mirrors flask_core's own SECRET_KEY / HS256 lookup -- see module docstring.
+    # Session-cookie / refresh-token MAC key (SESSION_MAC_KEY) -- NOT a JWT key.
     secret_key: str
-    jwt_algorithm: str
     default_tenant_slug: str
 
     # flask_core.entitlement reads POSTHOG_API_KEY/POSTHOG_HOST directly;
@@ -152,6 +171,137 @@ class HubAPIConfig:
     paypal_webhook_id: str = ""
     paypal_mode: str = "sandbox"
 
+    # `WADDLES_AI_ENABLED` -- deploy-time kill-switch for the whole
+    # `services/ai_routing/` subsystem (`blueprints/v1/ai_routing.py`'s two
+    # blueprints, `services/ai_routing/router.py::route_completion()`), so
+    # hub-api runs on a non-beefy machine with no Ollama/model backend
+    # reachable at all. ONE-WAY: this flag can only ever turn AI OFF --
+    # `router.py`'s existing `waddles.ai.routing`/`waddles.ai.premium_models`/
+    # `waddles.ai.byok` PostHog-flag + Enterprise-license-tier gates are
+    # completely unaffected and still govern who gets access when this is
+    # left at its default `True` (current full-feature behavior, unchanged).
+    # Defaulted last for the same dataclass field-ordering reason as every
+    # other trailing field in this class.
+    ai_enabled: bool = True
+
+    # security.md A04 hardening (rate-limit gap fix) -- `services/
+    # rate_limiting.py`'s global `before_request` hook reads these, not
+    # ad hoc `os.getenv()` calls scattered per-blueprint. `valkey_url`
+    # mirrors `core/svc_action/config.py` / `core/svc_presentation/
+    # config.py`'s own fallback chain byte-for-byte: `VALKEY_URL` is the
+    # primary env var, `REDIS_URL` (the Helm chart's shared secret key --
+    # see `k8s/helm/waddlebot/templates/secrets.yaml`, "44 modules read
+    # REDIS_URL") is the fallback so this boots against the real cluster
+    # secret with zero Helm changes.
+    #
+    # `RATE_LIMIT_MAX_REQUESTS`/`RATE_LIMIT_WINDOW_MS` are the existing
+    # Helm-wired env var names (`values-beta.yaml`, alpha/beta
+    # `kustomization.yaml` overlays) -- reused verbatim rather than
+    # renamed, since this fix is what makes the app actually read them.
+    # Default 100 req/60s matches `values-beta.yaml`'s own comment
+    # ("300 = 3x default").
+    #
+    # `rate_limit_auth_*` is a stricter, separate tier for the
+    # brute-force-sensitive auth surface (login/token/passkey --
+    # `services/rate_limiting.py::_AUTH_TIER_PREFIXES`), deliberately not
+    # sharing the standard tier's env vars: one shared limit would mean
+    # either the standard tier is too strict for normal browsing or the
+    # auth tier is too loose for brute-force protection.
+    valkey_url: str = "redis://localhost:6379/0"
+    rate_limit_max_requests: int = 100
+    rate_limit_window_seconds: int = 60
+    rate_limit_auth_max_requests: int = 10
+    rate_limit_auth_window_seconds: int = 60
+
+    # `services/rate_limiting.py::_client_ip()`'s trust boundary for
+    # `X-Forwarded-For` -- 0 (default, fail-closed) means don't trust the
+    # header at all, bucket on `request.remote_addr` only. `X-Forwarded-
+    # For` is client-suppliable in the general case (a raw client hitting
+    # hub-api directly, or any hop that doesn't strictly append-only, can
+    # put anything in it); trusting an arbitrary hop unconditionally lets
+    # a caller pick their own rate-limit bucket, bypassing the auth-tier
+    # brute-force limit by rotating the header. >0 means hub-api sits
+    # behind exactly that many trusted proxies (each known to append
+    # rather than blindly relay) -- operators set this to match their
+    # actual ingress chain; it is never inferred automatically.
+    trusted_proxy_hops: int = 0
+
+    # Dedicated MAC key for the login ALTCHA challenge (`ALTCHA_HMAC_KEY`, auto-generated
+    # into waddlebot-secrets by the chart). Never derived from the app/session secret; empty
+    # means the captcha endpoint and verification fail closed (503).
+    altcha_hmac_key: str = ""
+
+    # security.md Input Validation -- server-side upper bound on every
+    # client-suppliable `?limit=` page-size param. Read by
+    # `services/pagination.py::parse_limit()`, the shared helper every
+    # previously-unbounded list endpoint's `?limit=` parsing now routes
+    # through.
+    api_max_page_size: int = 100
+
+    # gh-320 Community Connections (per-community OAuth). `public_webui_url`
+    # is the browser-facing webui origin used for user-visible links (e.g.
+    # chat-embedded URLs) -- often a LAN IP in alpha, never guaranteed to be
+    # an OAuth-provider-acceptable redirect host.
+    #
+    # `connections_callback_base_url` is a SEPARATE, independently
+    # overridable base for building the OAuth `redirect_uri` (`blueprints/
+    # v1/community_connections.py`'s authorize route) and the `callback_base`
+    # value in the connections-list response. Defaults to
+    # `public_webui_url` (`from_env()`) since most deployments want the
+    # same origin for both, but alpha needs to diverge: Google/Spotify (and
+    # most OAuth providers) only accept an `http://` redirect URI on
+    # `localhost`/`127.0.0.1`, never an arbitrary LAN IP, so alpha sets
+    # `CONNECTIONS_CALLBACK_BASE_URL=http://localhost:<port>` independently
+    # of `PUBLIC_WEBUI_URL` (still the LAN IP, for chat links) rather than
+    # forcing one shared value to satisfy two incompatible constraints.
+    public_webui_url: str = "http://localhost:30879"
+    connections_callback_base_url: str = "http://localhost:30879"
+    connections_state_ttl_s: int = 600
+
+    # feature/hub-api-internal-grpc: gate for `grpc_internal/server.py`'s
+    # `waddles.hub.internal.v1` listener. `grpc_enabled=False` (or a
+    # missing TLS cert / empty identity allow-list at startup, handled in
+    # `app.py`) means the gRPC surface simply never starts -- fail-closed
+    # for the gRPC surface, fail-open for the rest of hub-api's HTTP app.
+    # `deployment_env` feeds `flask_core.service_jwt.load_identities_from_
+    # env()`'s bare-service-name -> SPIFFE-ID expansion
+    # (`spiffe://penguintech.io/<deployment_env>/<service>`, penguintech.md
+    # SPIFFE Identity) -- mirrors the `alpha`/`beta`/`gamma`/`v{X}` env
+    # naming `penguintech.md` Domains & TLDs already uses.
+    grpc_enabled: bool = True
+    deployment_env: str = "alpha"
+
+    # HIGH-2: SPIFFE peer-identity path of `services.machine_auth.machine_authenticated`. The
+    # header carries the verified X.509-SVID id from the mTLS listener and is read ONLY when
+    # `spiffe_peer_trust` is true (default OFF -> header ignored). Turn it on only where the edge
+    # strips this header from every request that did not arrive on the mTLS listener.
+    spiffe_peer_trust: bool = False
+    spiffe_peer_id_header: str = "X-Spiffe-Peer-Id"
+
+    # Session lifecycle (`services/session_service.py`). Access tokens are short-lived (15 min,
+    # `flask_core.auth.ACCESS_TOKEN_TTL_SECONDS`) and renewed from a rotating refresh token.
+    # `refresh_token_ttl_seconds` is the idle window (each rotation slides it forward);
+    # `session_absolute_ttl_seconds` caps a login session no matter how active it is;
+    # `refresh_reuse_grace_seconds` is how long the just-rotated-away token still answers
+    # (new access token, no rotation, no revocation) so parallel 401s from one SPA page do not
+    # read as token theft. Defaults: 7 days idle, 30 days absolute, 10 s grace.
+    refresh_token_ttl_seconds: int = 7 * 24 * 3600
+    session_absolute_ttl_seconds: int = 30 * 24 * 3600
+    refresh_reuse_grace_seconds: int = 10
+
+    # Public base URL Twitch POSTs EventSub notifications to (`TWITCH_EVENTSUB_CALLBACK_BASE_URL`,
+    # e.g. https://ingest.example/ -- the svc-ingest webhook intake). Deliberately NO default:
+    # empty means EventSub reconciliation refuses (503) rather than registering a bogus callback.
+    eventsub_callback_base_url: str = ""
+
+    def __post_init__(self) -> None:
+        """Refuse a session policy whose idle window outlives its absolute cap."""
+        if self.refresh_token_ttl_seconds > self.session_absolute_ttl_seconds:
+            raise ValueError(
+                "REFRESH_TOKEN_TTL_SECONDS (idle window) cannot exceed "
+                "SESSION_ABSOLUTE_TTL_SECONDS (absolute cap)"
+            )
+
     @classmethod
     def from_env(cls) -> HubAPIConfig:
         """Build config from the process environment. Raises on an invalid DB_TYPE."""
@@ -186,9 +336,8 @@ class HubAPIConfig:
             db_pool_size=int(os.getenv("DB_POOL_SIZE", "10")),
             db_max_retries=int(os.getenv("DB_MAX_RETRIES", "5")),
             db_retry_delay=int(os.getenv("DB_RETRY_DELAY", "5")),
-            secret_key=os.getenv("SECRET_KEY", "change-me-in-production"),
-            jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
-            default_tenant_slug=os.getenv("DEFAULT_TENANT_SLUG", "global"),
+            secret_key=require_secret_key("SESSION_MAC_KEY"),
+            default_tenant_slug=os.getenv("DEFAULT_TENANT_SLUG", DEFAULT_TENANT_SLUG),
             posthog_api_key=os.getenv("POSTHOG_API_KEY") or os.getenv("POSTHOG_KEY"),
             posthog_host=os.getenv("POSTHOG_HOST", "https://license.penguintech.io"),
             license_server_url=os.getenv("LICENSE_SERVER_URL", "https://license.penguintech.io"),
@@ -205,4 +354,44 @@ class HubAPIConfig:
             paypal_client_secret=os.getenv("PAYPAL_CLIENT_SECRET", ""),
             paypal_webhook_id=os.getenv("PAYPAL_WEBHOOK_ID", ""),
             paypal_mode=os.getenv("PAYPAL_MODE", "sandbox"),
+            ai_enabled=_bool_env("WADDLES_AI_ENABLED", True),
+            valkey_url=os.getenv("VALKEY_URL")
+            or os.getenv("REDIS_URL")
+            or "redis://localhost:6379/0",
+            rate_limit_max_requests=int(os.getenv("RATE_LIMIT_MAX_REQUESTS", "100")),
+            rate_limit_window_seconds=max(
+                1, int(os.getenv("RATE_LIMIT_WINDOW_MS", "60000")) // 1000
+            ),
+            rate_limit_auth_max_requests=int(os.getenv("RATE_LIMIT_AUTH_MAX_REQUESTS", "10")),
+            rate_limit_auth_window_seconds=max(
+                1, int(os.getenv("RATE_LIMIT_AUTH_WINDOW_MS", "60000")) // 1000
+            ),
+            trusted_proxy_hops=max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "0"))),
+            altcha_hmac_key=os.getenv("ALTCHA_HMAC_KEY", ""),
+            api_max_page_size=int(os.getenv("API_MAX_PAGE_SIZE", "100")),
+            public_webui_url=os.getenv("PUBLIC_WEBUI_URL", "http://localhost:30879").rstrip("/"),
+            connections_callback_base_url=(
+                os.getenv("CONNECTIONS_CALLBACK_BASE_URL", "")
+                or os.getenv("PUBLIC_WEBUI_URL", "http://localhost:30879")
+            ).rstrip("/"),
+            connections_state_ttl_s=int(os.getenv("CONNECTIONS_STATE_TTL_S", "600")),
+            grpc_enabled=_bool_env("GRPC_INTERNAL_ENABLED", True),
+            deployment_env=os.getenv("DEPLOYMENT_ENV", "alpha"),
+            spiffe_peer_trust=_bool_env("SPIFFE_PEER_TRUST", False),
+            spiffe_peer_id_header=os.getenv("SPIFFE_PEER_ID_HEADER", "X-Spiffe-Peer-Id"),
+            refresh_token_ttl_seconds=_bounded_int_env(
+                "REFRESH_TOKEN_TTL_SECONDS", 7 * 24 * 3600, minimum=900, maximum=90 * 24 * 3600
+            ),
+            session_absolute_ttl_seconds=_bounded_int_env(
+                "SESSION_ABSOLUTE_TTL_SECONDS",
+                30 * 24 * 3600,
+                minimum=3600,
+                maximum=365 * 24 * 3600,
+            ),
+            refresh_reuse_grace_seconds=_bounded_int_env(
+                "REFRESH_REUSE_GRACE_SECONDS", 10, minimum=0, maximum=60
+            ),
+            eventsub_callback_base_url=os.getenv("TWITCH_EVENTSUB_CALLBACK_BASE_URL", "")
+            .strip()
+            .rstrip("/"),
         )

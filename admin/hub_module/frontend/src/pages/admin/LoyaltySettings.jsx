@@ -1,41 +1,88 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
+import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
 
+/**
+ * Admin config editor for one community's MVP core-currency loyalty system
+ * (gh-317) — binds directly to `services.community_loyalty.ConfigDTO`
+ * (`currency_name`/`currency_symbol`/`earn_chat_points`/
+ * `earn_chat_cooldown_s`/`earn_watch_points_per_min`/`earn_watch_enabled`/
+ * `max_balance`/`enabled`). The pre-MVP gambling/duel/gear fields this page
+ * used to expose have no server-side equivalent anymore — see
+ * `hub_api/blueprints/v1/community_loyalty.py`'s module docstring.
+ */
 function LoyaltySettings() {
   const { communityId } = useParams();
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [gated, setGated] = useState(false);
   const [message, setMessage] = useState(null);
 
   useEffect(() => {
     fetchConfig();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [communityId]);
 
   async function fetchConfig() {
     setLoading(true);
     try {
       const response = await adminApi.getLoyaltyConfig(communityId);
-      if (response.data.success) {
-        setConfig(response.data.config);
-      }
+      setConfig(response.data.data);
     } catch (err) {
-      console.error('Failed to fetch config:', err);
+      if (isLicensedFeatureError(err)) setGated(true);
+      console.error('[LoyaltySettings] Load config failed', { communityId, status: err.response?.status });
       setMessage({ type: 'error', text: 'Failed to load loyalty configuration' });
     } finally {
       setLoading(false);
     }
   }
 
+  /** Client-side mirror of `services.community_loyalty.set_config()`'s own validation. */
+  function validate(cfg) {
+    if (!cfg.currency_name || !cfg.currency_name.trim()) {
+      return 'Currency name must not be blank';
+    }
+    if (!Number.isInteger(cfg.earn_chat_points) || cfg.earn_chat_points < 0) {
+      return 'Chat earn points must be a whole number >= 0';
+    }
+    if (!Number.isInteger(cfg.earn_chat_cooldown_s) || cfg.earn_chat_cooldown_s < 0) {
+      return 'Chat cooldown must be a whole number of seconds >= 0';
+    }
+    if (!Number.isInteger(cfg.earn_watch_points_per_min) || cfg.earn_watch_points_per_min < 0) {
+      return 'Watch points per minute must be a whole number >= 0';
+    }
+    if (cfg.max_balance !== null && (!Number.isInteger(cfg.max_balance) || cfg.max_balance < 0)) {
+      return 'Max balance must be a whole number >= 0, or blank for unlimited';
+    }
+    return null;
+  }
+
   async function handleSave() {
+    const validationError = validate(config);
+    if (validationError) {
+      setMessage({ type: 'error', text: validationError });
+      return;
+    }
+
     setSaving(true);
     setMessage(null);
     try {
-      await adminApi.updateLoyaltyConfig(communityId, config);
+      const response = await adminApi.updateLoyaltyConfig(communityId, {
+        currency_name: config.currency_name.trim(),
+        currency_symbol: config.currency_symbol,
+        earn_chat_points: config.earn_chat_points,
+        earn_chat_cooldown_s: config.earn_chat_cooldown_s,
+        earn_watch_points_per_min: config.earn_watch_points_per_min,
+        earn_watch_enabled: config.earn_watch_enabled,
+        max_balance: config.max_balance,
+        enabled: config.enabled,
+      });
+      setConfig(response.data.data);
       setMessage({ type: 'success', text: 'Loyalty configuration saved successfully' });
     } catch (err) {
-      console.error('Failed to save config:', err);
+      console.error('[LoyaltySettings] Save config failed', { communityId, status: err.response?.status });
       const errorMsg = err.response?.data?.error?.message || 'Failed to save configuration';
       setMessage({ type: 'error', text: errorMsg });
     } finally {
@@ -43,18 +90,26 @@ function LoyaltySettings() {
     }
   }
 
-  function updateConfig(key, value) {
+  function updateField(key, value) {
     setConfig({ ...config, [key]: value });
   }
 
-  function updateNumber(key, value) {
-    const numValue = parseFloat(value) || 0;
-    setConfig({ ...config, [key]: numValue });
+  function updateInteger(key, value) {
+    const numValue = parseInt(value, 10);
+    updateField(key, Number.isNaN(numValue) ? 0 : numValue);
   }
 
-  function updateInteger(key, value) {
-    const numValue = parseInt(value) || 0;
-    setConfig({ ...config, [key]: numValue });
+  function updateNullableInteger(key, value) {
+    if (value === '') {
+      updateField(key, null);
+      return;
+    }
+    const numValue = parseInt(value, 10);
+    updateField(key, Number.isNaN(numValue) ? null : numValue);
+  }
+
+  if (gated) {
+    return <UpgradeNotice feature="Loyalty" />;
   }
 
   if (loading) {
@@ -79,12 +134,13 @@ function LoyaltySettings() {
         <div>
           <h1 className="text-2xl font-bold text-sky-100">Loyalty Settings</h1>
           <p className="text-navy-400 mt-1">
-            Configure currency, earning rates, gambling, and gear systems
+            Configure the community&apos;s currency and earning rates
           </p>
         </div>
         <button
           onClick={handleSave}
           disabled={saving}
+          data-testid="loyalty-save"
           className="btn btn-primary disabled:opacity-50"
         >
           {saving ? 'Saving...' : 'Save Changes'}
@@ -92,551 +148,179 @@ function LoyaltySettings() {
       </div>
 
       {message && (
-        <div className={`mb-6 p-4 rounded-lg border ${
-          message.type === 'success'
-            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-            : 'bg-red-500/20 text-red-300 border-red-500/30'
-        }`}>
+        <div
+          data-testid="loyalty-settings-feedback"
+          className={`mb-6 p-4 rounded-lg border ${
+            message.type === 'success'
+              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+              : 'bg-red-500/20 text-red-300 border-red-500/30'
+          }`}
+        >
           {message.text}
           <button onClick={() => setMessage(null)} className="float-right">x</button>
         </div>
       )}
 
       <div className="space-y-6">
+        {/* System Toggle */}
+        <div className="card p-6">
+          <label className="flex items-center justify-between cursor-pointer">
+            <div>
+              <div className="font-medium text-sky-100">Loyalty Enabled</div>
+              <div className="text-sm text-navy-400">
+                Turn the whole loyalty currency system on or off for this community
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.enabled ?? true}
+              onChange={(e) => updateField('enabled', e.target.checked)}
+              data-testid="loyalty-enabled"
+              className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
+            />
+          </label>
+        </div>
+
         {/* Currency Settings */}
         <div className="card p-6">
           <h2 className="text-lg font-semibold text-sky-100 mb-4">Currency Settings</h2>
-          <div className="grid md:grid-cols-3 gap-4">
+          <div className="grid md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="loyalty-settings-currency-name" className="block text-sm font-medium text-navy-300 mb-2">
                 Currency Name
               </label>
               <input
+                id="loyalty-settings-currency-name"
                 type="text"
-                value={config.currency_name || 'Points'}
-                onChange={(e) => updateConfig('currency_name', e.target.value)}
+                value={config.currency_name ?? ''}
+                onChange={(e) => updateField('currency_name', e.target.value)}
                 placeholder="Points"
+                data-testid="loyalty-currency-name"
                 className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
                   text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
               />
-              <p className="text-xs text-navy-500 mt-1">E.g., "Points", "Coins", "Waddles"</p>
+              <p className="text-xs text-navy-500 mt-1">E.g., &quot;Points&quot;, &quot;Coins&quot;, &quot;Waddles&quot;</p>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="loyalty-settings-currency-symbol" className="block text-sm font-medium text-navy-300 mb-2">
                 Currency Symbol
               </label>
               <input
+                id="loyalty-settings-currency-symbol"
                 type="text"
-                value={config.currency_symbol || '$'}
-                onChange={(e) => updateConfig('currency_symbol', e.target.value)}
+                value={config.currency_symbol ?? ''}
+                onChange={(e) => updateField('currency_symbol', e.target.value)}
                 placeholder="$"
-                maxLength={3}
+                maxLength={8}
+                data-testid="loyalty-currency-symbol"
                 className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
                   text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
               />
-              <p className="text-xs text-navy-500 mt-1">E.g., "$", "W", "C"</p>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
-                Currency Emoji
-              </label>
-              <input
-                type="text"
-                value={config.currency_emoji || '🪙'}
-                onChange={(e) => updateConfig('currency_emoji', e.target.value)}
-                placeholder="🪙"
-                maxLength={2}
-                className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                  text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-              />
-              <p className="text-xs text-navy-500 mt-1">E.g., "🪙", "🐧", "💎"</p>
+              <p className="text-xs text-navy-500 mt-1">E.g., &quot;$&quot;, &quot;W&quot;, &quot;🪙&quot;</p>
             </div>
           </div>
         </div>
 
         {/* Chat Earning Settings */}
         <div className="card p-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-4">Chat Earning Settings</h2>
-          <div className="space-y-4">
-            <label className="flex items-center justify-between p-4 bg-navy-800 rounded-lg cursor-pointer">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">💬</span>
-                <div>
-                  <div className="font-medium text-sky-100">Chat Messages</div>
-                  <div className="text-sm text-navy-400">
-                    Earn currency for sending chat messages
-                  </div>
-                </div>
-              </div>
+          <h2 className="text-lg font-semibold text-sky-100 mb-4">Chat Earning</h2>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="loyalty-settings-points-per-chat-message" className="block text-sm font-medium text-navy-300 mb-2">
+                Points Per Chat Message
+              </label>
               <input
-                type="checkbox"
-                checked={config.chat_enabled || false}
-                onChange={(e) => updateConfig('chat_enabled', e.target.checked)}
-                className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
+                id="loyalty-settings-points-per-chat-message"
+                type="number"
+                min="0"
+                step="1"
+                value={config.earn_chat_points ?? 0}
+                onChange={(e) => updateInteger('earn_chat_points', e.target.value)}
+                data-testid="loyalty-earn-chat-points"
+                className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
+                  text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
               />
-            </label>
-
-            {config.chat_enabled && (
-              <div className="ml-11 grid md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-navy-300 mb-2">
-                    Chat Rate (per message)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={config.chat_rate ?? 0.5}
-                    onChange={(e) => updateNumber('chat_rate', e.target.value)}
-                    className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                      text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                  />
-                  <p className="text-xs text-navy-500 mt-1">Default: 0.5</p>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-navy-300 mb-2">
-                    Chat Cooldown (seconds)
-                  </label>
-                  <input
-                    type="number"
-                    value={config.chat_cooldown ?? 30}
-                    onChange={(e) => updateInteger('chat_cooldown', e.target.value)}
-                    className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                      text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                  />
-                  <p className="text-xs text-navy-500 mt-1">Default: 30 seconds</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Engagement Earning Rates */}
-        <div className="card p-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-2">Engagement Earning Rates</h2>
-          <p className="text-sm text-navy-400 mb-4">
-            Configure earning rates for different platform engagement actions
-          </p>
-          <div className="space-y-4">
-            {/* Follow */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">👤</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Follow</div>
-                    <div className="text-sm text-navy-400">Earn currency for following</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.follow_enabled || false}
-                  onChange={(e) => updateConfig('follow_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
-              </label>
-              {config.follow_enabled && (
-                <input
-                  type="number"
-                  step="1"
-                  value={config.follow_rate ?? 100}
-                  onChange={(e) => updateNumber('follow_rate', e.target.value)}
-                  className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                />
-              )}
             </div>
 
-            {/* Subscription */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">⭐</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Subscription</div>
-                    <div className="text-sm text-navy-400">Earn currency for subscribing</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.subscription_enabled || false}
-                  onChange={(e) => updateConfig('subscription_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
+            <div>
+              <label htmlFor="loyalty-settings-chat-cooldown-seconds" className="block text-sm font-medium text-navy-300 mb-2">
+                Chat Cooldown (seconds)
               </label>
-              {config.subscription_enabled && (
-                <div className="space-y-2">
-                  <div>
-                    <label className="block text-xs text-navy-400 mb-1">Tier 1 Rate</label>
-                    <input
-                      type="number"
-                      step="1"
-                      value={config.subscription_rate ?? 500}
-                      onChange={(e) => updateNumber('subscription_rate', e.target.value)}
-                      className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                        text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs text-navy-400 mb-1">Tier 2 Multiplier</label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={config.subscription_t2_multiplier ?? 2.0}
-                        onChange={(e) => updateNumber('subscription_t2_multiplier', e.target.value)}
-                        className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                          text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-navy-400 mb-1">Tier 3 Multiplier</label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={config.subscription_t3_multiplier ?? 3.0}
-                        onChange={(e) => updateNumber('subscription_t3_multiplier', e.target.value)}
-                        className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                          text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Gift Subscription */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">🎁</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Gift Subscription</div>
-                    <div className="text-sm text-navy-400">Earn currency for gifting subs</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.gift_subscription_enabled || false}
-                  onChange={(e) => updateConfig('gift_subscription_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
-              </label>
-              {config.gift_subscription_enabled && (
-                <input
-                  type="number"
-                  step="1"
-                  value={config.gift_rate ?? 300}
-                  onChange={(e) => updateNumber('gift_rate', e.target.value)}
-                  className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                />
-              )}
-            </div>
-
-            {/* Raid */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">🚀</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Raid</div>
-                    <div className="text-sm text-navy-400">Earn currency for raiding</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.raid_enabled || false}
-                  onChange={(e) => updateConfig('raid_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
-              </label>
-              {config.raid_enabled && (
-                <input
-                  type="number"
-                  step="1"
-                  value={config.raid_rate ?? 200}
-                  onChange={(e) => updateNumber('raid_rate', e.target.value)}
-                  className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                />
-              )}
-            </div>
-
-            {/* Cheer */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">💎</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Cheer (Bits)</div>
-                    <div className="text-sm text-navy-400">Earn currency per 100 bits</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.cheer_enabled || false}
-                  onChange={(e) => updateConfig('cheer_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
-              </label>
-              {config.cheer_enabled && (
-                <input
-                  type="number"
-                  step="1"
-                  value={config.cheer_per_100bits ?? 100}
-                  onChange={(e) => updateNumber('cheer_per_100bits', e.target.value)}
-                  className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                />
-              )}
-            </div>
-
-            {/* Donation */}
-            <div className="p-4 bg-navy-800 rounded-lg">
-              <label className="flex items-center justify-between mb-3 cursor-pointer">
-                <div className="flex items-center gap-3">
-                  <span className="text-2xl">💵</span>
-                  <div>
-                    <div className="font-medium text-sky-100">Donation</div>
-                    <div className="text-sm text-navy-400">Earn currency per dollar donated</div>
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.donation_enabled || false}
-                  onChange={(e) => updateConfig('donation_enabled', e.target.checked)}
-                  className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                />
-              </label>
-              {config.donation_enabled && (
-                <input
-                  type="number"
-                  step="1"
-                  value={config.donation_per_dollar ?? 100}
-                  onChange={(e) => updateNumber('donation_per_dollar', e.target.value)}
-                  className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                />
-              )}
+              <input
+                id="loyalty-settings-chat-cooldown-seconds"
+                type="number"
+                min="0"
+                step="1"
+                value={config.earn_chat_cooldown_s ?? 0}
+                onChange={(e) => updateInteger('earn_chat_cooldown_s', e.target.value)}
+                data-testid="loyalty-earn-chat-cooldown"
+                className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
+                  text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
+              />
             </div>
           </div>
         </div>
 
-        {/* Gambling Settings */}
+        {/* Watch Earning Settings */}
         <div className="card p-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-4">Gambling Settings</h2>
+          <h2 className="text-lg font-semibold text-sky-100 mb-4">Watch Time Earning</h2>
           <div className="space-y-4">
             <label className="flex items-center justify-between p-4 bg-navy-800 rounded-lg cursor-pointer">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">🎰</span>
-                <div>
-                  <div className="font-medium text-sky-100">Gambling System</div>
-                  <div className="text-sm text-navy-400">
-                    Enable gambling features (slots, coinflip, roulette)
-                  </div>
-                </div>
+              <div>
+                <div className="font-medium text-sky-100">Enable Watch-Time Earning</div>
+                <div className="text-sm text-navy-400">Earn currency for time spent watching</div>
               </div>
               <input
                 type="checkbox"
-                checked={config.gambling_enabled || false}
-                onChange={(e) => updateConfig('gambling_enabled', e.target.checked)}
+                checked={config.earn_watch_enabled ?? false}
+                onChange={(e) => updateField('earn_watch_enabled', e.target.checked)}
+                data-testid="loyalty-earn-watch-enabled"
                 className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
               />
             </label>
 
-            {config.gambling_enabled && (
-              <div className="ml-11 space-y-4">
-                <div className="grid md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-navy-300 mb-2">
-                      Minimum Bet
-                    </label>
-                    <input
-                      type="number"
-                      value={config.min_bet ?? 10}
-                      onChange={(e) => updateInteger('min_bet', e.target.value)}
-                      className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                        text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                    />
-                    <p className="text-xs text-navy-500 mt-1">Default: 10</p>
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-navy-300 mb-2">
-                      Maximum Bet
-                    </label>
-                    <input
-                      type="number"
-                      value={config.max_bet ?? 10000}
-                      onChange={(e) => updateInteger('max_bet', e.target.value)}
-                      className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                        text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                    />
-                    <p className="text-xs text-navy-500 mt-1">Default: 10000</p>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="flex items-center justify-between p-3 bg-navy-700 rounded-lg cursor-pointer">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">🎰</span>
-                      <span className="text-sm text-sky-100">Slots</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={config.slots_enabled || false}
-                      onChange={(e) => updateConfig('slots_enabled', e.target.checked)}
-                      className="w-4 h-4 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between p-3 bg-navy-700 rounded-lg cursor-pointer">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">🪙</span>
-                      <span className="text-sm text-sky-100">Coinflip</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={config.coinflip_enabled || false}
-                      onChange={(e) => updateConfig('coinflip_enabled', e.target.checked)}
-                      className="w-4 h-4 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                    />
-                  </label>
-
-                  <label className="flex items-center justify-between p-3 bg-navy-700 rounded-lg cursor-pointer">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">🎡</span>
-                      <span className="text-sm text-sky-100">Roulette</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={config.roulette_enabled || false}
-                      onChange={(e) => updateConfig('roulette_enabled', e.target.checked)}
-                      className="w-4 h-4 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Duel Settings */}
-        <div className="card p-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-4">Duel Settings</h2>
-          <div className="space-y-4">
-            <label className="flex items-center justify-between p-4 bg-navy-800 rounded-lg cursor-pointer">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">⚔️</span>
-                <div>
-                  <div className="font-medium text-sky-100">Duels</div>
-                  <div className="text-sm text-navy-400">
-                    Enable user-to-user currency duels
-                  </div>
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.duels_enabled || false}
-                onChange={(e) => updateConfig('duels_enabled', e.target.checked)}
-                className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-              />
-            </label>
-
-            {config.duels_enabled && (
-              <div className="ml-11 grid md:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-sm font-medium text-navy-300 mb-2">
-                    Minimum Wager
-                  </label>
-                  <input
-                    type="number"
-                    value={config.min_wager ?? 10}
-                    onChange={(e) => updateInteger('min_wager', e.target.value)}
-                    className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                      text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                  />
-                  <p className="text-xs text-navy-500 mt-1">Default: 10</p>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-navy-300 mb-2">
-                    Maximum Wager
-                  </label>
-                  <input
-                    type="number"
-                    value={config.max_wager ?? 5000}
-                    onChange={(e) => updateInteger('max_wager', e.target.value)}
-                    className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                      text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                  />
-                  <p className="text-xs text-navy-500 mt-1">Default: 5000</p>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-navy-300 mb-2">
-                    Duel Timeout (minutes)
-                  </label>
-                  <input
-                    type="number"
-                    value={config.duel_timeout ?? 5}
-                    onChange={(e) => updateInteger('duel_timeout', e.target.value)}
-                    className="w-full px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
-                      text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                  />
-                  <p className="text-xs text-navy-500 mt-1">Default: 5 minutes</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Gear Settings */}
-        <div className="card p-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-4">Gear Settings</h2>
-          <div className="space-y-4">
-            <label className="flex items-center justify-between p-4 bg-navy-800 rounded-lg cursor-pointer">
-              <div className="flex items-center gap-3">
-                <span className="text-2xl">⚙️</span>
-                <div>
-                  <div className="font-medium text-sky-100">Gear System</div>
-                  <div className="text-sm text-navy-400">
-                    Enable gear collection and management
-                  </div>
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.gear_enabled || false}
-                onChange={(e) => updateConfig('gear_enabled', e.target.checked)}
-                className="w-5 h-5 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-              />
-            </label>
-
-            {config.gear_enabled && (
-              <div className="ml-11">
-                <label className="flex items-center justify-between p-3 bg-navy-700 rounded-lg cursor-pointer">
-                  <div className="flex items-center gap-2">
-                    <span className="text-lg">📦</span>
-                    <div>
-                      <div className="text-sm text-sky-100">Gear Drops</div>
-                      <div className="text-xs text-navy-400">
-                        Allow random gear drops for active users
-                      </div>
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={config.gear_drops_enabled || false}
-                    onChange={(e) => updateConfig('gear_drops_enabled', e.target.checked)}
-                    className="w-4 h-4 rounded border-navy-600 text-sky-500 focus:ring-sky-500"
-                  />
+            {config.earn_watch_enabled && (
+              <div className="ml-4">
+                <label htmlFor="loyalty-settings-points-per-minute-watched" className="block text-sm font-medium text-navy-300 mb-2">
+                  Points Per Minute Watched
                 </label>
+                <input
+                  id="loyalty-settings-points-per-minute-watched"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={config.earn_watch_points_per_min ?? 0}
+                  onChange={(e) => updateInteger('earn_watch_points_per_min', e.target.value)}
+                  data-testid="loyalty-earn-watch-points"
+                  className="w-full max-w-xs px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
+                    text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
+                />
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Balance Cap */}
+        <div className="card p-6">
+          <h2 className="text-lg font-semibold text-sky-100 mb-4">Balance Cap</h2>
+          <div>
+            <label htmlFor="loyalty-settings-maximum-balance" className="block text-sm font-medium text-navy-300 mb-2">
+              Maximum Balance
+            </label>
+            <input
+              id="loyalty-settings-maximum-balance"
+              type="number"
+              min="0"
+              step="1"
+              value={config.max_balance ?? ''}
+              onChange={(e) => updateNullableInteger('max_balance', e.target.value)}
+              placeholder="Unlimited"
+              data-testid="loyalty-max-balance"
+              className="w-full max-w-xs px-3 py-2 bg-navy-700 border border-navy-600 rounded-lg
+                text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
+            />
+            <p className="text-xs text-navy-500 mt-1">Leave blank for no cap on earned points</p>
           </div>
         </div>
       </div>

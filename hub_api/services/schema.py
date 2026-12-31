@@ -86,164 +86,23 @@ module's own lazy-bind call pattern.
 
 from __future__ import annotations
 
+import uuid as _uuid
 from typing import Any
 
 from pydal import Field
 
+from services.pg_array_types import PG_INT_ARRAY, PG_TEXT_ARRAY
 
-def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
-    """Define every table the M1 auth/identity/passkey/profile/user-management group queries.
 
-    Idempotent per-DAL-instance -- a second call on the same `dal` is a
-    no-op (guards against double-binding if `app.py` startup and a test
-    fixture both call this against the same instance).
+def _define_communities(dal: Any, *, migrate: bool, redefine: bool = False) -> None:
+    """Define the full `communities` pydal table (every column the hub-api services read).
 
-    `migrate=False` (the default) matches production: schema owned by
-    `config/postgres/migrations/*.sql`, this process never runs DDL. Tests
-    against a throwaway sqlite file (`tests/conftest.py::auth_db`) pass
-    `migrate=True` so pydal actually creates the tables -- there is no
-    separate migration step for a test-only database.
+    Single source of truth: `bind_auth_tables` binds it first and `bind_tenant_tables`
+    re-binds it with `redefine=True`. Both MUST use the same complete field list -- a narrower
+    redefine silently drops columns (`description`, `platform`, `deleted_at`, ...) and every
+    query selecting them 500s with `AttributeError`.
     """
-    if "hub_users" in dal.tables:
-        return
-
-    dal.define_table(
-        "hub_users",
-        Field("display_name", "string", length=255),
-        Field("username", "string", length=255),
-        Field("email", "string", length=255),
-        Field("password_hash", "string", length=255),
-        Field("avatar_url", "text"),
-        Field("is_super_admin", "boolean", default=False),
-        Field("is_vendor", "boolean", default=False),
-        Field("is_analytics_consumer", "boolean", default=False),
-        Field("email_verified", "boolean", default=False),
-        Field("email_verification_token", "string", length=255),
-        Field("email_verification_expires", "datetime"),  # see module docstring gap (1)
-        Field("password_reset_token", "string", length=255),
-        Field("password_reset_expires", "datetime"),
-        Field("last_login", "datetime"),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        Field("is_active", "boolean", default=True),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_sessions",
-        Field("session_token", "text", notnull=True),
-        Field("user_id", "integer"),
-        Field("platform", "string", length=50),
-        Field("platform_user_id", "string", length=255),
-        Field("platform_username", "string", length=255),
-        Field("avatar_url", "text"),
-        Field("is_active", "boolean", default=True),
-        Field("expires_at", "datetime"),
-        Field("revoked_at", "datetime"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_user_identities",
-        Field("hub_user_id", "integer", notnull=True),
-        Field("platform", "string", length=50, notnull=True),
-        Field("platform_user_id", "string", length=255, notnull=True),
-        Field("platform_username", "string", length=255),
-        Field("avatar_url", "text"),
-        Field("is_primary", "boolean", default=False),
-        Field("linked_at", "datetime"),
-        Field("last_used", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_oauth_states",
-        Field("state", "string", length=255, notnull=True, unique=True),
-        Field("mode", "string", length=50, default="login"),
-        Field("platform", "string", length=50, notnull=True),
-        Field("user_id", "integer"),
-        Field("redirect_uri", "text"),
-        Field("expires_at", "datetime", notnull=True),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_oauth_exchange_codes",
-        # `config/postgres/migrations/075_oauth_exchange_codes.sql` -- backs the
-        # exchange-code handoff fix for the JWT-in-URL leak in
-        # `blueprints/v1/auth.py::oauth_callback` (see that route's docstring
-        # and `hub_api/PORTING.md` Gotcha #8). Single-use is enforced by an
-        # atomic `UPDATE ... WHERE used = FALSE AND expires_at > NOW()` claim
-        # in `oauth_service.redeem_oauth_exchange_code` -- the database, not
-        # application logic, arbitrates a concurrent-redemption race (same
-        # pattern as `community_welcomed_users`, migration 068).
-        Field("code", "string", length=255, notnull=True, unique=True),
-        Field("token", "text", notnull=True),
-        Field("platform", "string", length=50),
-        Field("used", "boolean", default=False),
-        Field("used_at", "datetime"),
-        Field("expires_at", "datetime", notnull=True),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_temp_passwords",
-        Field("user_identifier", "string", length=255, notnull=True),
-        Field("password_hash", "string", length=255, notnull=True),
-        Field("community_id", "integer"),
-        Field("force_oauth_link", "boolean", default=False),
-        Field("linked_oauth_platform", "string", length=50),
-        Field("linked_oauth_user_id", "string", length=255),
-        Field("is_used", "boolean", default=False),
-        Field("used_at", "datetime"),
-        Field("expires_at", "datetime", notnull=True),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_user_profiles",
-        Field("hub_user_id", "integer", notnull=True, unique=True),
-        Field("display_name", "string", length=255),
-        Field("bio", "text"),
-        Field("location", "string", length=255),
-        Field("location_city", "string", length=100),
-        Field("location_state", "string", length=100),
-        Field("location_country", "string", length=2),
-        Field("website_url", "string", length=500),
-        Field("custom_avatar_url", "text"),
-        Field("banner_url", "text"),
-        Field("visibility", "string", length=50, default="public"),
-        Field("show_activity", "boolean", default=True),
-        Field("show_communities", "boolean", default=True),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "user_passkeys",
-        Field("user_id", "integer", notnull=True),
-        Field("credential_id", "text", notnull=True, unique=True),
-        Field("public_key", "text", notnull=True),
-        Field("sign_count", "integer", default=0),
-        Field("device_name", "string", length=100),
-        Field("created_at", "datetime"),
-        Field("last_used_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "tenant_admins",
-        Field("tenant_id", "integer", notnull=True),
-        Field("user_id", "integer", notnull=True),
-        Field("role", "string", length=50, default="tenant-admin"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
+    kwargs: dict[str, Any] = {"redefine": True} if redefine else {}
     dal.define_table(
         "communities",
         Field("name", "string", length=255),
@@ -272,6 +131,10 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("license_key", "string", length=255),
         Field("license_expires_at", "datetime"),
         Field("license_tier", "string", length=50),
+        # alembic 0084: external UUID id (UUIDs only cross the API boundary). The pydal-side
+        # default keeps non-Postgres (sqlite) rows addressable; Postgres inserts that bypass pydal
+        # still get the DB's own gen_random_uuid() default.
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         # Columns below added by the M3 Platform-admin group (adminController.js
         # /superadminController.js), the M2 Core Tenancy-Misc group
         # (communityProfileController.js / joinRequestController.js port),
@@ -280,7 +143,7 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         # is bound once, here, by M1; every column any later group needs
         # joins this same Field list rather than a second define_table()
         # call (pydal allows exactly one per table name per DAL instance).
-        # `tenant_id`, `description`, `platform`, `owner_id`, `join_mode`,
+        # `tenant_id`, `description`, `platform`, `join_mode`,
         # `is_public`, `deleted_at` match 000_create_base_schema.sql +
         # 058_tenants_and_claims.sql's `ALTER TABLE communities ADD COLUMN
         # tenant_id` verbatim. `tenant_id` is NOT NULL in Postgres -- every
@@ -320,9 +183,6 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("primary_platform", "string", length=50),
         Field("platform", "string", length=50, default="discord"),
         Field("platform_server_id", "string", length=255),
-        # VARCHAR in Postgres, not a hub_users.id FK -- see community_members.user_id below.
-        Field("owner_id", "string", length=255),
-        Field("owner_name", "string", length=255),
         Field("community_type", "string", length=50, default="creator"),
         Field("join_mode", "string", length=50, default="open"),
         Field("is_public", "boolean", default=True),
@@ -334,7 +194,200 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("deleted_at", "datetime"),
         Field("deleted_by", "string", length=255),
         migrate=migrate,
+        **kwargs,
     )
+
+
+def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define every table the M1 auth/identity/passkey/profile/user-management group queries.
+
+    Idempotent per-DAL-instance -- a second call on the same `dal` is a
+    no-op (guards against double-binding if `app.py` startup and a test
+    fixture both call this against the same instance).
+
+    `migrate=False` (the default) matches production: schema owned by
+    `config/postgres/migrations/*.sql`, this process never runs DDL. Tests
+    against a throwaway sqlite file (`tests/conftest.py::auth_db`) pass
+    `migrate=True` so pydal actually creates the tables -- there is no
+    separate migration step for a test-only database.
+    """
+    if "hub_users" in dal.tables:
+        return
+
+    dal.define_table(
+        "hub_users",
+        # `uuid` (migration 0043_hub_users_identity_uuid): the real-user
+        # identity `{user:<uuid>}` data-plane tokenization (PR #429) and the
+        # egress detokenizer (PR #427, `internal_identity_service.py`,
+        # feature-checked on `"uuid" in dal.hub_users.fields`) both require
+        # -- Postgres-side is `UUID NOT NULL UNIQUE DEFAULT
+        # gen_random_uuid()`; bound here as `string` (not a pydal-native
+        # `uuid` type) to stay portable to the sqlite test backend, which
+        # has no UUID column type of its own.
+        # `default` mints a v4 UUID client-side so every insert path (sqlite
+        # test backend, which has no server-side default) satisfies NOT NULL.
+        Field(
+            "uuid",
+            "string",
+            length=36,
+            notnull=True,
+            unique=True,
+            default=lambda: str(_uuid.uuid4()),
+        ),
+        Field("display_name", "string", length=255),
+        Field("username", "string", length=255),
+        Field("email", "string", length=255),
+        Field("password_hash", "string", length=255),
+        Field("avatar_url", "text"),
+        Field("is_bootstrap", "boolean", default=False),
+        Field("is_vendor", "boolean", default=False),
+        Field("is_analytics_consumer", "boolean", default=False),
+        Field("email_verified", "boolean", default=False),
+        Field("email_verification_token", "string", length=255),
+        Field("email_verification_expires", "datetime"),  # see module docstring gap (1)
+        Field("password_reset_token", "string", length=255),
+        Field("password_reset_expires", "datetime"),
+        Field("last_login", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        Field("is_active", "boolean", default=True),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_sessions",
+        Field("session_token", "text", notnull=True),
+        Field("user_id", "integer"),
+        Field("platform", "string", length=50),
+        Field("platform_user_id", "string", length=255),
+        Field("platform_username", "string", length=255),
+        Field("avatar_url", "text"),
+        Field("is_active", "boolean", default=True),
+        Field("expires_at", "datetime"),
+        Field("revoked_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_user_identities",
+        Field("hub_user_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("platform_username", "string", length=255),
+        Field("avatar_url", "text"),
+        Field("is_primary", "boolean", default=False),
+        Field("linked_at", "datetime"),
+        Field("last_used", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_oauth_states",
+        Field("state", "string", length=255, notnull=True, unique=True),
+        Field("mode", "string", length=50, default="login"),
+        Field("platform", "string", length=50, notnull=True),
+        Field("user_id", "integer"),
+        Field("redirect_uri", "text"),
+        # Alembic 0146: PKCE S256 challenge for the desktop (`waddles://`) login flow.
+        Field("code_challenge", "string", length=64),
+        Field("expires_at", "datetime", notnull=True),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_oauth_exchange_codes",
+        # `config/postgres/migrations/075_oauth_exchange_codes.sql` -- backs the
+        # exchange-code handoff fix for the JWT-in-URL leak in
+        # `blueprints/v1/auth.py::oauth_callback` (see that route's docstring
+        # and `hub_api/PORTING.md` Gotcha #8). Single-use is enforced by an
+        # atomic `UPDATE ... WHERE used = FALSE AND expires_at > NOW()` claim
+        # in `oauth_service.redeem_oauth_exchange_code` -- the database, not
+        # application logic, arbitrates a concurrent-redemption race (same
+        # pattern as `community_welcomed_users`, migration 068).
+        Field("code", "string", length=255, notnull=True, unique=True),
+        Field("token", "text", notnull=True),
+        Field("platform", "string", length=50),
+        Field("used", "boolean", default=False),
+        Field("used_at", "datetime"),
+        # Alembic 0146: PKCE S256 challenge carried from the desktop OAuth state.
+        Field("code_challenge", "string", length=64),
+        Field("expires_at", "datetime", notnull=True),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_temp_passwords",
+        Field("user_identifier", "string", length=255, notnull=True),
+        Field("password_hash", "string", length=255, notnull=True),
+        Field("community_id", "integer"),
+        # The ONE hub user this temp password authenticates as (alembic 0147).
+        Field("hub_user_id", "integer"),
+        Field("force_oauth_link", "boolean", default=False),
+        Field("linked_oauth_platform", "string", length=50),
+        Field("linked_oauth_user_id", "string", length=255),
+        Field("is_used", "boolean", default=False),
+        Field("used_at", "datetime"),
+        Field("expires_at", "datetime", notnull=True),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_user_profiles",
+        Field("hub_user_id", "integer", notnull=True, unique=True),
+        Field("display_name", "string", length=255),
+        Field("bio", "text"),
+        Field("location", "string", length=255),
+        Field("location_city", "string", length=100),
+        Field("location_state", "string", length=100),
+        Field("location_country", "string", length=2),
+        Field("website_url", "string", length=500),
+        Field("custom_avatar_url", "text"),
+        Field("banner_url", "text"),
+        Field("visibility", "string", length=50, default="public"),
+        Field("show_activity", "boolean", default=True),
+        Field("show_communities", "boolean", default=True),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "user_passkeys",
+        Field("user_id", "integer", notnull=True),
+        Field("credential_id", "text", notnull=True, unique=True),
+        Field("public_key", "text", notnull=True),
+        Field("sign_count", "integer", default=0),
+        Field("device_name", "string", length=100),
+        Field("created_at", "datetime"),
+        Field("last_used_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "tenant_admins",
+        Field("tenant_id", "integer", notnull=True),
+        Field("user_id", "integer", notnull=True),
+        Field("role", "string", length=50, default="tenant-admin"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    # `tenant_members` (alembic 0095): plain membership of a tenant. Membership of the reserved
+    # `system` tenant is what makes a user a "global user" (`services.global_identity`).
+    dal.define_table(
+        "tenant_members",
+        Field("tenant_id", "integer", notnull=True),
+        Field("user_id", "integer", notnull=True),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    _define_communities(dal, migrate=migrate)
 
     dal.define_table(
         "community_members",
@@ -348,10 +401,26 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         # real columns in 000_create_base_schema.sql.
         Field("platform", "string", length=50),
         Field("platform_user_id", "string", length=255),
+        # `user_uuid` (alembic 0045/0048): the PII-free token the data plane keys bundle state
+        # on. Bound read-only so Art. 17 erasure can collect it BEFORE the row is deleted and
+        # remove the reputation rows keyed on it; never written (the 0048 trigger derives it).
+        Field("user_uuid", "string", length=36),
         Field("display_name", "string", length=255),
+        # Profile PII the member row carries (000_create_base_schema.sql:
+        # `avatar_url TEXT, bio TEXT, social_links JSONB DEFAULT '{}'`). Bound
+        # so Art. 17 erasure (`data_privacy_service.COMMUNITY_MEMBER_PII_COLUMNS`)
+        # can null them; nothing else in hub-api reads or writes them.
+        Field("avatar_url", "text"),
+        Field("bio", "text"),
+        Field("social_links", "json"),
         Field("reputation", "integer", default=600),
-        Field("role", "string", length=50, default="member"),
         Field("is_active", "boolean", default=True),
+        # Int-enum standing (`services.membership_state.MembershipState`, alembic 0146): a ban is
+        # a membership STATE (2), never a role name; authority lives on `community_role_id`.
+        Field("membership_state", "integer", default=1),
+        # Why the row is BANNED (`membership_state.BanSource` bitmask, alembic 0148): BANNED while
+        # any bit remains; each lift clears only its own bit (`ban_suppression`).
+        Field("ban_sources", "integer", default=0),
         Field("joined_at", "datetime"),
         # Gap (4): platformController.js's getUsers()/getUser()/getStats()
         # all reference `community_members.last_activity`/`created_at`, but
@@ -402,8 +471,14 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("community_id", "integer", notnull=True),
         Field("name", "string", length=50, notnull=True),
         Field("display_name", "string", length=100),
+        Field("description", "text"),
+        Field("is_system", "boolean", default=False),
+        Field("role_kind", "integer", default=0),
         Field("priority", "integer", default=0),
         Field("base_claims", "json"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
         migrate=migrate,
     )
 
@@ -421,6 +496,7 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("reviewed_by", "integer"),
         Field("reviewed_at", "datetime"),
         Field("created_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
 
@@ -451,6 +527,66 @@ def bind_auth_tables(dal: Any, *, migrate: bool = False) -> None:
         "hub_settings",
         Field("setting_key", "string", length=100, notnull=True),
         Field("setting_value", "text"),
+        migrate=migrate,
+    )
+
+    # Art. 17 erasure and ban-evasion suppression (`services/ban_suppression.py`) run from the
+    # privacy, join-request and OAuth paths alike, so their tables are bound with the identity
+    # tables every one of those paths already depends on (idempotent; same `migrate` flag).
+    bind_erasure_reputation_tables(dal, migrate=migrate)
+    bind_suppression_tables(dal, migrate=migrate)
+    bind_mfa_tables(dal, migrate=migrate)
+
+
+def bind_mfa_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the account-MFA tables (alembic `0145_hub_user_mfa`; `services/mfa_service.py`).
+
+    Bound with the identity tables because the password-login path (`auth_service.login`) asks
+    `mfa_service` whether a second factor is required before it mints a session. Idempotent.
+    """
+    if "hub_user_mfa" in dal.tables:
+        return
+    dal.define_table(
+        "hub_user_mfa",
+        Field("user_id", "integer", notnull=True, unique=True),
+        Field("totp_secret_enc", "text"),
+        Field("totp_status", "integer", notnull=True, default=0),
+        Field("totp_last_step", "bigint"),
+        Field("totp_confirmed_at", "datetime"),
+        Field("email_status", "integer", notnull=True, default=0),
+        Field("email_confirmed_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "hub_user_mfa_recovery_codes",
+        Field("user_id", "integer", notnull=True),
+        Field("code_hash", "string", length=64, notnull=True),
+        # Envelope DEK version whose derived pepper keyed `code_hash` (alembic 0146).
+        Field("key_version", "integer", notnull=True),
+        Field("used_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "hub_mfa_challenges",
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        Field("user_id", "integer", notnull=True),
+        Field("purpose", "integer", notnull=True),
+        Field("token_hash", "string", length=64, notnull=True, unique=True),
+        Field("tenant_id", "integer"),
+        Field("tenant_slug", "string", length=100),
+        Field("auth_method", "string", length=32),
+        Field("attempts", "integer", notnull=True, default=0),
+        Field("email_code_hash", "string", length=64),
+        Field("email_code_salt", "string", length=32),
+        Field("email_code_expires_at", "datetime"),
+        Field("email_sends", "integer", notnull=True, default=0),
+        Field("email_last_sent_at", "datetime"),
+        Field("expires_at", "datetime", notnull=True),
+        Field("consumed_at", "datetime"),
+        Field("created_at", "datetime"),
         migrate=migrate,
     )
 
@@ -503,6 +639,7 @@ def bind_support_token_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("is_active", "boolean", default=True),
             Field("form_fields", "json"),
             Field("created_at", "datetime"),
+            Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
             migrate=migrate,
         )
 
@@ -524,6 +661,7 @@ def bind_support_token_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("resolved_at", "datetime"),
             Field("created_at", "datetime"),
             Field("updated_at", "datetime"),
+            Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
             migrate=migrate,
         )
 
@@ -546,10 +684,9 @@ def bind_support_token_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("name", "string", length=100, notnull=True),
             # SHA-256 hex of the plaintext token; plaintext is never stored.
             Field("token_hash", "string", length=64, notnull=True, unique=True),
-            # NULL = inherit the user's full permissions; pydal has no native
-            # Postgres TEXT[] type -- "list:string" round-trips a Python list
-            # portably across Postgres/MySQL/sqlite (pydal's own abstraction).
-            Field("scope_ceiling", "list:string"),
+            # NULL = inherit the user's full permissions; a native Postgres TEXT[] column
+            # (`services.pg_array_types.PG_TEXT_ARRAY` round-trips a Python list on every DB).
+            Field("scope_ceiling", PG_TEXT_ARRAY),
             Field("created_at", "datetime"),
             Field("last_used_at", "datetime"),
             Field("expires_at", "datetime"),
@@ -564,11 +701,12 @@ def bind_support_token_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("created_by_user_id", "integer"),
             Field("name", "string", length=100, notnull=True),
             Field("token_hash", "string", length=64, notnull=True, unique=True),
-            Field("scopes", "list:string", notnull=True),
+            Field("scopes", PG_TEXT_ARRAY, notnull=True),
             Field("created_at", "datetime"),
             Field("last_used_at", "datetime"),
             Field("expires_at", "datetime"),
             Field("is_revoked", "boolean", notnull=True, default=False),
+            Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
             migrate=migrate,
         )
 
@@ -602,7 +740,8 @@ def bind_overlay_tables(dal: Any, *, migrate: bool = False) -> None:
     documents for the M-automation/M7-music groups).
 
     Column provenance: `config/postgres/migrations/000_create_base_schema.sql`
-    ("community_overlay_tokens", "overlay_access_log").
+    ("community_overlay_tokens", "overlay_access_log") and
+    `100_overlay_view_credentials.sql` ("overlay_view_credentials").
 
     Deliberately NOT wired into `app.py::_bind_reference_tables()` the way
     `bind_auth_tables()` is -- this port's task scope explicitly forbids
@@ -617,34 +756,110 @@ def bind_overlay_tables(dal: Any, *, migrate: bool = False) -> None:
     A future group that gets an `app.py` edit in scope should fold this
     into `_bind_reference_tables()` the normal way and delete this note.
     """
-    if "community_overlay_tokens" in dal.tables:
-        return
+    if "community_overlay_tokens" not in dal.tables:
+        dal.define_table(
+            "community_overlay_tokens",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("overlay_key", "string", length=64, notnull=True, unique=True),
+            Field("previous_key", "string", length=64),
+            Field("is_active", "boolean", default=True),
+            Field("theme_config", "json"),
+            Field("enabled_sources", "json"),
+            Field("last_accessed", "datetime"),
+            Field("access_count", "integer", default=0),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            Field("rotated_at", "datetime"),
+            migrate=migrate,
+        )
 
-    dal.define_table(
-        "community_overlay_tokens",
-        Field("community_id", "integer", notnull=True, unique=True),
-        Field("overlay_key", "string", length=64, notnull=True, unique=True),
-        Field("previous_key", "string", length=64),
-        Field("is_active", "boolean", default=True),
-        Field("theme_config", "json"),
-        Field("enabled_sources", "json"),
-        Field("last_accessed", "datetime"),
-        Field("access_count", "integer", default=0),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        Field("rotated_at", "datetime"),
-        migrate=migrate,
-    )
+    if "overlay_access_log" not in dal.tables:
+        dal.define_table(
+            "overlay_access_log",
+            Field("community_id", "integer", notnull=True),
+            Field("overlay_key", "string", length=64),
+            Field("ip_address", "string", length=45),
+            Field("user_agent", "text"),
+            Field("accessed_at", "datetime"),
+            migrate=migrate,
+        )
 
-    dal.define_table(
-        "overlay_access_log",
-        Field("community_id", "integer", notnull=True),
-        Field("overlay_key", "string", length=64),
-        Field("ip_address", "string", length=45),
-        Field("user_agent", "text"),
-        Field("accessed_at", "datetime"),
-        migrate=migrate,
-    )
+    # `config/postgres/migrations/100_overlay_view_credentials.sql` -- the table svc-presentation
+    # validates overlay views against (SHA-256 of the key only, never the plaintext). hub-api
+    # write-throughs to it on every mint/rotate so it never drifts from the table above.
+    if "overlay_view_credentials" not in dal.tables:
+        dal.define_table(
+            "overlay_view_credentials",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("key_hash", "string", length=64, notnull=True, unique=True),
+            Field("previous_key_hash", "string", length=64),
+            Field("is_active", "boolean", default=True),
+            Field("rotated_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+    # alembic 0113: composite-scene tables. Kind/status/canvas are int codes (see
+    # `services/overlay_scene_service.py` for the mappings); `public_id` is the only external id.
+    if "overlay_widget_registry" not in dal.tables:
+        dal.define_table(
+            "overlay_widget_registry",
+            Field("public_id", "string", length=36, notnull=True, unique=True),
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("bundle_app_id", "string", length=128, notnull=True),
+            Field("widget_id", "string", length=128, notnull=True),
+            Field("display_name", "string", length=120, notnull=True),
+            Field("description", "string", length=280, default=""),
+            Field("category", "string", length=64, default="custom"),
+            Field("output_kind_code", "integer", notnull=True, default=1),
+            Field("surface_id", "string", length=64),
+            Field("allow_standalone_output", "boolean", default=True),
+            Field("default_x_px", "integer", default=48),
+            Field("default_y_px", "integer", default=48),
+            Field("default_width_px", "integer", default=400),
+            Field("default_height_px", "integer", default=200),
+            Field("default_z_index", "integer", default=10),
+            Field("props_schema", "json", default={}),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+    if "overlay_scene_components" not in dal.tables:
+        dal.define_table(
+            "overlay_scene_components",
+            Field("public_id", "string", length=36, notnull=True, unique=True),
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("bundle_app_id", "string", length=128, notnull=True),
+            Field("widget_id", "string", length=128, notnull=True),
+            Field("surface_id", "string", length=64, default="custom"),
+            Field("output_kind_code", "integer", notnull=True, default=1),
+            Field("display_name", "string", length=120, notnull=True),
+            Field("x_px", "integer", default=48),
+            Field("y_px", "integer", default=48),
+            Field("width_px", "integer", default=400),
+            Field("height_px", "integer", default=200),
+            Field("z_index", "integer", default=10),
+            Field("status_code", "integer", notnull=True, default=1),
+            Field("props", "json", default={}),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+
+    # Owned by svc-presentation (legacy SQL 073); hub-api only writes the canvas code (0113).
+    if "presentation_config" not in dal.tables:
+        dal.define_table(
+            "presentation_config",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("canvas_resolution_code", "integer", notnull=True, default=1),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
 
 
 def bind_streaming_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -824,6 +1039,10 @@ def bind_streaming_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("created_by", "integer"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        # 0145_radio_station_default: one default per community (partial unique index).
+        Field("is_default", "boolean", default=False),
+        Field("last_tested_at", "datetime"),
         migrate=migrate,
     )
 
@@ -870,14 +1089,26 @@ def bind_community_authz_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("display_name", "string", length=100),
         Field("description", "text"),
         Field("is_system", "boolean", default=False),
+        Field("role_kind", "integer", default=0),
         Field("priority", "integer", default=0),
         # base_claims: JSONB `{"scopes": [...]}"` -- see requireCommunityAdmin's
         # `claims.scopes` read in middleware/auth.js.
         Field("base_claims", "json"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
+
+
+def _define_if_absent(dal: Any, name: str, *fields: Any, **kwargs: Any) -> None:
+    """`dal.define_table(name, ...)` unless `name` is already bound on this DAL (reuse it).
+
+    Only the "already defined" case is skipped; every other error from `define_table` propagates.
+    """
+    if name in dal.tables:
+        return
+    dal.define_table(name, *fields, **kwargs)
 
 
 def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -893,10 +1124,22 @@ def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
     Lazy/idempotent, same rationale as `bind_community_authz_tables()`
     above (app.py is frozen for this port).
     """
-    if "github_repo_connections" in dal.tables:
+    # Per-table guards (not one early return on the first table): `support_tickets`/
+    # `support_ticket_comments` are ALSO bound (with a richer field list) by
+    # `bind_support_token_tables()`, and whichever binder runs first on a given DAL wins --
+    # an unconditional second `define_table()` raised "table already defined: support_tickets"
+    # at startup. Reuse the existing definition; any other `define_table` error still raises.
+    required = (
+        "github_repo_connections",
+        "ticket_github_sync",
+        "github_sync_log",
+        "support_tickets",
+        "support_ticket_comments",
+    )
+    if all(name in dal.tables for name in required):
         return
-
-    dal.define_table(
+    _define_if_absent(
+        dal,
         "github_repo_connections",
         Field("community_id", "integer"),
         Field("vendor_id", "integer"),
@@ -904,7 +1147,7 @@ def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("repo_owner", "string", length=255, notnull=True),
         Field("repo_name", "string", length=255, notnull=True),
         Field("sync_mode", "string", length=30, default="tickets_only"),
-        Field("default_labels", "list:string"),
+        Field("default_labels", PG_TEXT_ARRAY),
         Field("auto_close_on_github_close", "boolean", default=True),
         Field("auth_type", "string", length=20, notnull=True),
         Field("encrypted_token", "text", notnull=True),
@@ -916,7 +1159,8 @@ def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
         migrate=migrate,
     )
 
-    dal.define_table(
+    _define_if_absent(
+        dal,
         "ticket_github_sync",
         Field("ticket_id", "integer", notnull=True),
         Field("github_repo_connection_id", "integer", notnull=True),
@@ -930,7 +1174,8 @@ def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
         migrate=migrate,
     )
 
-    dal.define_table(
+    _define_if_absent(
+        dal,
         "github_sync_log",
         Field("ticket_github_sync_id", "integer"),
         Field("direction", "string", length=10, notnull=True),
@@ -943,17 +1188,20 @@ def bind_github_sync_tables(dal: Any, *, migrate: bool = False) -> None:
     )
 
     # --- gap (5): not in any numbered migration, bound byte-faithful to Node ---
-    dal.define_table(
+    _define_if_absent(
+        dal,
         "support_tickets",
         Field("subject", "string", length=255),
         Field("description", "text"),
         Field("status", "string", length=50),
         Field("priority", "string", length=50),
         Field("created_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
 
-    dal.define_table(
+    _define_if_absent(
+        dal,
         "support_ticket_comments",
         Field("ticket_id", "integer", notnull=True),
         Field("content", "text"),
@@ -1103,11 +1351,445 @@ def bind_privacy_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("sender_platform", "string", length=50),
         Field("sender_username", "string", length=255),
         Field("sender_avatar_url", "text"),
+        Field("hub_channel_id", "integer"),
         Field("message_content", "text", notnull=True),
         Field("message_type", "string", length=50, default="text"),
         Field("created_at", "datetime"),
         migrate=migrate,
     )
+
+
+def bind_suppression_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `suppression_records` (alembic 0059): per-tenant keyed ban-evasion codes.
+
+    Columns match `0059_suppression_records.py` exactly. There is deliberately no column
+    naming a person, a community or an offence; `hmac` is the keyed one-way code from
+    `services/suppression_keys.py`. Idempotent per DAL instance.
+    """
+    if "suppression_records" in dal.tables:
+        return
+    dal.define_table(
+        "suppression_records",
+        Field("tenant_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("key_ver", "string", length=32, notnull=True),
+        Field("hmac", "string", length=64, notnull=True),
+        Field("reason_enum", "string", length=16, notnull=True),
+        Field("expires_at", "datetime"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_reputation_policy_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the per-community / per-tenant reputation policy tables (alembic 0097).
+
+    Keyed by their natural primary key (`community_id` / `tenant_id`) -- no `id` column exists,
+    so reads select explicit fields. Schema: `scripts/db/bundle_reputation_unify.sql`.
+    """
+    if "bundle_reputation_policy" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_policy",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("score_min", "integer", default=300),
+            Field("score_max", "integer", default=850),
+            Field("score_default", "integer", default=600),
+            Field("soft_ban_enabled", "boolean", default=False),
+            Field("soft_ban_floor", "integer", default=550),
+            Field("hard_ban_enabled", "boolean", default=False),
+            Field("hard_ban_floor", "integer", default=400),
+            Field("at_risk_threshold", "integer", default=600),
+            Field("updated_at", "datetime"),
+            primarykey=["community_id"],
+            migrate=migrate,
+        )
+    if "bundle_reputation_tenant_policy" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_tenant_policy",
+            Field("tenant_id", "integer", notnull=True),
+            Field("tenant_auto_ban_enabled", "boolean", default=False),
+            Field("tenant_auto_ban_floor", "integer", default=350),
+            Field("tenant_at_risk_threshold", "integer", default=450),
+            Field("lift_rearm_drop", "integer", default=5),
+            Field("updated_at", "datetime"),
+            primarykey=["tenant_id"],
+            migrate=migrate,
+        )
+
+
+def bind_erasure_reputation_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the reputation / pseudonym stores Art. 17 erasure deletes from.
+
+    Each is defined only if no other service module already bound it on this DAL
+    (`community_reputation_service` binds `reputation_tenant` itself). Columns are the subset
+    erasure filters on. Deliberately NO `primarykey=`: erasure only DELETEs here (and
+    SELECTs named fields), which never needs pydal's `id`, while a keyed pydal table
+    cannot be `.delete()`d on the sqlite test backend (`SQLite.delete` reads `table._id`).
+    The schema is owned by
+    `config/postgres/migrations/080|097_*.sql` (reputation), alembic 0041/0050 (bundle
+    reputation ledger + scores) and alembic 0045 (`ephemeral_pseudonyms`).
+    """
+    if "reputation_events" not in dal.tables:
+        dal.define_table(
+            "reputation_events",
+            Field("community_id", "integer", notnull=True),
+            Field("hub_user_id", "integer"),
+            Field("platform", "string", length=50, notnull=True),
+            Field("platform_user_id", "string", length=255, notnull=True),
+            Field("event_type", "string", length=50, notnull=True),
+            Field("score_change", "double", default=0),
+            Field("score_before", "integer", notnull=True),
+            Field("score_after", "integer", notnull=True),
+            Field("reason", "text"),
+            Field("metadata", "json"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+    if "reputation_tenant" not in dal.tables:
+        dal.define_table(
+            "reputation_tenant",
+            Field("tenant_id", "integer", notnull=True),
+            Field("hub_user_id", "integer", notnull=True),
+            Field("score", "integer", default=600),
+            Field("total_events", "integer", default=0),
+            Field("last_event_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "bundle_reputation_scores" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_scores",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("user_uuid", "string", length=36, notnull=True),
+            Field("balance", "bigint", default=0),
+            Field("adjustment_count", "bigint", default=0),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "bundle_reputation_adjustments" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_adjustments",
+            Field("app_id", "string", length=255),
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer"),
+            Field("target_user_uuid", "string", length=36, notnull=True),
+            Field("scope", "string", length=20, notnull=True),
+            Field("delta", "integer", notnull=True),
+            Field("reason_code", "string", length=100, notnull=True),
+            Field("occurred_at", "datetime"),
+            Field("reversal_of", "bigint"),
+            # alembic 0072 / 0097 ledger columns
+            Field("kind", "string", length=20, default="adjust"),
+            Field("requested_value", "bigint"),
+            Field("balance_after", "bigint"),
+            Field("idempotency_key", "string", length=128),
+            Field("actor", "text"),
+            Field("source_event", "text"),
+            Field("reason_code_id", "integer"),
+            migrate=migrate,
+        )
+    if "bundle_reputation_soft_bans" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_soft_bans",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("user_uuid", "string", length=36, notnull=True),
+            Field("reason_code", "integer", notnull=True),
+            Field("set_by", "text", notnull=True),
+            Field("set_at", "datetime"),
+            Field("expires_at", "datetime"),
+            migrate=migrate,
+        )
+    if "bundle_reputation_floor_bans" not in dal.tables:
+        # Automated hard-ban outbox (alembic 0114). hub-api holds SELECT here (and EXECUTE on
+        # `reputation_floor_ban_erase_subject`), never DELETE/UPDATE: erasure reads the rows to
+        # classify them, then the SQL function deletes/pseudonymises.
+        dal.define_table(
+            "bundle_reputation_floor_bans",
+            Field("tenant_id", "integer", notnull=True),
+            Field("community_id", "integer", notnull=True),
+            Field("user_uuid", "string", length=36, notnull=True),
+            Field("platform", "string", length=32, notnull=True),
+            Field("status", "integer", notnull=True),
+            Field("lifted_at", "datetime"),
+            Field("lifted_by", "string", length=36),
+            Field("action", "integer", default=1),
+            migrate=migrate,
+        )
+    if "bundle_reputation_tenant_scores" not in dal.tables:
+        dal.define_table(
+            "bundle_reputation_tenant_scores",
+            Field("tenant_id", "integer", notnull=True),
+            Field("user_uuid", "string", length=36, notnull=True),
+            Field("score", "integer", default=600),
+            Field("event_count", "bigint", default=0),
+            Field("last_event_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "ephemeral_pseudonyms" not in dal.tables:
+        dal.define_table(
+            "ephemeral_pseudonyms",
+            Field("pseudonym", "string", length=36, notnull=True),
+            Field("tenant_id", "integer", notnull=True),
+            Field("platform", "string", length=50, notnull=True),
+            Field("platform_user_id", "string", length=255, notnull=True),
+            Field("handle", "string", length=255),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+
+
+def _define_audit_log(dal: Any, *, migrate: bool) -> None:
+    """Define `audit_log` once per DAL -- shared by the platform + admin-DSAR bindings.
+
+    Column provenance: `config/postgres/migrations/000_create_base_schema.sql`
+    (`audit_log`). Guarded on existence so whichever group binds first
+    (`bind_platform_tables()` at app startup, `bind_admin_privacy_tables()`
+    from the DSAR console's request hook, or either alone in a test) wins
+    without a duplicate-define error.
+    """
+    if "audit_log" in dal.tables:
+        return
+    dal.define_table(
+        "audit_log",
+        Field("user_id", "integer"),
+        Field("action", "string", length=100, notnull=True),
+        Field("target_type", "string", length=50),
+        Field("target_id", "string", length=255),
+        Field("details", "json"),
+        Field("ip_address", "string", length=45),
+        Field("user_agent", "text"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_admin_privacy_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind every table the Enterprise tenant-admin DSAR console reads/writes.
+
+    The console (`services/admin_data_privacy_service.py`) composes the
+    self-service Privacy group's tables (`bind_privacy_tables()`, which
+    itself builds on `bind_auth_tables()`'s `hub_users`/`tenant_admins`/
+    `communities`/`community_members`) with `audit_log` for its mandatory
+    audit trail. Idempotent; called from the console blueprint's
+    `before_request` hook for the same reason `bind_privacy_tables()` is
+    (see that function's docstring).
+    """
+    bind_auth_tables(dal, migrate=migrate)
+    bind_privacy_tables(dal, migrate=migrate)
+    _define_audit_log(dal, migrate=migrate)
+
+
+def bind_marketplace_module_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the shared marketplace/module table family -- exactly once.
+
+    Single owner of every table that more than one domain binder (platform,
+    admin, tenant, marketplace-catalog, marketplace-billing, marketplace-vendor)
+    used to define with divergent column lists. Whichever ran first used to win,
+    so e.g. `hub_modules.is_featured` was missing (`AttributeError`, gh-893) or
+    a second `define_table` raised `table already defined`. Domain binders no
+    longer touch these tables; this runs ONCE at startup
+    (`app.py::_bind_reference_tables`) and has no idempotency guard on
+    purpose -- a second call raises pydal's `SyntaxError: table already
+    defined`, which is the signal the bind lifecycle is wrong (fail-loud).
+
+    Owns: `hub_modules`, `hub_module_reviews`, `hub_module_installations`,
+    `marketplace_catalog`, `marketplace_subscriptions`, `marketplace_settings`,
+    `vendor_discount_codes`, `discount_code_redemptions`. Each is the superset
+    shape that matches the real schema (000/017/059/064 migrations + alembic
+    0012). `marketplace_catalog` is a read-only Postgres VIEW (059, rebuilt by alembic 0091)
+    bound as an
+    ordinary table (`primarykey=["source", "name"]`) this process only
+    `select()`s.
+    """
+    dal.define_table(
+        "hub_modules",
+        Field("name", "string", length=255, notnull=True, unique=True),
+        Field("display_name", "string", length=255),
+        Field("description", "text"),
+        Field("version", "string", length=50),
+        Field("author", "string", length=255),
+        Field("category", "string", length=100),
+        Field("icon_url", "text"),
+        Field("is_published", "boolean", default=False),
+        Field("is_core", "boolean", default=False),
+        # `hub_modules.is_featured` is added by alembic 0012_schema_drift_columns.
+        Field("is_featured", "boolean", default=False),
+        Field("config_schema", "json", default={}),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_module_reviews",
+        Field("module_id", "integer", notnull=True),
+        Field("community_id", "integer"),
+        Field("user_id", "integer"),
+        Field("rating", "integer"),
+        Field("review_text", "text"),
+        Field("admin_notes", "text"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "hub_module_installations",
+        Field("community_id", "integer", notnull=True),
+        Field("module_id", "integer"),
+        Field("installed_by", "integer"),
+        Field("config", "json", default={}),
+        Field("is_enabled", "boolean", default=True),
+        Field("installed_at", "datetime"),
+        Field("updated_at", "datetime"),
+        # adminController.js's getCommands() joins on `hmi.module_name`;
+        # column added by alembic 0012_schema_drift_columns.
+        Field("module_name", "string", length=255),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "marketplace_catalog",
+        Field("source", "string", length=20, notnull=True),
+        # NULL for `bundle` rows (addressed by `source_ref` = app_id, alembic 0091).
+        Field("source_id", "integer"),
+        Field("name", "string", length=255),
+        Field("display_name", "string", length=255),
+        Field("description", "text"),
+        Field("category", "string", length=100),
+        Field("icon_url", "text"),
+        Field("is_core", "boolean", default=False),
+        Field("pricing_type", "string", length=50, default="free"),
+        Field("price_cents", "integer", default=0),
+        Field("pricing_model", "string", length=50, default="flat"),
+        Field("version", "string", length=50),
+        Field("author", "string", length=255),
+        Field("webhook_url", "text"),
+        Field("communication_model", "string", length=50),
+        Field("integration_type", "string", length=50),
+        Field("avg_rating", "double", default=0),
+        Field("review_count", "integer", default=0),
+        Field("install_count", "integer", default=0),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        # NULL for 'core' rows (always globally visible); the owning tenant
+        # for 'marketplace' rows -- filtered by `visible_tenant_ids()`.
+        Field("tenant_id", "integer"),
+        # alembic 0091 -- bundle branch + vendor derivation. `vendor_key` is the lower-cased
+        # GitHub org (the vendor marketplace), `source_repo` the lower-cased `org/repo`
+        # (a type/sub-group inside that vendor); both NULL when underivable.
+        Field("source_url", "text"),
+        Field("source_ref", "string", length=255),
+        Field("vendor_key", "string", length=100),
+        Field("source_repo", "string", length=255),
+        # Declarative only (the view is read-only): `source_id` is NULL for bundle rows, so
+        # `name` (app_id for bundles) is the second key part.
+        primarykey=["source", "name"],
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "marketplace_subscriptions",
+        Field("community_id", "integer", notnull=True),
+        Field("module_id", "integer", notnull=True),
+        Field("tenant_id", "integer"),
+        Field("status", "string", length=50, default="active"),
+        Field("is_enabled", "boolean", default=True),
+        Field("stripe_subscription_id", "string", length=255),
+        Field("paypal_subscription_id", "string", length=255),
+        Field("pricing_model", "string", length=50, default="flat"),
+        Field("current_seat_count", "integer"),
+        Field("last_seat_update", "datetime"),
+        Field("current_period_start", "datetime"),
+        Field("current_period_end", "datetime"),
+        Field("cancel_at_period_end", "boolean", default=False),
+        Field("subscribed_at", "datetime"),
+        Field("canceled_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "marketplace_settings",
+        Field("setting_key", "string", length=100, notnull=True, unique=True),
+        Field("setting_value", "text"),
+        Field("updated_by", "integer"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "vendor_discount_codes",
+        Field("code", "string", length=50, notnull=True),
+        Field("vendor_id", "integer", notnull=True),
+        Field("module_id", "integer"),
+        Field("discount_type", "string", length=20, notnull=True),
+        Field("discount_value", "decimal(10,2)", default=0),
+        Field("max_uses", "integer"),
+        Field("current_uses", "integer", notnull=True, default=0),
+        Field("usage_window_days", "integer"),
+        Field("application_months", "integer"),
+        Field("valid_from", "datetime", notnull=True),
+        Field("valid_until", "datetime"),
+        Field("is_active", "boolean", notnull=True, default=True),
+        Field("description", "text"),
+        Field("created_at", "datetime", notnull=True),
+        Field("updated_at", "datetime", notnull=True),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "discount_code_redemptions",
+        Field("discount_code_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("subscription_id", "integer"),
+        Field("original_price_cents", "integer", notnull=True),
+        Field("discounted_price_cents", "integer", notnull=True),
+        Field("discount_amount_cents", "integer", notnull=True),
+        Field("redeemed_at", "datetime", notnull=True),
+        Field("expires_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_reference_tenants_table(dal: Any) -> None:
+    """Bind the shared `tenants` read table (schema owned by SQL migration 058).
+
+    Single definition used by `app.py::_bind_reference_tables` and by standalone CLIs
+    (`cli/refresh_landing_stats.py`) that never run `create_app()` -- `tenants` can only be
+    `define_table()`-d once per DAL, so it lives here, never re-declared per caller.
+    """
+    if "tenants" in dal.tables:
+        return
+    dal.define_table(
+        "tenants",
+        Field("slug", "string", length=100),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        Field("display_name", "string", length=255),
+        Field("logo_url", "text"),
+        Field("is_global", "boolean", default=False),
+        Field("is_active", "boolean", default=True),
+        Field("config", "json"),
+        migrate=False,
+    )
+
+
+def bind_landing_stats_tables(dal: Any) -> None:
+    """Bind every table `public_service` stats reads, for processes without `create_app()`.
+
+    Regression (landing-stats-refresh CronJob): the CLI's bare `init_database()` DAL had no
+    tables bound, so `resolve_default_tenant` raised `'DAL' object has no attribute 'tenants'`.
+    """
+    bind_reference_tenants_table(dal)
+    bind_platform_tables(dal)
 
 
 def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -1176,18 +1858,7 @@ def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
         migrate=migrate,
     )
 
-    dal.define_table(
-        "audit_log",
-        Field("user_id", "integer"),
-        Field("action", "string", length=100, notnull=True),
-        Field("target_type", "string", length=50),
-        Field("target_id", "string", length=255),
-        Field("details", "json"),
-        Field("ip_address", "string", length=45),
-        Field("user_agent", "text"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
+    _define_audit_log(dal, migrate=migrate)
 
     # Also bound by `bind_streaming_tables()` above (identical field list --
     # both groups ported it from the same real `004_add_missing_tables.sql`
@@ -1213,47 +1884,6 @@ def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
         )
 
     dal.define_table(
-        "hub_modules",
-        Field("name", "string", length=255, notnull=True),
-        Field("display_name", "string", length=255),
-        Field("description", "text"),
-        Field("version", "string", length=50),
-        Field("author", "string", length=255),
-        Field("category", "string", length=100),
-        Field("icon_url", "text"),
-        Field("is_published", "boolean", default=False),
-        Field("is_core", "boolean", default=False),
-        Field("config_schema", "json"),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_module_reviews",
-        Field("module_id", "integer"),
-        Field("community_id", "integer"),
-        Field("user_id", "integer"),
-        Field("rating", "integer"),
-        Field("review_text", "text"),
-        Field("admin_notes", "text"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_module_installations",
-        Field("community_id", "integer", notnull=True),
-        Field("module_id", "integer"),
-        Field("installed_by", "integer"),
-        Field("config", "json"),
-        Field("is_enabled", "boolean", default=True),
-        Field("installed_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
         "platform_integrations",
         Field("platform", "string", length=50, notnull=True),
         Field("integration_type", "string", length=20, notnull=True),
@@ -1265,10 +1895,12 @@ def bind_platform_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("client_secret", "text"),
         Field("token_type", "string", length=50, default="Bearer"),
         Field("expires_at", "datetime"),
-        Field("scopes", "list:string"),
+        Field("scopes", PG_TEXT_ARRAY),
         Field("config_data", "json"),
         Field("is_active", "boolean", default=True),
         Field("is_encrypted", "boolean", default=True),
+        # migration 0063: 0 = legacy no-AAD seal, 1 = AAD-bound (M4); every new write is 1.
+        Field("seal_version", "integer", default=0),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
         Field("created_by_user_id", "integer"),
@@ -1295,59 +1927,6 @@ def bind_admin_tables(dal: Any, *, migrate: bool = False) -> None:
     never runs DDL. Tests pass `migrate=True` against a throwaway sqlite
     file the same way `tests/conftest.py::auth_db` does.
     """
-    if "hub_modules" not in dal.tables:
-        dal.define_table(
-            "hub_modules",
-            Field("name", "string", length=255, notnull=True, unique=True),
-            Field("display_name", "string", length=255),
-            Field("description", "text"),
-            Field("version", "string", length=50),
-            Field("author", "string", length=255),
-            Field("category", "string", length=100),
-            Field("icon_url", "text"),
-            Field("is_published", "boolean", default=False),
-            Field("is_core", "boolean", default=False),
-            Field("config_schema", "json"),
-            Field("created_at", "datetime"),
-            Field("updated_at", "datetime"),
-            migrate=migrate,
-        )
-
-    if "hub_module_installations" not in dal.tables:
-        dal.define_table(
-            "hub_module_installations",
-            Field("community_id", "integer", notnull=True),
-            Field("module_id", "integer"),
-            Field("installed_by", "integer"),
-            Field("config", "json"),
-            Field("is_enabled", "boolean", default=True),
-            Field("installed_at", "datetime"),
-            Field("updated_at", "datetime"),
-            # `module_name` is a pre-existing schema gap: adminController.js's
-            # getCommands() LEFT JOINs `hmi.module_name = c.module_name`, but
-            # no migration defines this column on hub_module_installations
-            # (only module_id, an integer FK to hub_modules.id) -- same class
-            # of gap as hub_users.email_verification_expires (see this
-            # module's top-of-file docstring gap list). Bound here to stay
-            # byte-faithful; a real query against it 500s against Postgres
-            # today exactly like Node's does.
-            Field("module_name", "string", length=255),
-            migrate=migrate,
-        )
-
-    if "hub_module_reviews" not in dal.tables:
-        dal.define_table(
-            "hub_module_reviews",
-            Field("module_id", "integer"),
-            Field("community_id", "integer"),
-            Field("user_id", "integer"),
-            Field("rating", "integer"),
-            Field("review_text", "text"),
-            Field("admin_notes", "text"),
-            Field("created_at", "datetime"),
-            migrate=migrate,
-        )
-
     if "hub_admins" not in dal.tables:
         dal.define_table(
             "hub_admins",
@@ -1422,6 +2001,7 @@ def bind_admin_tables(dal: Any, *, migrate: bool = False) -> None:
             "commands",
             Field("command", "string", length=100, notnull=True),
             Field("module_name", "string", length=255, notnull=True),
+            Field("module_url", "string", length=500),
             Field("description", "text"),
             Field("usage", "text"),
             Field("category", "string", length=100, default="general"),
@@ -1449,10 +2029,12 @@ def bind_admin_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("display_name", "string", length=100),
             Field("description", "text"),
             Field("is_system", "boolean", default=False),
+            Field("role_kind", "integer", default=0),
             Field("priority", "integer", default=0),
             Field("base_claims", "json"),
             Field("created_at", "datetime"),
             Field("updated_at", "datetime"),
+            Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
             migrate=migrate,
         )
 
@@ -1474,19 +2056,20 @@ def bind_superadmin_tenant_fields(dal: Any, *, migrate: bool = False) -> None:
     check so this only runs once per DAL instance rather than on every
     request.
     """
-    if "seat_limit" in dal.tenants.fields:
+    if "seat_limit" in dal.tenants.fields and "updated_at" in dal.tenants.fields:
         return
 
     dal.define_table(
         "tenants",
         Field("slug", "string", length=100),
         Field("display_name", "string", length=255),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         Field("description", "text"),
         Field("logo_url", "text"),
         Field("is_global", "boolean", default=False),
         Field("is_active", "boolean", default=True),
         Field("config", "json"),
-        Field("allowed_module_ids", "list:integer"),
+        Field("allowed_module_ids", PG_INT_ARRAY),
         Field("seat_limit", "integer"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
@@ -1547,33 +2130,21 @@ def bind_tenant_tables(dal: Any, *, migrate: bool = False) -> None:
         "tenants",
         Field("slug", "string", length=100),
         Field("display_name", "string", length=255),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         Field("logo_url", "text"),
         Field("is_global", "boolean", default=False),
         Field("is_active", "boolean", default=True),
         Field("config", "json"),
         Field("description", "text"),
-        Field("allowed_module_ids", "list:integer"),
+        Field("allowed_module_ids", PG_INT_ARRAY),
         Field("seat_limit", "integer"),
         Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
         migrate=migrate,
         redefine=True,
     )
 
-    dal.define_table(
-        "communities",
-        Field("name", "string", length=255),
-        Field("display_name", "string", length=255),
-        Field("is_global", "boolean", default=False),
-        Field("is_active", "boolean", default=True),
-        Field("member_count", "integer", default=0),
-        Field("config", "json"),
-        Field("tenant_id", "integer"),
-        Field("is_public", "boolean", default=True),
-        Field("community_type", "string", length=50, default="creator"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-        redefine=True,
-    )
+    _define_communities(dal, migrate=migrate, redefine=True)
 
     dal.define_table(
         "tenant_settings",
@@ -1582,151 +2153,6 @@ def bind_tenant_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("value", "text"),
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_modules",
-        Field("name", "string", length=255),
-        Field("display_name", "string", length=255),
-        Field("description", "text"),
-        Field("category", "string", length=100),
-        Field("is_core", "boolean", default=False),
-        Field("is_published", "boolean", default=False),
-        Field("version", "string", length=50),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-
-def bind_marketplace_catalog_tables(dal: Any, *, migrate: bool = False) -> None:
-    """Define every table the marketplace-catalog group's port queries.
-
-    `app.py`/`routers/*.py`/`blueprints/__init__.py` are frozen (the
-    parallel port wave's auto-discovery contract -- see
-    `routers/_discovery.py`'s own docstring), so unlike `bind_auth_tables`
-    this is never called from `app.py::_bind_reference_tables`. Instead it
-    is idempotent (`dal.tables` membership guard, same idiom as
-    `services/community_common.py::ensure_community_tables`) and called at
-    the top of every `services/marketplace_catalog_service.py` function,
-    matching the pattern the Community-module port (M6) already
-    established once `app.py` stopped being editable.
-
-    `marketplace_catalog` is a read-only Postgres VIEW
-    (`config/postgres/migrations/059_marketplace_consolidation.sql`,
-    unions `hub_modules` + approved `marketplace_modules`), not a table --
-    pydal has no notion of "view" so it is bound as an ordinary table this
-    process only ever `select()`s (`migrate=True` in tests creates a real
-    throwaway TABLE with the same columns instead of a view; the test
-    fixture seeds rows directly rather than replicating the view's
-    Postgres-side UNION/aggregation, matching this repo's established
-    "one field definition, tests seed it directly" convention -- see
-    `tests/conftest.py::auth_db`). No single-column primary key exists on
-    the view, so `primarykey=["source", "source_id"]` (the view's own
-    natural composite key) is used instead, the same `primarykey=`
-    pattern `flask_core.app_bundle_tables.init_app_bundle_tables` uses for
-    `app_catalog`.
-
-    `hub_modules.is_featured` -- see this module's own docstring gap (4)
-    -- and `marketplace_modules` itself are NOT queried directly by
-    either ported controller (`catalogController.js` only ever queries
-    the `marketplace_catalog` view; `moduleController.js` only ever
-    queries `hub_modules`/`hub_module_reviews`/`hub_module_installations`)
-    -- `marketplace_modules` is therefore intentionally not bound here;
-    a future group porting vendor self-service
-    (`vendorController.js`) binds it then.
-    """
-    if "marketplace_catalog" in dal.tables:
-        return
-
-    dal.define_table(
-        "marketplace_catalog",
-        Field("source", "string", length=20, notnull=True),
-        Field("source_id", "integer", notnull=True),
-        Field("name", "string", length=255),
-        Field("display_name", "string", length=255),
-        Field("description", "text"),
-        Field("category", "string", length=100),
-        Field("icon_url", "text"),
-        Field("is_core", "boolean", default=False),
-        Field("pricing_type", "string", length=50, default="free"),
-        Field("price_cents", "integer", default=0),
-        Field("pricing_model", "string", length=50, default="flat"),
-        Field("version", "string", length=50),
-        Field("author", "string", length=255),
-        Field("webhook_url", "text"),
-        Field("communication_model", "string", length=50),
-        Field("integration_type", "string", length=50),
-        Field("avg_rating", "double", default=0),
-        Field("review_count", "integer", default=0),
-        Field("install_count", "integer", default=0),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        # NULL for 'core' rows (always globally visible); the owning
-        # tenant for 'marketplace' rows (backfilled to the global tenant
-        # by 059's own migration when unset). Filtered by
-        # `visible_tenant_ids()` -- see marketplace_catalog_service.py's
-        # module docstring for the cross-tenant-leak fix this closes.
-        Field("tenant_id", "integer"),
-        primarykey=["source", "source_id"],
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_modules",
-        Field("name", "string", length=255, notnull=True, unique=True),
-        Field("display_name", "string", length=255),
-        Field("description", "text"),
-        Field("version", "string", length=50),
-        Field("author", "string", length=255),
-        Field("category", "string", length=100),
-        Field("icon_url", "text"),
-        Field("is_published", "boolean", default=False),
-        Field("is_core", "boolean", default=False),
-        # See module docstring gap (4) -- no numbered migration defines
-        # this column on hub_modules; bound anyway to stay byte-faithful
-        # to moduleService.js's create/update/format queries.
-        Field("is_featured", "boolean", default=False),
-        Field("config_schema", "json", default={}),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_module_reviews",
-        Field("module_id", "integer", notnull=True),
-        Field("community_id", "integer"),
-        Field("user_id", "integer"),
-        Field("rating", "integer"),
-        Field("review_text", "text"),
-        Field("admin_notes", "text"),
-        Field("created_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "hub_module_installations",
-        Field("community_id", "integer", notnull=True),
-        Field("module_id", "integer"),
-        Field("installed_by", "integer"),
-        Field("config", "json", default={}),
-        Field("is_enabled", "boolean", default=True),
-        Field("installed_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    # Minimal projection -- schema-owned by
-    # `059_marketplace_consolidation.sql`'s extension of
-    # `017_add_marketplace.sql`'s original table; only the columns the
-    # catalog's install-status enrichment needs.
-    dal.define_table(
-        "marketplace_subscriptions",
-        Field("community_id", "integer", notnull=True),
-        Field("module_id", "integer", notnull=True),
-        Field("is_enabled", "boolean", default=True),
-        Field("tenant_id", "integer"),
         migrate=migrate,
     )
 
@@ -1793,7 +2219,7 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
             Field("username", "string", length=255),
             Field("email", "string", length=255),
             Field("display_name", "string", length=255),
-            Field("is_super_admin", "boolean", default=False),
+            Field("is_bootstrap", "boolean", default=False),
             Field("is_vendor", "boolean", default=False),
             migrate=migrate,
         )
@@ -1839,10 +2265,10 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("webhook_url", "string", length=500, notnull=True),
         Field("webhook_secret", "string", length=255, notnull=True),
         Field("webhook_timeout_ms", "integer", default=5000),
-        Field("trigger_commands", "list:string"),
-        Field("trigger_events", "list:string"),
-        Field("requested_scopes", "list:string"),
-        Field("response_types", "list:string"),
+        Field("trigger_commands", PG_TEXT_ARRAY),
+        Field("trigger_events", PG_TEXT_ARRAY),
+        Field("requested_scopes", PG_TEXT_ARRAY),
+        Field("response_types", PG_TEXT_ARRAY),
         Field("pricing_type", "string", length=50, default="free"),
         Field("pricing_model", "string", length=50, default="flat"),
         Field("price_cents", "integer", default=0),
@@ -1865,6 +2291,7 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("created_at", "datetime"),
         Field("updated_at", "datetime"),
         Field("deleted_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
 
@@ -1879,15 +2306,7 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("reviewed_by", "integer"),
         Field("reviewed_at", "datetime"),
         Field("review_notes", "text"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "marketplace_settings",
-        Field("setting_key", "string", length=100, notnull=True, unique=True),
-        Field("setting_value", "text"),
-        Field("updated_by", "integer"),
-        Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
 
@@ -1950,6 +2369,7 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("reviewed_by", "integer"),
         Field("is_verified", "boolean", default=False),
         Field("requires_special_review", "boolean", default=False),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
         migrate=migrate,
     )
 
@@ -2035,51 +2455,29 @@ def bind_marketplace_vendor_tables(dal: Any, *, migrate: bool = False) -> None:
         migrate=migrate,
     )
 
-    dal.define_table(
-        "vendor_discount_codes",
-        Field("code", "string", length=50, notnull=True),
-        Field("vendor_id", "integer", notnull=True),
-        Field("module_id", "integer"),
-        Field("discount_type", "string", length=20, notnull=True),
-        Field("discount_value", "double", default=0),
-        Field("max_uses", "integer"),
-        Field("current_uses", "integer", default=0),
-        Field("valid_from", "datetime"),
-        Field("valid_until", "datetime"),
-        Field("is_active", "boolean", default=True),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
-
-    dal.define_table(
-        "discount_code_redemptions",
-        Field("discount_code_id", "integer", notnull=True),
-        Field("community_id", "integer", notnull=True),
-        Field("discount_amount_cents", "integer", notnull=True),
-        Field("redeemed_at", "datetime"),
-        migrate=migrate,
-    )
-
     # Gotcha #4 note (1) above -- `module_url` is not defined by
     # `002_add_commands_table.sql` or any later migration.
-    dal.define_table(
-        "commands",
-        Field("command", "string", length=100, notnull=True),
-        Field("module_name", "string", length=255, notnull=True),
-        Field("module_url", "string", length=500),
-        Field("description", "text"),
-        Field("usage", "text"),
-        Field("category", "string", length=100, default="general"),
-        Field("permission_level", "string", length=50, default="everyone"),
-        Field("cooldown_seconds", "integer", default=0),
-        Field("community_id", "integer"),
-        Field("is_enabled", "boolean", default=True),
-        Field("is_active", "boolean", default=True),
-        Field("created_at", "datetime"),
-        Field("updated_at", "datetime"),
-        migrate=migrate,
-    )
+    if "commands" not in dal.tables:
+        dal.define_table(
+            "commands",
+            Field("command", "string", length=100, notnull=True),
+            Field("module_name", "string", length=255, notnull=True),
+            Field("module_url", "string", length=500),
+            Field("description", "text"),
+            Field("usage", "text"),
+            Field("category", "string", length=100, default="general"),
+            Field("permission_level", "string", length=50, default="everyone"),
+            Field("cooldown_seconds", "integer", default=0),
+            Field("community_id", "integer"),
+            Field("is_enabled", "boolean", default=True),
+            Field("is_active", "boolean", default=True),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            # Whichever `commands` binder runs first wins on a shared DAL, so every copy carries
+            # the full column set (a copy without `platforms` 500'd GET /admin/<c>/commands).
+            Field("platforms", "json"),
+            migrate=migrate,
+        )
 
 
 def bind_marketplace_billing_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -2089,10 +2487,9 @@ def bind_marketplace_billing_tables(dal: Any, *, migrate: bool = False) -> None:
     not `bind_auth_tables`'s single-table early-return) -- this group shares
     `communities`/`hub_users`/`community_members` with the Core/Community
     groups, and `bind_auth_tables()` (called first, itself idempotent) is
-    the one that actually defines them with the `role` string column this
-    group's `is_community_admin()` check needs (`community_common.py`'s own
-    `community_members` binding omits `role` -- it never needed it). Calling
-    `bind_auth_tables()` here guarantees that column exists regardless of
+    the one that actually defines them (with `community_role_id`, which
+    this group's `is_community_admin()` check resolves authority through).
+    Calling `bind_auth_tables()` here guarantees that regardless of
     which group's blueprint handles the first request in a given process.
 
     Schema provenance: `config/postgres/migrations/017_add_marketplace.sql`
@@ -2118,146 +2515,48 @@ def bind_marketplace_billing_tables(dal: Any, *, migrate: bool = False) -> None:
     """
     bind_auth_tables(dal, migrate=migrate)
 
-    if "hub_modules" not in dal.tables:
-        dal.define_table(
-            "hub_modules",
-            Field("name", "string", length=255, notnull=True, unique=True),
-            Field("display_name", "string", length=255),
-            Field("description", "text"),
-            Field("version", "string", length=50),
-            Field("author", "string", length=255),
-            Field("category", "string", length=100),
-            Field("icon_url", "text"),
-            Field("is_published", "boolean", default=False),
-            Field("is_core", "boolean", default=False),
-            migrate=migrate,
-        )
+    dal.define_table(
+        "marketplace_payments",
+        Field("subscription_id", "integer"),
+        Field("community_id", "integer", notnull=True),
+        Field("module_id", "integer"),
+        Field("tenant_id", "integer"),
+        # `external_payment_id` is this group's idempotency key -- see
+        # `services/marketplace_webhook_service.py`'s module docstring.
+        # No DB-level UNIQUE constraint (no new migration in this PR,
+        # matching the established "no schema changes" port convention
+        # -- see `hub_api/PORTING.md` Gotcha #4) -- enforced at the
+        # application layer via a SELECT-before-INSERT check instead.
+        Field("payment_provider", "string", length=50, notnull=True),
+        Field("external_payment_id", "string", length=255),
+        Field("amount_cents", "integer", notnull=True),
+        Field("currency", "string", length=10, default="USD"),
+        Field("status", "string", length=50, notnull=True),
+        Field("platform_fee_cents", "integer", default=0),
+        Field("developer_amount_cents", "integer", default=0),
+        Field("created_at", "datetime"),
+        Field("metadata", "json"),
+        migrate=migrate,
+    )
 
-    if "hub_module_installations" not in dal.tables:
-        dal.define_table(
-            "hub_module_installations",
-            Field("community_id", "integer", notnull=True),
-            Field("module_id", "integer"),
-            Field("installed_by", "integer"),
-            Field("config", "json"),
-            Field("is_enabled", "boolean", default=True),
-            Field("installed_at", "datetime"),
-            Field("updated_at", "datetime"),
-            migrate=migrate,
-        )
-
-    if "marketplace_subscriptions" not in dal.tables:
-        dal.define_table(
-            "marketplace_subscriptions",
-            Field("community_id", "integer", notnull=True),
-            Field("module_id", "integer", notnull=True),
-            Field("tenant_id", "integer"),
-            Field("status", "string", length=50, default="active"),
-            Field("is_enabled", "boolean", default=True),
-            Field("stripe_subscription_id", "string", length=255),
-            Field("paypal_subscription_id", "string", length=255),
-            Field("pricing_model", "string", length=50, default="flat"),
-            Field("current_seat_count", "integer"),
-            Field("last_seat_update", "datetime"),
-            Field("current_period_start", "datetime"),
-            Field("current_period_end", "datetime"),
-            Field("cancel_at_period_end", "boolean", default=False),
-            Field("subscribed_at", "datetime"),
-            Field("canceled_at", "datetime"),
-            migrate=migrate,
-        )
-
-    if "marketplace_payments" not in dal.tables:
-        dal.define_table(
-            "marketplace_payments",
-            Field("subscription_id", "integer"),
-            Field("community_id", "integer", notnull=True),
-            Field("module_id", "integer"),
-            Field("tenant_id", "integer"),
-            # `external_payment_id` is this group's idempotency key -- see
-            # `services/marketplace_webhook_service.py`'s module docstring.
-            # No DB-level UNIQUE constraint (no new migration in this PR,
-            # matching the established "no schema changes" port convention
-            # -- see `hub_api/PORTING.md` Gotcha #4) -- enforced at the
-            # application layer via a SELECT-before-INSERT check instead.
-            Field("payment_provider", "string", length=50, notnull=True),
-            Field("external_payment_id", "string", length=255),
-            Field("amount_cents", "integer", notnull=True),
-            Field("currency", "string", length=10, default="USD"),
-            Field("status", "string", length=50, notnull=True),
-            Field("platform_fee_cents", "integer", default=0),
-            Field("developer_amount_cents", "integer", default=0),
-            Field("created_at", "datetime"),
-            Field("metadata", "json"),
-            migrate=migrate,
-        )
-
-    if "community_premium_subscriptions" not in dal.tables:
-        dal.define_table(
-            "community_premium_subscriptions",
-            Field("community_id", "integer", notnull=True, unique=True),
-            Field("tenant_id", "integer"),
-            Field("status", "string", length=50, default="active"),
-            Field("stripe_subscription_id", "string", length=255),
-            Field("paypal_subscription_id", "string", length=255),
-            Field("current_seat_count", "integer", default=0),
-            Field("base_price_cents", "integer", notnull=True, default=500),
-            Field("overage_price_cents", "integer", notnull=True, default=10),
-            Field("base_seat_limit", "integer", notnull=True, default=50),
-            Field("current_period_start", "datetime"),
-            Field("current_period_end", "datetime"),
-            Field("cancel_at_period_end", "boolean", default=False),
-            Field("created_at", "datetime"),
-            Field("updated_at", "datetime"),
-            migrate=migrate,
-        )
-
-    if "marketplace_settings" not in dal.tables:
-        dal.define_table(
-            "marketplace_settings",
-            Field("setting_key", "string", length=100, notnull=True, unique=True),
-            Field("setting_value", "text"),
-            Field("updated_by", "integer"),
-            Field("updated_at", "datetime"),
-            migrate=migrate,
-        )
-
-    if "vendor_discount_codes" not in dal.tables:
-        dal.define_table(
-            "vendor_discount_codes",
-            Field("code", "string", length=50, notnull=True),
-            Field("vendor_id", "integer", notnull=True),
-            Field("module_id", "integer"),
-            Field("discount_type", "string", length=20, notnull=True),
-            Field("discount_value", "decimal(10,2)", default=0),
-            Field("max_uses", "integer"),
-            Field("current_uses", "integer", notnull=True, default=0),
-            Field("usage_window_days", "integer"),
-            Field("application_months", "integer"),
-            Field("valid_from", "datetime", notnull=True),
-            Field("valid_until", "datetime"),
-            Field("is_active", "boolean", notnull=True, default=True),
-            Field("description", "text"),
-            Field("created_at", "datetime", notnull=True),
-            Field("updated_at", "datetime", notnull=True),
-            migrate=migrate,
-        )
-
-    if "discount_code_redemptions" not in dal.tables:
-        dal.define_table(
-            "discount_code_redemptions",
-            Field("discount_code_id", "integer", notnull=True),
-            Field("community_id", "integer", notnull=True),
-            Field("subscription_id", "integer"),
-            Field("original_price_cents", "integer", notnull=True),
-            Field("discounted_price_cents", "integer", notnull=True),
-            Field("discount_amount_cents", "integer", notnull=True),
-            Field("redeemed_at", "datetime", notnull=True),
-            Field("expires_at", "datetime"),
-            migrate=migrate,
-        )
-
-
+    dal.define_table(
+        "community_premium_subscriptions",
+        Field("community_id", "integer", notnull=True, unique=True),
+        Field("tenant_id", "integer"),
+        Field("status", "string", length=50, default="active"),
+        Field("stripe_subscription_id", "string", length=255),
+        Field("paypal_subscription_id", "string", length=255),
+        Field("current_seat_count", "integer", default=0),
+        Field("base_price_cents", "integer", notnull=True, default=500),
+        Field("overage_price_cents", "integer", notnull=True, default=10),
+        Field("base_seat_limit", "integer", notnull=True, default=50),
+        Field("current_period_start", "datetime"),
+        Field("current_period_end", "datetime"),
+        Field("cancel_at_period_end", "boolean", default=False),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
 
 
 def bind_lifecycle_tables(dal: Any, *, migrate: bool = False) -> None:
@@ -2327,8 +2626,8 @@ def bind_lifecycle_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("provider", "string", length=50, notnull=True),
         Field("execution_model", "string", length=50, notnull=True),
         Field("is_default", "boolean", default=False),
-        Field("compatible_with", "list:string"),
-        Field("incompatible_with", "list:string"),
+        Field("compatible_with", PG_TEXT_ARRAY),
+        Field("incompatible_with", PG_TEXT_ARRAY),
         Field("platform_compatibility", "json", notnull=True),
         Field("status", "string", length=20, default="active"),
         Field("installed_at", "datetime"),
@@ -2339,6 +2638,27 @@ def bind_lifecycle_tables(dal: Any, *, migrate: bool = False) -> None:
         # pre-071 row (or a row written before this column existed) reads
         # back as an empty dict, never None.
         Field("stages", "json", default={}),
+        # migration 0026 -- attribution/marketplace metadata (bundle.yaml's
+        # optional `author`/`license`/`source_url`/`alternative_to`/
+        # `homepage_url`/`notice`/`category` block, see `hub_api/services/
+        # bundle_manifest_v2.py` and `flask_core.app_manifest`). All
+        # nullable -- a pre-0026 row (or any first-party `builtin` bundle
+        # that never declares the block) reads back as `None`/`[]`.
+        # `license_review_required` is derived (`flask_core.
+        # bundle_attribution.license_requires_review`), never client-set.
+        Field("author", "string", length=255),
+        Field("license", "string", length=50),
+        Field("license_review_required", "boolean", default=False),
+        Field("source_url", "text"),
+        Field("alternative_to", "json", default=[]),
+        Field("homepage_url", "text"),
+        Field("notice", "text"),
+        Field("category", "string", length=50),
+        # migration 0082 -- publisher/collection designation (e.g. "superpenguintv").
+        Field("collection", "string", length=50),
+        # migration 0068 -- denormalized listing convenience; `manifest_json`
+        # stays the source of truth. Nullable (pre-0068 rows have no kind).
+        Field("kind", "string", length=20),
         primarykey=["app_id"],
         migrate=migrate,
     )
@@ -2413,12 +2733,27 @@ def bind_app_bundle_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("provider", "string", length=50, notnull=True),
         Field("execution_model", "string", length=50, notnull=True),
         Field("is_default", "boolean", default=False),
-        Field("compatible_with", "list:string"),
-        Field("incompatible_with", "list:string"),
+        Field("compatible_with", PG_TEXT_ARRAY),
+        Field("incompatible_with", PG_TEXT_ARRAY),
         Field("platform_compatibility", "json", notnull=True),
         Field("status", "string", length=20, default="active"),
         Field("installed_at", "datetime"),
         Field("stages", "json", default={}),
+        # migration 0026 -- kept in lockstep with `bind_lifecycle_tables()`'s
+        # own copy above; see that function's own inline comment.
+        Field("author", "string", length=255),
+        Field("license", "string", length=50),
+        Field("license_review_required", "boolean", default=False),
+        Field("source_url", "text"),
+        Field("alternative_to", "json", default=[]),
+        Field("homepage_url", "text"),
+        Field("notice", "text"),
+        Field("category", "string", length=50),
+        # migration 0082 -- publisher/collection designation (e.g. "superpenguintv").
+        Field("collection", "string", length=50),
+        # migration 0068 -- denormalized listing convenience; `manifest_json`
+        # stays the source of truth. Nullable (pre-0068 rows have no kind).
+        Field("kind", "string", length=20),
         primarykey=["app_id"],
         migrate=migrate,
     )
@@ -2587,7 +2922,59 @@ def bind_token_billing_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("reason", "string", length=255, notnull=True),
         Field("ref", "string", length=255),
         Field("balance_after", "integer", notnull=True),
+        # Replay guard (alembic 0135): `<community_id>:<product_id>:<caller key>`, NULL for
+        # un-keyed rows; the UNIQUE constraint makes the database arbitrate a duplicate debit.
+        Field("idempotency_key", "string", length=255, unique=True),
+        Field("actor_user_id", "integer"),
         Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_token_pool_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the tenant weekly token pool tables (alembic 0147); idempotent.
+
+    `tenant_token_pools` (one per tenant), `tenant_token_caps` (tier cap overrides; NULL cap =
+    unlimited) and `community_token_weekly_spend` (per-community draw per token week). Called
+    lazily from `services/token_pool_service.py` and the reset CLI, so it guards re-definition.
+    """
+    if "tenant_token_pools" in dal.tables:
+        return
+    dal.define_table(
+        "tenant_token_pools",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True, unique=True),
+        Field("week_id", "integer", notnull=True),
+        Field("pool_size", "integer", notnull=True),
+        Field("granted_balance", "integer", notnull=True),
+        Field("purchased_balance", "integer", notnull=True, default=0),
+        Field("pool_source_code", "integer", notnull=True),
+        Field("licensed_pool_size", "integer"),
+        Field("licensed_observed_at", "datetime"),
+        Field("reset_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "tenant_token_caps",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_tier_code", "integer", notnull=True),
+        Field("weekly_cap", "integer"),
+        Field("updated_by", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "community_token_weekly_spend",
+        Field("public_id", "string", length=36, writable=False),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("week_id", "integer", notnull=True),
+        Field("spent", "integer", notnull=True, default=0),
+        Field("updated_at", "datetime"),
         migrate=migrate,
     )
 
@@ -2655,6 +3042,10 @@ def bind_music_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("community_id", "integer", notnull=True, unique=True),
         Field("song_requests_allowed", "boolean", notnull=True, default=True),
         Field("requests_category_restricted", "boolean", notnull=True, default=False),
+        # gh-313: JSON-encoded list of lowercase YouTube content labels
+        # allowed for song requests; NULL/empty = unrestricted. Added by
+        # 0013_music_policy_yt_labels.
+        Field("youtube_allowed_labels", "text"),
         Field("updated_by", "integer"),
         Field("updated_at", "datetime"),
         migrate=migrate,
@@ -2670,5 +3061,586 @@ def bind_music_tables(dal: Any, *, migrate: bool = False) -> None:
         Field("target_playlist_id", "string", length=64),
         Field("reason", "text"),
         Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_loyalty_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the loyalty MVP core-currency tables (gh-317).
+
+    New-feature schema (`alembic/versions/0015_loyalty_core_tables.py`),
+    not a Node port -- backs the eventual Python-native loyalty service;
+    `hub_api/services/community_loyalty.py`/`blueprints/v1/
+    community_loyalty.py` remain a pure reverse-proxy to the separate
+    `loyalty-interaction` deployment today and do not query these tables
+    directly (see the migration's own docstring for the full column-
+    naming provenance -- modeled on this file's `bind_token_billing_
+    tables()`/`bind_ai_routing_tables()` ledger precedent, `delta`/
+    `ref`/`balance_after`/`bigint`, not the disused legacy Python
+    module's `transaction_type`/`amount` naming).
+
+    `migrate=False` in production (schema owned by the numbered Alembic
+    migration, same contract as every other `bind_<group>_tables()` in
+    this file); tests pass `migrate=True` against a throwaway sqlite
+    file (`hub_api/PORTING.md` Gotcha #2). Idempotency guard mirrors
+    `bind_music_tables()` above -- not yet wired into `app.py::
+    _bind_reference_tables()` since no v1 blueprint queries hub-api's
+    own DB for loyalty data yet; callers bind lazily once that lands.
+    """
+    if "loyalty_config" in dal.tables:
+        return
+
+    dal.define_table(
+        "loyalty_config",
+        Field("community_id", "integer", notnull=True, unique=True),
+        Field("currency_name", "string", length=50, notnull=True, default="Points"),
+        Field("currency_symbol", "string", length=16, notnull=True, default="\U0001fa99"),
+        Field("earn_chat_points", "integer", notnull=True, default=1),
+        Field("earn_chat_cooldown_s", "integer", notnull=True, default=60),
+        Field("earn_watch_points_per_min", "integer", notnull=True, default=1),
+        Field("earn_watch_enabled", "boolean", notnull=True, default=False),
+        Field("max_balance", "bigint"),
+        Field("enabled", "boolean", notnull=True, default=True),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "loyalty_balances",
+        Field("community_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("balance", "bigint", notnull=True, default=0),
+        Field("lifetime_earned", "bigint", notnull=True, default=0),
+        Field("lifetime_spent", "bigint", notnull=True, default=0),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    # Append-only -- balance is reconstructable from balance_after, same
+    # ledger contract as bind_token_billing_tables()'s token_transactions.
+    dal.define_table(
+        "loyalty_transactions",
+        Field("community_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("delta", "bigint", notnull=True),
+        Field("balance_after", "bigint", notnull=True),
+        Field("kind", "string", length=32, notnull=True),
+        Field("ref", "string", length=255),
+        Field("actor_platform_user_id", "string", length=255),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "loyalty_shop_items",
+        Field("community_id", "integer", notnull=True),
+        Field("sku", "string", length=64, notnull=True),
+        Field("name", "string", length=120, notnull=True),
+        Field("description", "text"),
+        Field("cost", "bigint", notnull=True),
+        Field("stock", "integer"),
+        Field("enabled", "boolean", notnull=True, default=True),
+        Field("requires_mod_approval", "boolean", notnull=True, default=False),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "loyalty_redemptions",
+        Field("community_id", "integer", notnull=True),
+        Field("item_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("cost", "bigint", notnull=True),
+        Field("status", "string", length=16, notnull=True, default="pending"),
+        Field("note", "text"),
+        Field("created_at", "datetime"),
+        Field("fulfilled_at", "datetime"),
+        Field("fulfilled_by", "integer"),
+        migrate=migrate,
+    )
+
+
+def bind_guild_pairing_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define the guild-pairing + role-sync group's own tables (migrations 0034/0035).
+
+    Schema is owned by `alembic/versions/0034_guild_pairing.py`
+    + `0035_connection_model_layers.py` (raw SQL, not this process --
+    `backend-database.md`: "NO automatic Alembic migrations on startup")
+    -- `migrate=False` in production, this function only maps pydal onto
+    the already-migrated tables, same split every other `bind_*` function
+    in this file follows. `flask_core.models.guild_pairing` mirrors
+    `tenant_platform_apps`'s columns column-for-column for SQLAlchemy-side
+    FK resolution (still mapped to the pre-0035 name via that migration's
+    compatibility view -- see its own docstring); this is the pydal-side
+    mapping the service layer (`services/guild_pairing.py`,
+    `services/credential_resolver.py`) actually queries through, against
+    the real (renamed) table directly, not the compat view.
+
+    Three-layer connection model (`docs/CONNECTION_MODEL.local.md`,
+    migration 0035): `tenant_platform_apps` (layer 1, renamed from
+    `tenant_platform_credentials`), `platform_connections` (layer 2 --
+    per-resource install tokens), `community_connection_access` (layer 3
+    -- community grant, no tokens). `credential_resolver.py` is the only
+    service-layer caller of layers 2/3 as of this port; no FK is declared
+    pydal-side from `platform_connections` to `tenant_platform_apps` or
+    `community_connection_access` to `communities`/`platform_connections`
+    (plain integer/bigint columns, same "FK-shaped columns, not pydal
+    `reference`" convention `bind_marketplace_module_tables()` already
+    documents) -- composite `UNIQUE`s are DB-level only (migration SQL),
+    same precedent the old `tenant_platform_credentials` table already set.
+
+    Depends on `bind_auth_tables()` for `tenants`/`communities`/
+    `hub_users` (this group's FK targets), same dependency-first pattern
+    `bind_platform_tables()` uses. Idempotent per-DAL-instance guard.
+    """
+    if "tenant_platform_apps" in dal.tables:
+        return
+
+    bind_auth_tables(dal, migrate=migrate)
+
+    dal.define_table(
+        "tenant_platform_apps",
+        Field("tenant_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("credentials_ciphertext", "text", notnull=True),
+        Field("key_ref", "string", length=255),
+        Field("installed_by_user_id", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "platform_connections",
+        Field("tenant_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True),
+        Field("resource_type", "string", length=20, notnull=True),
+        Field("resource_id", "string", length=255, notnull=True),
+        Field("access_token", "text", notnull=True),
+        Field("refresh_token", "text"),
+        Field("status", "string", length=20, notnull=True, default="active"),
+        Field("installed_by_user_id", "integer"),
+        # migration 0058_provider_connections -- provider/connection framework columns.
+        # `resource_metadata` (not `metadata`: reserved on SQLAlchemy models) holds the
+        # adapter-validated, never-secret facts about the link; `expires_at` drives
+        # refresh-before-use; `status_reason` is a fixed machine code, never provider text.
+        Field("resource_metadata", "json"),
+        Field("expires_at", "datetime"),
+        Field("status_reason", "string", length=40),
+        # migration 0063: immutable row identity (the AAD of its sealed tokens) + seal version.
+        Field("public_id", "string", length=36),
+        Field("seal_version", "integer", default=0),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "community_connection_access",
+        Field("community_id", "integer", notnull=True),
+        Field("connection_id", "bigint", notnull=True),
+        Field("status", "string", length=20, notnull=True, default="pending"),
+        # migration 0058 -- per-community on/off switch (DB default TRUE).
+        Field("enabled", "boolean", notnull=True, default=True),
+        Field("requested_by_user_id", "integer"),
+        Field("approved_by_user_id", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "guild_tenant_pairings",
+        Field("community_id", "integer", notnull=True),
+        Field("discord_guild_id", "string", length=255, notnull=True),
+        Field("direction", "string", length=20, notnull=True),
+        Field("sync_enabled", "boolean", notnull=True, default=False),
+        Field("role_name_prefix", "string", length=50, notnull=True),
+        #: migration 0039_event_sync_enabled -- independent opt-in from the
+        #: role-sync `sync_enabled` column above; gates
+        #: `event_discord_sync_service.py`'s push engine per pairing.
+        Field("event_sync_enabled", "boolean", notnull=True, default=False),
+        #: migration 0104 -- opt-in Twitch moderator -> Discord moderator propagation.
+        Field("propagate_moderators", "boolean", notnull=True, default=False),
+        #: migration 0104 -- NULL = grandfathered pre-0104 pairing (never ownership-proven).
+        Field("ownership_verified_at", "datetime"),
+        #: migration 0104 -- TRUE only for rows that existed at upgrade time (bounded).
+        Field("grandfathered", "boolean", notnull=True, default=False),
+        Field("discord_grants_backfilled_at", "datetime"),
+        Field("created_by_user_id", "integer"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    #: migration 0137 -- the ONE tenant that may pair a Discord guild (first claim wins).
+    dal.define_table(
+        "discord_guild_tenants",
+        Field("discord_guild_id", "string", length=255, notnull=True),
+        Field("tenant_id", "integer", notnull=True),
+        Field("claimed_at", "datetime"),
+        Field("claimed_by_uuid", "string", length=36),
+        #: the table has no surrogate `id`: the guild id IS the primary key.
+        primarykey=["discord_guild_id"],
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "community_role_sync_bindings",
+        Field("pairing_id", "integer", notnull=True),
+        Field("sync_scope", "string", length=20, notnull=True),
+        Field("subscriber_tier", "integer"),
+        # `community_role` (migration 0036) -- Discord -> platform direction's own
+        # binding type, mutually exclusive with `subscriber_tier`/`moderator` (Twitch ->
+        # Discord). See 0036's own docstring for the structural loop-prevention argument.
+        Field("community_role", "string", length=20),
+        Field("discord_role_id", "string", length=255, notnull=True),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+
+    # migration 0099_discord_role_mirror -- one-way cross-guild role mirror + its grant ledger.
+    dal.define_table(
+        "discord_role_mirror_mappings",
+        Field("community_id", "integer", notnull=True),
+        Field("source_guild_id", "string", length=255, notnull=True),
+        Field("source_role_id", "string", length=255, notnull=True),
+        Field("target_guild_id", "string", length=255, notnull=True),
+        Field("target_role_id", "string", length=255, notnull=True),
+        Field("last_synced_at", "datetime"),
+        Field("last_roles_added", "integer", notnull=True, default=0),
+        Field("last_roles_removed", "integer", notnull=True, default=0),
+        Field("last_skipped_not_member", "integer", notnull=True, default=0),
+        Field("last_error", "string", length=80),
+        Field("created_at", "datetime"),
+        Field("public_id", "string", length=36, default=lambda: str(_uuid.uuid4())),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "discord_role_mirror_grants",
+        Field("mapping_id", "integer", notnull=True),
+        Field("platform", "string", length=50, notnull=True, default="discord"),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("granted_at", "datetime"),
+        migrate=migrate,
+    )
+    # migration 0104_role_sync_priv_harden -- role-sync grant ledgers (remove only own grants).
+    dal.define_table(
+        "role_sync_community_grants",
+        Field("pairing_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("hub_user_id", "integer", notnull=True),
+        Field("granted_role", "string", length=20, notnull=True),
+        Field("prior_role", "string", length=20),
+        Field("granted_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "role_sync_purged_bindings",
+        Field("pairing_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("discord_role_id", "string", length=255, notnull=True),
+        Field("community_role", "string", length=20, notnull=True),
+        Field("purged_at", "datetime"),
+        migrate=migrate,
+    )
+    #: status: 0 pending review, 1 demoted to baseline, 2 dismissed.
+    dal.define_table(
+        "role_sync_remediation_queue",
+        Field("purged_binding_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("hub_user_id", "integer", notnull=True),
+        Field("role_at_review", "string", length=20, notnull=True),
+        Field("status", "integer", notnull=True, default=0),
+        Field("created_at", "datetime"),
+        Field("resolved_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "role_sync_discord_grants",
+        Field("pairing_id", "integer", notnull=True),
+        Field("discord_role_id", "string", length=255, notnull=True),
+        Field("platform", "string", length=50, notnull=True, default="discord"),
+        Field("platform_user_id", "string", length=255, notnull=True),
+        Field("granted_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_calendar_sync_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Define `calendar_events` (legacy, read/write subset) + `calendar_event_discord_syncs`.
+
+    **`calendar_events` is NOT owned by this binding** -- it's a
+    legacy table the calendar app bundle writes (config/postgres/migrations/
+    024_add_event_ticketing.sql has the full column list; schema predates
+    this port's numbered migration set and is intentionally left alone here). This function
+    maps only the subset `event_discord_sync_service.py` actually reads/
+    writes: the full Discord-payload field set (title/description/
+    event_date/end_date/timezone/location/status/community_id) plus the
+    three legacy sync-state columns (`discord_event_id`/`sync_status`/
+    `sync_error`) `EventInfo` already documents as existing. `migrate=False`
+    in production for this half -- hub-api never alters this table's shape.
+
+    `calendar_event_discord_syncs` IS owned by this group (migration
+    0039_event_sync_enabled) -- the per-`(event_id, pairing_id)` sync-state
+    table multi-guild push needs (`calendar_events.discord_event_id` is a
+    single column; one event can be live-pushed to N guilds). Idempotent
+    per-DAL-instance guard, same pattern as every other `bind_*` in this file.
+    """
+    if "calendar_event_discord_syncs" in dal.tables:
+        return
+
+    dal.define_table(
+        "calendar_events",
+        Field("community_id", "integer", notnull=True),
+        Field("title", "string", length=255, notnull=True),
+        Field("description", "text"),
+        Field("event_date", "datetime", notnull=True),
+        Field("end_date", "datetime"),
+        Field("timezone", "string", length=100),
+        Field("location", "text"),
+        Field("status", "string", length=20, notnull=True),
+        Field("discord_event_id", "string", length=255),
+        Field("sync_status", "string", length=20, notnull=True, default="pending"),
+        Field("sync_error", "text"),
+        Field("last_sync_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+    dal.define_table(
+        "calendar_event_discord_syncs",
+        Field("event_id", "integer", notnull=True),
+        Field("pairing_id", "integer", notnull=True),
+        Field("discord_guild_id", "string", length=255, notnull=True),
+        Field("discord_event_id", "string", length=255),
+        Field("sync_status", "string", length=20, notnull=True, default="pending"),
+        Field("sync_error", "text"),
+        Field("last_sync_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_stream_keys_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the stream-key/destination tables (svc-streaming `streaming_configs` + 0077).
+
+    `streaming_configs` is svc-streaming's table (legacy SQL 079/103) plus the 0077 key-hash
+    columns; `streaming_destinations` is hub-api-owned (0077); `streaming_sessions` is read-only
+    here (status). Idempotent per-DAL via the `streaming_destinations` guard.
+    """
+    if "streaming_destinations" in dal.tables:
+        return
+    if "streaming_configs" not in dal.tables:
+        dal.define_table(
+            "streaming_configs",
+            Field("community_id", "integer", notnull=True, unique=True),
+            Field("source_url", "string", length=1024, notnull=True),
+            Field("source_type", "string", length=20, notnull=True, default="rtmp"),
+            Field("enabled", "boolean", notnull=True, default=True),
+            Field("record_enabled", "boolean", notnull=True, default=False),
+            Field("transcode_enabled", "boolean", notnull=True, default=False),
+            Field("transcode_bitrate_kbps", "integer", notnull=True, default=4000),
+            Field("video_codec", "string", length=8, notnull=True, default="h264"),
+            Field("audio_codec", "string", length=8, notnull=True, default="copy"),
+            Field("stream_key_hash", "string", length=64),
+            Field("stream_key_fingerprint", "string", length=8),
+            Field("stream_key_rotated_at", "datetime"),
+            Field("created_at", "datetime"),
+            Field("updated_at", "datetime"),
+            migrate=migrate,
+        )
+    if "streaming_sessions" not in dal.tables:
+        dal.define_table(
+            "streaming_sessions",
+            Field("config_id", "integer", notnull=True),
+            Field("pid", "integer"),
+            Field("status", "string", length=20, notnull=True, default="stopped"),
+            Field("transcode_applied", "boolean", notnull=True, default=False),
+            Field("fallback_reason", "string", length=100),
+            Field("started_at", "datetime"),
+            Field("ended_at", "datetime"),
+            Field("created_at", "datetime"),
+            migrate=migrate,
+        )
+    dal.define_table(
+        "streaming_destinations",
+        Field("public_id", "string", length=36, notnull=True, unique=True),
+        Field("config_id", "integer", notnull=True),
+        Field("platform", "string", length=20, notnull=True),
+        Field("display_url", "string", length=300, notnull=True),
+        Field("rtmp_url_enc", "text", notnull=True),
+        Field("stream_key_enc", "text", notnull=True),
+        Field("max_resolution", "string", length=8, notnull=True, default="1080p"),
+        Field("video_codec", "string", length=8, notnull=True, default="h264"),
+        Field("enabled", "boolean", notnull=True, default=True),
+        Field("force_cut", "boolean", notnull=True, default=False),
+        # alembic 0146: 1 = legacy platform-key seal, 2 = tenant stream-relay envelope.
+        Field("seal_format", "integer", notnull=True, default=1),
+        Field("dek_version", "integer"),
+        Field("platform_code", "integer"),
+        Field("last_result_code", "integer"),
+        Field("last_checked_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_dsar_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the DSAR inbox tables (`dsar_requests`, `dsar_request_events`; alembic 0121).
+
+    Idempotent. Composes `bind_admin_privacy_tables()` (hub_users/tenants-adjacent tables the
+    `act` endpoint's reused export/erase/do-not-sell logic reads). Ciphertext (vault-sealed) and
+    hash columns are base64/hex TEXT (the repo's field-encryption convention) so they behave
+    identically on the sqlite test backend and Postgres. Timestamps are timezone-aware in Postgres
+    (TIMESTAMPTZ).
+    """
+    bind_admin_privacy_tables(dal, migrate=migrate)
+    if "dsar_requests" in dal.tables:
+        _bind_dsar_mail_outbox(dal, migrate=migrate)
+        return
+    dal.define_table(
+        "dsar_requests",
+        Field("public_id", "string", length=36, notnull=True, unique=True),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_id", "integer"),
+        Field("request_type", "integer", notnull=True),
+        Field("status", "integer", notnull=True),
+        Field("regime", "integer", notnull=True),
+        Field("source", "integer", notnull=True),
+        Field("requested_at", "datetime", notnull=True),
+        Field("verified_at", "datetime"),
+        Field("due_at", "datetime"),
+        Field("extended_until", "datetime"),
+        Field("extension_reason", "text"),
+        Field("completed_at", "datetime"),
+        Field("expires_at", "datetime"),
+        Field("assignee_user_id", "integer"),
+        Field("subject_user_id", "integer"),
+        Field("response_notes", "text"),
+        Field("contact_email_enc", "text"),
+        Field("contact_email_hash", "string", length=64),
+        Field("message_enc", "text"),
+        Field("pending_message_enc", "text"),
+        Field("pending_regime", "integer"),
+        Field("pending_token_hash", "string", length=64),
+        Field("contact_purged_at", "datetime"),
+        Field("verification_token_hash", "string", length=64),
+        Field("verification_expires_at", "datetime"),
+        Field("verification_sent_at", "datetime"),
+        Field("created_at", "datetime"),
+        Field("updated_at", "datetime"),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "dsar_request_events",
+        Field("public_id", "string", length=36, notnull=True, unique=True),
+        Field("tenant_id", "integer", notnull=True),
+        Field("request_id", "integer", notnull=True),
+        Field("event_type", "integer", notnull=True),
+        Field("actor_kind", "integer", notnull=True),
+        Field("actor_user_id", "integer"),
+        Field("from_status", "integer"),
+        Field("to_status", "integer"),
+        Field("detail", "json"),
+        Field("created_at", "datetime"),
+        migrate=migrate,
+    )
+    _bind_dsar_mail_outbox(dal, migrate=migrate)
+
+
+def _bind_dsar_mail_outbox(dal: Any, *, migrate: bool) -> None:
+    """Bind `dsar_mail_outbox` (alembic 0123): durable queue of verification mails to send."""
+    if "dsar_mail_outbox" in dal.tables:
+        return
+    dal.define_table(
+        "dsar_mail_outbox",
+        Field("public_id", "string", length=36, notnull=True, unique=True),
+        Field("tenant_id", "integer", notnull=True),
+        Field("request_id", "integer", notnull=True),
+        Field("tenant_slug", "string", length=63, notnull=True),
+        Field("kind", "integer", notnull=True),
+        Field("token_enc", "text"),
+        Field("status", "integer", notnull=True),
+        Field("attempts", "integer", notnull=True),
+        Field("next_attempt_at", "datetime", notnull=True),
+        Field("claimed_until", "datetime"),
+        Field("lease_token", "string", length=36),
+        Field("last_reason", "string", length=40),
+        Field("created_at", "datetime", notnull=True),
+        Field("completed_at", "datetime"),
+        migrate=migrate,
+    )
+
+
+def bind_community_tier_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind the community-tier ledger + pool cache (alembic 0126). Idempotent.
+
+    `community_tier_allocations`: at most one active (`released_at` NULL) row per community.
+    `tenant_license_pools`: last observed team-axis pool limit per (tenant, tier). Enum columns
+    are integer codes (see `services/community_tier_service.py`); timestamps are TIMESTAMPTZ in
+    Postgres. Also binds `communities` (idempotent) because the service writes its denormalized
+    `license_tier`/`is_premium` copies in the same transaction.
+    """
+    if "community_tier_allocations" in dal.tables:
+        return
+    if "communities" not in dal.tables:
+        bind_auth_tables(dal, migrate=migrate)
+    dal.define_table(
+        "community_tier_allocations",
+        Field("public_id", "string", length=36, notnull=True, unique=True),
+        Field("tenant_id", "integer", notnull=True),
+        Field("community_id", "integer", notnull=True),
+        Field("tier_code", "integer", notnull=True),
+        Field("source_code", "integer", notnull=True),
+        Field("allocated_by", "integer"),
+        Field("allocated_at", "datetime", notnull=True),
+        Field("released_at", "datetime"),
+        Field("released_by", "integer"),
+        Field("release_reason_code", "integer"),
+        Field("last_active_at", "datetime", notnull=True),
+        Field("created_at", "datetime", notnull=True),
+        Field("updated_at", "datetime", notnull=True),
+        migrate=migrate,
+    )
+    dal.define_table(
+        "tenant_license_pools",
+        Field("tenant_id", "integer", notnull=True),
+        Field("axis_code", "integer", notnull=True),
+        Field("tier_code", "integer", notnull=True),
+        Field("limit_count", "integer"),
+        Field("observed_at", "datetime", notnull=True),
+        Field("source_code", "integer", notnull=True),
+        Field("set_by", "integer"),
+        migrate=migrate,
+    )
+
+
+def bind_tenant_license_key_tables(dal: Any, *, migrate: bool = False) -> None:
+    """Bind `tenant_license_keys` (alembic 0127): one sealed license key per tenant. Idempotent.
+
+    Only `services/tenant_license_service.py` touches this table; `license_key_sealed` is the
+    vault's opaque ciphertext and is never selected into a response DTO.
+    """
+    if "tenant_license_keys" in dal.tables:
+        return
+    dal.define_table(
+        "tenant_license_keys",
+        Field("tenant_id", "integer", notnull=True, unique=True),
+        Field("license_key_sealed", "text", notnull=True),
+        Field("seal_version", "integer", notnull=True, default=1),
+        Field("license_key_fingerprint", "string", length=16, notnull=True),
+        Field("license_key_set_at", "datetime", notnull=True),
+        Field("license_key_set_by", "integer"),
         migrate=migrate,
     )

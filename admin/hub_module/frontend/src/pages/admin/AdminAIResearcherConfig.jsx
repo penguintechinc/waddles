@@ -2,13 +2,18 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
+import { TIER } from '../../services/communityTierConstants';
 
 const AI_PROVIDERS = [
   { id: 'ollama', name: 'Ollama', tier: 'free' },
+  { id: 'waddleai', name: 'WaddleAI', tier: 'free' },
   { id: 'openai', name: 'OpenAI', tier: 'premium' },
   { id: 'anthropic', name: 'Anthropic', tier: 'premium' },
   { id: 'gemini', name: 'Google Gemini', tier: 'premium' },
 ];
+
+/** Providers a Free community may point a custom endpoint at (mirrors the server rule; UX hint only). */
+const FREE_CUSTOM_ENDPOINT_PROVIDERS = ['ollama', 'waddleai'];
 
 const RESPONSE_DESTINATIONS = [
   { id: 'same_chat', name: 'Same Chat Channel', description: 'Send responses in the same channel' },
@@ -41,13 +46,17 @@ const BLOCKED_TOPICS = [
 
 function AdminAIResearcherConfig() {
   const { communityId } = useParams();
-  const { user } = useAuth();
+  const { communityTier } = useAuth();
   const [config, setConfig] = useState(null);
   const [availableModels, setAvailableModels] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState(null);
-  const isPremium = user?.isPremium || false;
+  // UX hints only: the server's tier gates (ai_routing/router.py) are authoritative. Free may use a
+  // custom endpoint only for Ollama or WaddleAI; Premium adds BYOK for OpenAI, Gemini, Anthropic.
+  // Bot detection needs Premium.
+  const tier = communityTier(communityId);
+  const isPremium = tier >= TIER.premium;
 
   useEffect(() => {
     fetchConfig();
@@ -207,10 +216,11 @@ function AdminAIResearcherConfig() {
           <h2 className="text-lg font-semibold text-sky-100 mb-4">AI Provider</h2>
           <div className="grid md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-airesearcher-config-ai-provider" className="block text-sm font-medium text-navy-300 mb-2">
                 AI Provider
               </label>
               <select
+                id="admin-airesearcher-config-ai-provider"
                 value={config.aiProvider}
                 onChange={(e) => updateConfig('aiProvider', e.target.value)}
                 className="w-full px-4 py-2 bg-navy-800 border border-navy-600 rounded-lg text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
@@ -219,22 +229,23 @@ function AdminAIResearcherConfig() {
                   const isLocked = provider.tier === 'premium' && !isPremium;
                   return (
                     <option key={provider.id} value={provider.id} disabled={isLocked}>
-                      {provider.name} {isLocked ? '(Premium)' : ''}
+                      {provider.name} {isLocked ? '(Requires Premium)' : ''}
                     </option>
                   );
                 })}
               </select>
               {!isPremium && (
                 <p className="text-xs text-navy-500 mt-1">
-                  Upgrade to Premium for access to all AI providers
+                  Free communities can use Ollama or WaddleAI. OpenAI, Gemini and Anthropic (bring your own key) require Premium
                 </p>
               )}
             </div>
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-airesearcher-config-ai-model" className="block text-sm font-medium text-navy-300 mb-2">
                 AI Model
               </label>
               <select
+                id="admin-airesearcher-config-ai-model"
                 value={config.aiModel}
                 onChange={(e) => updateConfig('aiModel', e.target.value)}
                 className="w-full px-4 py-2 bg-navy-800 border border-navy-600 rounded-lg text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
@@ -254,7 +265,7 @@ function AdminAIResearcherConfig() {
         </div>
 
         {/* Custom Endpoint (Premium Only) */}
-        {isPremium && config.customEndpoint !== null && (
+        {(isPremium || FREE_CUSTOM_ENDPOINT_PROVIDERS.includes(config.aiProvider)) && config.customEndpoint !== null && (
           <div className="card p-6 border-sky-500/30">
             <div className="flex items-center gap-2 mb-4">
               <h2 className="text-lg font-semibold text-sky-100">Custom AI Endpoint</h2>
@@ -281,10 +292,11 @@ function AdminAIResearcherConfig() {
               {config.customEndpoint?.enabled && (
                 <>
                   <div>
-                    <label className="block text-sm font-medium text-navy-300 mb-2">
+                    <label htmlFor="admin-airesearcher-config-endpoint-url" className="block text-sm font-medium text-navy-300 mb-2">
                       Endpoint URL
                     </label>
                     <input
+                      id="admin-airesearcher-config-endpoint-url"
                       type="url"
                       value={config.customEndpoint?.url || ''}
                       onChange={(e) => updateConfig('customEndpoint', {
@@ -296,10 +308,11 @@ function AdminAIResearcherConfig() {
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-navy-300 mb-2">
+                    <label htmlFor="admin-airesearcher-config-api-key" className="block text-sm font-medium text-navy-300 mb-2">
                       API Key
                     </label>
                     <input
+                      id="admin-airesearcher-config-api-key"
                       type="password"
                       value={config.customEndpoint?.apiKey || ''}
                       onChange={(e) => updateConfig('customEndpoint', {
@@ -356,10 +369,11 @@ function AdminAIResearcherConfig() {
           <h2 className="text-lg font-semibold text-sky-100 mb-4">Rate Limits</h2>
           <div className="grid md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-airesearcher-config-per-user-per-hour" className="block text-sm font-medium text-navy-300 mb-2">
                 Per User (per hour)
               </label>
               <input
+                id="admin-airesearcher-config-per-user-per-hour"
                 type="number"
                 min="1"
                 max="100"
@@ -372,10 +386,11 @@ function AdminAIResearcherConfig() {
               </p>
             </div>
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-airesearcher-config-per-community-per-hour" className="block text-sm font-medium text-navy-300 mb-2">
                 Per Community (per hour)
               </label>
               <input
+                id="admin-airesearcher-config-per-community-per-hour"
                 type="number"
                 min="10"
                 max="1000"
@@ -431,6 +446,7 @@ function AdminAIResearcherConfig() {
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-semibold text-sky-100">Weekly Summary</h2>
             <input
+              aria-label="Weekly Summary"
               type="checkbox"
               checked={config.weeklySummaryEnabled}
               onChange={(e) => updateConfig('weeklySummaryEnabled', e.target.checked)}
@@ -440,10 +456,11 @@ function AdminAIResearcherConfig() {
           {config.weeklySummaryEnabled && (
             <div className="grid md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-navy-300 mb-2">
+                <label htmlFor="admin-airesearcher-config-day-of-week" className="block text-sm font-medium text-navy-300 mb-2">
                   Day of Week
                 </label>
                 <select
+                  id="admin-airesearcher-config-day-of-week"
                   value={config.weeklySummaryDay}
                   onChange={(e) => updateConfig('weeklySummaryDay', parseInt(e.target.value))}
                   className="w-full px-4 py-2 bg-navy-800 border border-navy-600 rounded-lg text-sky-100 focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
@@ -454,10 +471,11 @@ function AdminAIResearcherConfig() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-navy-300 mb-2">
+                <label htmlFor="admin-airesearcher-config-hour-0-23" className="block text-sm font-medium text-navy-300 mb-2">
                   Hour (0-23)
                 </label>
                 <input
+                  id="admin-airesearcher-config-hour-0-23"
                   type="number"
                   min="0"
                   max="23"
@@ -488,6 +506,7 @@ function AdminAIResearcherConfig() {
               )}
             </div>
             <input
+              aria-label="Bot Detection"
               type="checkbox"
               checked={config.botDetectionEnabled}
               onChange={(e) => updateConfig('botDetectionEnabled', e.target.checked)}
@@ -497,15 +516,16 @@ function AdminAIResearcherConfig() {
           </div>
           {!isPremium && (
             <div className="mb-4 p-3 bg-gold-500/10 border border-gold-500/30 rounded-lg text-sm text-gold-300">
-              Upgrade to Premium to enable advanced bot detection
+              Advanced bot detection requires the Premium tier
             </div>
           )}
           {config.botDetectionEnabled && (
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-airesearcher-config-input" className="block text-sm font-medium text-navy-300 mb-2">
                 Confidence Threshold ({config.botConfidenceThreshold}%)
               </label>
               <input
+                id="admin-airesearcher-config-input"
                 type="range"
                 min="50"
                 max="99"
@@ -565,10 +585,11 @@ function AdminAIResearcherConfig() {
         <div className="card p-6">
           <h2 className="text-lg font-semibold text-sky-100 mb-4">Webhook Integration</h2>
           <div>
-            <label className="block text-sm font-medium text-navy-300 mb-2">
+            <label htmlFor="admin-airesearcher-config-webhook-url-optional" className="block text-sm font-medium text-navy-300 mb-2">
               Webhook URL (Optional)
             </label>
             <input
+              id="admin-airesearcher-config-webhook-url-optional"
               type="url"
               value={config.webhookUrl}
               onChange={(e) => updateConfig('webhookUrl', e.target.value)}

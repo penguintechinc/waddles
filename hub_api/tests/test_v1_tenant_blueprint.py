@@ -21,15 +21,19 @@ Fail-first proofs (executed, not narrated):
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from quart import Quart
 from quart_schema import QuartSchema
 
 from blueprints.v1.tenant import tenant_bp
+from services import branding_service
 from tests.conftest import TENANT_SLUG, make_user_token
+from tests.user_ids import row_uuid, uid
 
 OTHER_TENANT_SLUG = "other-tenant"
 
@@ -158,7 +162,13 @@ class TestGetUpdateTenant:
         )
         assert response.status_code == 400
 
-    async def test_update_tenant_logo_and_config_only(self, client: Any) -> None:
+    async def test_update_tenant_logo_and_config_only(
+        self, client: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Branding (logo/theme) is Professional-tier whitelabel -- see
+        # `test_branding_whitelabel.py` for the gate itself; this test is about
+        # the update round-trip, so the entitled path is pinned here.
+        monkeypatch.setattr(branding_service, "feature_enabled", AsyncMock(return_value=True))
         response = await client.put(
             f"/api/v1/tenant/{TENANT_SLUG}",
             headers=_admin_headers(),
@@ -261,61 +271,40 @@ class TestTenantCommunities:
         names = [c["name"] for c in body["communities"]]
         assert names == ["mine"]
 
-
-class TestTenantModules:
-    async def test_get_modules_all_allowed_when_null(self, client: Any) -> None:
-        response = await client.get(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules", headers=_admin_headers()
+    async def test_community_dto_exact_field_set_and_public_id(
+        self, client: Any, tenant_admin_db: Any
+    ) -> None:
+        # regression: community DTO exposes the public_id UUID, nothing extra
+        tenant_row = (
+            tenant_admin_db.dal(tenant_admin_db.dal.tenants.slug == TENANT_SLUG).select().first()
         )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["allModulesAllowed"] is True
-        assert body["modules"] == []
-
-    async def test_update_modules_then_get(self, client: Any, tenant_admin_db: Any) -> None:
-        # int(...) -- see _seed_user()'s comment: pydal insert() returns a
-        # `Reference`, which crashes quart-schema's test-client JSON dump.
-        mod_id = int(
-            tenant_admin_db.dal.hub_modules.insert(
-                name="widgets", display_name="Widgets", is_published=True, category="core"
-            )
+        tenant_admin_db.dal.communities.insert(
+            name="mine", display_name="Mine", tenant_id=tenant_row.id, is_active=True
         )
         tenant_admin_db.dal.commit()
-
-        put_response = await client.put(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules",
-            headers=_admin_headers(),
-            json={"allowedModuleIds": [mod_id]},
+        stored = (
+            tenant_admin_db.dal(tenant_admin_db.dal.communities.name == "mine").select().first()
         )
-        assert put_response.status_code == 200
 
-        get_response = await client.get(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules", headers=_admin_headers()
-        )
-        body = await get_response.get_json()
-        assert body["allModulesAllowed"] is False
-        assert [m["id"] for m in body["modules"]] == [mod_id]
-
-    async def test_update_modules_empty_list_means_none_allowed(self, client: Any) -> None:
-        await client.put(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules",
-            headers=_admin_headers(),
-            json={"allowedModuleIds": []},
-        )
         response = await client.get(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules", headers=_admin_headers()
+            f"/api/v1/tenant/{TENANT_SLUG}/communities", headers=_admin_headers()
         )
         body = await response.get_json()
-        assert body["allModulesAllowed"] is False
-        assert body["modules"] == []
-
-    async def test_update_modules_non_positive_id_is_400(self, client: Any) -> None:
-        response = await client.put(
-            f"/api/v1/tenant/{TENANT_SLUG}/modules",
-            headers=_admin_headers(),
-            json={"allowedModuleIds": [0]},
-        )
-        assert response.status_code == 400
+        assert len(body["communities"]) == 1
+        dto = body["communities"][0]
+        assert set(dto) == {
+            "id",
+            "publicId",
+            "name",
+            "displayName",
+            "memberCount",
+            "isActive",
+            "isPublic",
+            "communityType",
+            "createdAt",
+        }
+        assert dto["publicId"] == str(stored.public_id)
+        assert str(uuid.UUID(dto["publicId"])) == dto["publicId"]
 
 
 class TestTenantAdmins:
@@ -333,7 +322,7 @@ class TestTenantAdmins:
         add_response = await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": user_id, "role": "tenant-admin"},
+            json={"userId": uid(user_id), "role": "tenant-admin"},
         )
         assert add_response.status_code == 200
 
@@ -342,7 +331,7 @@ class TestTenantAdmins:
         )
         body = await list_response.get_json()
         assert len(body["admins"]) == 1
-        assert body["admins"][0]["userId"] == user_id
+        assert body["admins"][0]["userId"] == row_uuid(tenant_admin_db, user_id)
         assert body["admins"][0]["role"] == "tenant-admin"
 
     async def test_add_admin_invalid_role_is_400(self, client: Any, tenant_admin_db: Any) -> None:
@@ -350,7 +339,7 @@ class TestTenantAdmins:
         response = await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": user_id, "role": "not-a-real-role"},
+            json={"userId": uid(user_id), "role": "not-a-real-role"},
         )
         assert response.status_code == 400
 
@@ -358,7 +347,7 @@ class TestTenantAdmins:
         response = await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": 9999, "role": "tenant-admin"},
+            json={"userId": uid(9999), "role": "tenant-admin"},
         )
         assert response.status_code == 404
 
@@ -367,10 +356,10 @@ class TestTenantAdmins:
         await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": user_id, "role": "tenant-admin"},
+            json={"userId": uid(user_id), "role": "tenant-admin"},
         )
         response = await client.delete(
-            f"/api/v1/tenant/{TENANT_SLUG}/admins/{user_id}", headers=_admin_headers()
+            f"/api/v1/tenant/{TENANT_SLUG}/admins/{uid(user_id)}", headers=_admin_headers()
         )
         assert response.status_code == 200
 
@@ -385,12 +374,12 @@ class TestTenantAdmins:
         await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": user_id, "role": "tenant-admin"},
+            json={"userId": uid(user_id), "role": "tenant-admin"},
         )
         second_response = await client.post(
             f"/api/v1/tenant/{TENANT_SLUG}/admins",
             headers=_admin_headers(),
-            json={"userId": user_id, "role": "tenant-owner"},
+            json={"userId": uid(user_id), "role": "tenant-owner"},
         )
         assert second_response.status_code == 200
 
@@ -403,6 +392,6 @@ class TestTenantAdmins:
 
     async def test_remove_admin_not_found_is_404(self, client: Any) -> None:
         response = await client.delete(
-            f"/api/v1/tenant/{TENANT_SLUG}/admins/9999", headers=_admin_headers()
+            f"/api/v1/tenant/{TENANT_SLUG}/admins/{uid(9999)}", headers=_admin_headers()
         )
         assert response.status_code == 404

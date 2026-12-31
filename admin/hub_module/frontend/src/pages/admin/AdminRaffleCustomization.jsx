@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import api from '../../services/api';
+import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
+import { onActivate } from '../../components/ui/a11y';
 import {
   SpeakerWaveIcon,
   ArrowUpTrayIcon,
@@ -238,6 +240,9 @@ function EventCard({ eventDef, customization, onSave, onDelete, onUpload }) {
             </div>
           ) : (
             <div
+              role="button"
+              tabIndex={0}
+              onKeyDown={onActivate(() => fileInputRef.current?.click())}
               className="cursor-pointer"
               onClick={() => fileInputRef.current?.click()}
             >
@@ -249,6 +254,7 @@ function EventCard({ eventDef, customization, onSave, onDelete, onUpload }) {
           )}
         </div>
         <input
+          aria-label="Upload sound file"
           ref={fileInputRef}
           type="file"
           accept=".mp3,.ogg,.wav,audio/mpeg,audio/ogg,audio/wav"
@@ -264,6 +270,7 @@ function EventCard({ eventDef, customization, onSave, onDelete, onUpload }) {
           <span className="text-xs font-medium text-navy-300 uppercase tracking-wider">Message Template</span>
         </div>
         <textarea
+          aria-label="Enter message template"
           value={messageTemplate}
           onChange={(e) => handleTemplateChange(e.target.value)}
           rows={3}
@@ -325,6 +332,7 @@ function AdminRaffleCustomization() {
   const [customizations, setCustomizations] = useState({});
   const [loading, setLoading] = useState(true);
   const [pageMessage, setPageMessage] = useState(null);
+  const [gated, setGated] = useState(false);
 
   useEffect(() => {
     console.log('[AdminRaffleCustomization] Mounting', { communityId });
@@ -342,6 +350,7 @@ function AdminRaffleCustomization() {
         });
       }
     } catch (err) {
+      if (isLicensedFeatureError(err)) setGated(true);
       console.error('[AdminRaffleCustomization] Failed to load', { error: err?.message });
       setPageMessage({ type: 'error', text: 'Failed to load raffle customizations' });
     } finally {
@@ -392,6 +401,10 @@ function AdminRaffleCustomization() {
     } else {
       throw new Error(response.data.error?.message || 'Upload failed');
     }
+  }
+
+  if (gated) {
+    return <UpgradeNotice feature="Raffle customization" />;
   }
 
   if (loading) {

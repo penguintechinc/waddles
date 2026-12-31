@@ -1,0 +1,589 @@
+# hub-api install-pipeline manifest (schema_version 2) for the Discord platform CONNECTOR.
+# NOT the app bundle bundles/python/discord (penguintechinc.waddles.discord-invite) -- this is the
+# connector-tools `kind: service` connector (P6b T2). Cutover flag: waddles.connector-discord
+# (PostHog, default OFF); while OFF the hardcoded svc_ingest Discord path runs unchanged.
+# No secrets here: the bot token is a host-side connection resolved by opaque handle
+# `discord-bot` (see README "Secrets"). Transports (Gateway WS, interactions webhook route +
+# Ed25519 verify) are HOST configuration, not manifest fields.
+schema_version: 2
+app_id: penguintechinc.waddles.discord
+name: Discord Platform Connector (Rust)
+version: 1.0.10
+module: core
+provider: builtin
+author: github:penguintechinc
+language: rust
+artifact: prebuilt
+execution_model: native
+is_default: false
+kind: service
+stages:
+  action:
+    entry: waddle:bundle/tool-provider#call
+egress:
+  - host: discord.com
+    methods: ["GET"]
+  - host: gateway.discord.gg
+    methods: ["GET"]
+data:
+  tables: []
+limits:
+  timeout_ms: 2000
+  memory_mb: 64
+  egress_rps: 10
+permissions:
+  - id: net.http.fqdn:discord.com
+    justification: "read-only guild + member lookups (GET /guilds/{id}, /guilds/{id}/members/{id}) to derive is_mod/is_broadcaster; the bot token is a secret-ref, never in the component. Sends/deletes/role ops are host-executed templates, not guest http."
+    params:
+      methods: ["GET"]
+  - id: net.http.fqdn:gateway.discord.gg
+    justification: "declares the Gateway WebSocket upgrade host the HOST transport connects to for this connector; the guest never calls it"
+    params:
+      methods: ["GET"]
+  - id: moderation.discord
+    justification: "Kick, ban, unban and timeout members; the guild is the host-bound binding guild and the target is a tokenized host slot, never bundle input"
+  - id: chat.delete:discord
+    justification: "Delete messages in the host-pinned channel (moderation-class)"
+  - id: message.edit:discord
+    justification: "Edit bot messages in the host-pinned channel; body keys are host-restricted"
+  - id: message.reaction:discord
+    justification: "Add reactions in the host-pinned channel"
+  - id: commands.register:discord
+    justification: "The platform reconciler (never an app bundle) bulk-overwrites a guild's slash commands with exactly the hub-api desired set; the application id is a host app-scoped slot and the host re-verifies the payload"
+  - id: interaction.respond:discord
+    justification: "Answer interactions through host-held interaction slots; no credential in the template"
+  - id: chat.send:discord
+    justification: "Post embed-bearing messages in the host-pinned channel (discord.message.embed); body keys are host-restricted"
+  - id: webhook.manage:discord
+    justification: "Create a webhook in the host-pinned channel (discord.webhook.create); the webhook token is a secret the host keeps and never returns"
+  - id: connector.pii.read
+    justification: "gates identity.lookup, used to tokenize the actor to its canonical UUID; first-party core only, dangerous, global-admin-approved (no raw-handle fallback: a failed lookup fails the frame)"
+  - id: platform.log
+    justification: "bounded, PII-free lifecycle and fail-closed warnings (community/op/class only)"
+routes_to: []
+exported_tools:
+  - name: classify_frame
+    access: read
+    risk: normal
+    input_schema:
+      type: object
+      properties:
+        frame:
+          type: object
+      required:
+        - frame
+      additionalProperties: false
+    output_schema:
+      type: object
+  - name: classify_close_code
+    access: read
+    risk: normal
+    input_schema:
+      type: object
+      properties:
+        code:
+          type: integer
+          minimum: 0
+          maximum: 65535
+      required:
+        - code
+      additionalProperties: false
+    output_schema:
+      type: object
+  - name: discord.scheduled_event.create
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        scheduled_start_time:
+          type: string
+          description: RFC 3339 timestamp
+        scheduled_end_time:
+          type: string
+          description: RFC 3339 timestamp
+        location:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+        - name
+        - scheduled_start_time
+        - scheduled_end_time
+        - location
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: event.create
+      origin: none
+      returns:
+      - id
+  - name: discord.scheduled_event.update
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        event_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 1000
+        scheduled_start_time:
+          type: string
+          description: RFC 3339 timestamp
+        scheduled_end_time:
+          type: string
+          description: RFC 3339 timestamp
+        location:
+          type: string
+          minLength: 1
+          maxLength: 100
+      required:
+        - event_id
+        - name
+        - scheduled_start_time
+        - scheduled_end_time
+        - location
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: event.update
+      origin: none
+      returns:
+      - id
+  - name: discord.scheduled_event.cancel
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        event_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+      required:
+        - event_id
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: event.cancel
+      origin: none
+  - name: discord.scheduled_event.delete
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        event_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+      required:
+        - event_id
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: event.delete
+      origin: none
+  - name: discord.member.roles.add
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+        role_key:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      required:
+        - user
+        - role_key
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: role.add
+      user: user
+      user_wire: placeholder
+      text: role_key
+      required:
+      - user
+      - role_key
+      origin: guild_scope
+  - name: discord.member.roles.remove
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+        role_key:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      required:
+        - user
+        - role_key
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: role.remove
+      user: user
+      user_wire: placeholder
+      text: role_key
+      required:
+      - user
+      - role_key
+      origin: guild_scope
+  - name: discord.member.roles.set
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+        role_keys:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            pattern: "^[a-z][a-z0-9_-]{0,31}$"
+      required:
+        - user
+        - role_keys
+      additionalProperties: false
+    output_schema:
+      type: object
+    host_op:
+      platform: discord
+      op: role.set
+      user: user
+      user_wire: placeholder
+      text_list: role_keys
+      required:
+      - user
+      - role_keys
+      origin: guild_scope
+  - name: discord.roles.list
+    access: read
+    risk: normal
+    input_schema:
+      type: object
+      properties: {}
+      additionalProperties: false
+    output_schema:
+      type: object
+      properties:
+        roles:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              assignable:
+                type: boolean
+    host_op:
+      platform: discord
+      op: role.list
+      origin: guild_scope
+      returns:
+      - roles
+  - name: discord.moderation.kick
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+      required:
+        - user
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: mod.kick
+      user: user
+      user_wire: placeholder
+      required:
+      - user
+      origin: guild_scope
+  - name: discord.moderation.unban
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+      required:
+        - user
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: mod.unban
+      user: user
+      user_wire: placeholder
+      required:
+      - user
+      origin: guild_scope
+  - name: discord.moderation.ban
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+        delete_message_seconds:
+          type: integer
+          minimum: 0
+          maximum: 604800
+      required:
+        - user
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: mod.ban
+      user: user
+      user_wire: placeholder
+      text_object:
+        delete_message_seconds: delete_message_seconds
+      required:
+      - user
+      origin: guild_scope
+  - name: discord.moderation.timeout
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+        duration_seconds:
+          type: integer
+          minimum: 1
+          maximum: 2419200
+      required:
+        - user
+        - duration_seconds
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: mod.timeout
+      user: user
+      user_wire: placeholder
+      text_object:
+        duration_seconds: duration_seconds
+      required:
+      - user
+      - duration_seconds
+      origin: guild_scope
+  - name: discord.moderation.untimeout
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        user:
+          type: string
+          format: uuid
+      required:
+        - user
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: mod.timeout
+      user: user
+      user_wire: placeholder
+      text_object:
+        clear: clear
+      required:
+      - user
+      - clear
+      origin: guild_scope
+  - name: discord.message.edit
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        message_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+      required:
+        - message_id
+        - content
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: message.edit
+      message_id: message_id
+      text: content
+      required:
+      - message_id
+      - content
+      origin: channel
+  - name: discord.message.react
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        message_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+        emoji:
+          type: string
+          minLength: 1
+          maxLength: 64
+      required:
+        - message_id
+        - emoji
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: reaction.add
+      message_id: message_id
+      text: emoji
+      required:
+      - message_id
+      - emoji
+      origin: channel
+  - name: discord.message.delete
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        message_id:
+          type: string
+          pattern: "^[0-9]{1,20}$"
+      required:
+        - message_id
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: chat.delete
+      message_id: message_id
+      required:
+      - message_id
+      origin: channel
+  - name: discord.message.embed
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        embeds:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            type: object
+      required:
+        - embeds
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: message.embed
+      text_object:
+        content: content
+        embeds: embeds
+      required:
+      - embeds
+      origin: channel
+      returns:
+      - id
+  - name: discord.webhook.create
+    access: write
+    risk: dangerous
+    input_schema:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+      required:
+        - name
+      additionalProperties: false
+    output_schema:
+      type: object
+    required_scope: community:moderate
+    host_op:
+      platform: discord
+      op: webhook.create
+      text: name
+      required:
+      - name
+      origin: channel
+      returns:
+      - id

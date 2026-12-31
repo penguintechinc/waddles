@@ -1,0 +1,510 @@
+# feature/e2e-helm-rust-dataplane -- Rust svc-process (core/svc_process) Deployment,
+# (the legacy Python svc-process template was removed). Gated on
+# the top-level pipeline.rustDataPlane.enabled flag (default false) plus this stage's own
+# .enabled sub-flag. See templates/svc-ingest-rust.yaml's header for the full `-rust`
+# resource-naming-vs-shared-image-tag rationale (identical here) -- not repeated per file.
+#
+# fix/svc-process-host-api-wiring-alpha -- core/svc_process/src/config.rs HAS
+# HOST_API_PORT/HOST_API_SERVER_CERT_FILE/HOST_API_SERVER_KEY_FILE/HOST_API_CLIENT_CA_FILE
+# fields and src/host_api.rs (~2.1k lines) implements the host-API server, wired the same way
+# templates/svc-action-rust.yaml's server-role host-API env/volume is --
+# bundleExecutor.stages must include svc-process-rust:8301
+# for the ping-bundle e2e proof, since PROCESS_BUNDLE_* above is
+# what drives the `load`/`invoke` calls this connection carries. CACHE_HOST/CACHE_PORT are
+# wired explicitly below (not envFrom'd): the shared ConfigMap carries no cache host/port.
+{{- if and .Values.pipeline.rustDataPlane.enabled .Values.pipeline.rustDataPlane.svcProcess.enabled }}
+{{- if and (not .Values.pipeline.rustDataPlane.egressClusterCidrDenylist) (ne .Values.global.deploymentTier "alpha") (ne .Values.global.deploymentTier "local") }}
+{{- fail (printf "pipeline.rustDataPlane.egressClusterCidrDenylist is REQUIRED when global.deploymentTier=%q (outside alpha/local): set this cluster's pod, Service and node CIDRs -- the Rust stage's CliConfig::validate hard-fails startup on an empty list" .Values.global.deploymentTier) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-svc-process-rust
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: svc-process-rust
+spec:
+  {{- if not (include "waddlebot.hpaManaged" (dict "root" $ "key" "svcProcessRust")) }}
+  replicas: {{ .Values.pipeline.rustDataPlane.svcProcess.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "waddlebot.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: svc-process-rust
+  template:
+    metadata:
+      annotations:
+        # fix/cert-regen-on-identity-change -- rolls every pod when the desired
+        # host-api-tls identity/SANs change, even though the Secret object itself is
+        # reused by name when kept (see templates/host-api-tls-secret.yaml's policy
+        # comment); derived from identity+SANs only, never key material.
+        {{- if eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true" }}
+        checksum/host-api-tls: {{ include "waddlebot.hostApiTlsPodChecksum" . | quote }}
+        {{- end }}
+        # fix/valkey-cert-rollout-and-migrate-wait -- see templates/infrastructure/
+        # redis.yaml's identical annotation comment; rolls this client pod in lockstep
+        # with the Valkey server on any identity/SAN change.
+        # regression: valkey cert regenerated but server pod not rolled; clients BadSignature (alpha 2026-10-02)
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        checksum/valkey-tls: {{ include "waddlebot.valkeyTlsPodChecksum" . | quote }}
+        {{- end }}
+      labels:
+        {{- include "waddlebot.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: svc-process-rust
+        {{- if (.Values.pipeline.rustDataPlane.svcProcess.translateBackend).enabled }}
+        waddles.penguintech.io/libretranslate-client: "true"
+        waddles.penguintech.io/ollama-client: "true"
+        {{- end }}
+    spec:
+      {{- include "waddlebot.terminationGracePeriod" $ | nindent 6 }}
+      # Dedicated identity (feature/eddsa-machine-jwt, security review HIGH
+      # finding) -- distinguishes this deployment's pods from every other
+      # workload in the namespace for `flask_core.service_jwt`'s TokenReview
+      # bootstrap; see templates/service-jwt-rbac.yaml. Shared with the
+      # Python svc-process Deployment above -- both are the same logical
+      # caller identity, never both running against hub-api at once in a
+      # given environment.
+      serviceAccountName: svc-process
+      {{- include "waddlebot.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # fix/chart-fresh-install-hooks (alpha 2026-10-01) -- waits on hub-api's own
+      # /ready instead of re-running migrations per-pod (see _helpers.tpl).
+      initContainers:
+      {{- include "waddlebot.waitForHubApiInitContainer" . | nindent 6 }}
+      containers:
+      - name: svc-process-rust
+        image: "{{ include "waddlebot.legacyModuleImage" (dict "root" . "module" (.Values.pipeline.rustDataPlane.svcProcess.imageRepository | default "svc-process")) }}"
+        # Values-driven (.Values.global.imagePullPolicy, default IfNotPresent). Deploys carry
+        # a unique per-deploy global.imageTag, so a stale same-tag node cache can no longer
+        # occur -- the old hardcoded Always was unnecessary and fatal for locally-loaded
+        # images (kind e2e, alpha local builds: Always forces a registry pull the node cannot
+        # satisfy, so the pod never becomes Ready). Set global.imagePullPolicy=Always per-env
+        # only when deploying a mutable tag.
+        imagePullPolicy: {{ .Values.global.imagePullPolicy | default "IfNotPresent" }}
+        {{- include "waddlebot.preStop" $ | nindent 8 }}
+        # Pinned to the Rust image's own `appuser` (uid 10001, core/svc_process/
+        # Dockerfile.rust), not the chart-wide .Values.securityContext (uid 1000) the
+        # Python placeholder templates use -- same pattern as templates/svc-streaming.yaml.
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        ports:
+        - name: http
+          containerPort: {{ .Values.pipeline.rustDataPlane.svcProcess.port }}
+          protocol: TCP
+        - name: metrics
+          containerPort: {{ .Values.pipeline.rustDataPlane.svcProcess.metricsPort }}
+          protocol: TCP
+        - name: host-api
+          containerPort: {{ .Values.pipeline.rustDataPlane.svcProcess.hostApiPort }}
+          protocol: TCP
+        envFrom:
+        - configMapRef:
+            name: {{ include "waddlebot.fullname" . }}-config
+        - secretRef:
+            name: {{ include "waddlebot.fullname" . }}-secrets
+        # feature/alpha-localized-posthog -- POSTHOG_KEY for
+        # penguin_licensing::LicenseConfig::from_env's flag_enabled() calls
+        # (core/svc_process/src/license.rs), auto-provisioned by
+        # templates/infrastructure/posthog/bootstrap.yaml. optional: true --
+        # safe before the bootstrap Job runs or when posthog.enabled=false.
+        - secretRef:
+            name: {{ .Values.posthog.bootstrap.secretName | default "posthog-bootstrap-secret" }}
+            optional: true
+        env:
+        {{- include "waddlebot.posthog.licenseKeyEnv" (dict "root" $ "name" "POSTHOG_KEY") | nindent 8 }}
+        {{- include "waddlebot.otel.env" (dict "root" $ "service" "svc-process-rust") | nindent 8 }}
+        # H-1/H-3 -- this workload's OWN least-privilege database identity (role waddles_svc_process;
+        # config/postgres/service-roles.yaml). Overrides the envFrom block above; the database
+        # owner/superuser credential is NOT in waddlebot-secrets any more.
+{{- include "waddlebot.dbEnv" (dict "root" . "role" "waddles_svc_process") | nindent 8 }}
+        # Live per-community bundle config is read straight from the read-only replica (issue
+        # #1306), column-scoped under the SAME role (alembic 0107); hub-api is not on this path.
+        # Rendered only with infrastructure.postgresql.readReplicas.host; unset -> the stage uses
+        # DATABASE_URL above (primary) and logs a WARN. Kill switch (PostHog, opt-out):
+        # waddles.disable-db-bundle-config-reads ON = legacy hub-api gRPC path.
+{{- include "waddlebot.dbReplicaEnv" (dict "root" . "role" "waddles_svc_process") | nindent 8 }}
+{{- include "waddlebot.transitTls.clientEnv" . | nindent 8 }}
+        {{- include "waddlebot.rustOtelEnv" (dict "root" $ "service" "svc-process") | nindent 8 }}
+        - name: MODULE_PORT
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.port | quote }}
+        - name: METRICS_PORT
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.metricsPort | quote }}
+        - name: HOST_API_PORT
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.hostApiPort | quote }}
+        # fix/executor-link-heartbeat (alpha 2026-10-02 incident): how often
+        # this stage pings each connected executor session -- see
+        # `core/svc_process/src/host_api.rs`.
+        - name: HEARTBEAT_INTERVAL_MS
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.heartbeatIntervalMs | default 5000 | quote }}
+        # regression: readiness gated on executor connection deadlocked
+        # rollouts (alpha 2026-10-02) -- NO LONGER wired into `/healthz`/
+        # `/health` (a svc-bundles-executor dials this service through its
+        # ClusterIP Service, which only routes to Ready pods, so gating
+        # readiness/liveness on executor presence deadlocked rollouts). Now
+        # only the threshold for the periodic zero-executor ERROR log
+        # (`crate::host_api::run_zero_executor_watchdog`).
+        - name: EXECUTOR_GRACE_SECONDS
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.executorGraceSeconds | default 60 | quote }}
+        # Executor language partition table (compiled|scripted -> languages), rendered from
+        # bundleExecutor.languageClasses so the stages and the executor pools cannot drift. Read by
+        # bundle_active_set::partition (core/bundle_active_set); malformed => the stage refuses to start.
+        # Bounded per-app drain concurrency (latency suspect #4): entries with different ordering keys
+        # overlap, one key never does. 1 = the old serial loop. Read by bundle_active_set::concurrent.
+        - name: APP_DRAIN_CONCURRENCY
+          value: {{ .Values.pipeline.rustDataPlane.drainConcurrency | default 4 | quote }}
+        - name: APP_DRAIN_ORDERING
+          value: {{ .Values.pipeline.rustDataPlane.drainOrdering | default "scope" | quote }}
+        - name: EXECUTOR_LANGUAGE_CLASSES
+          value: {{ include "waddlebot.executorLanguageClassSpec" . | quote }}
+        # Security review fix (PR #468, MEDIUM): the bundle `http` egress guard's
+        # cluster-CIDR denylist and instance-wide private-IP policy
+        # (bundle_host_http::egress::{ClusterCidrDenylist,InstanceEgressPolicy}) -- shared
+        # across every Rust data-plane stage so pod/Service/node ranges are declared once.
+        # DEPLOYMENT_TIER itself comes from the shared ConfigMap (envFrom above,
+        # global.deploymentTier) -- CliConfig::validate hard-fails startup if this list is
+        # empty outside alpha/local. See values.yaml's own comment on this key for the
+        # "OVERRIDE REQUIRED in beta/gamma/production" note.
+        - name: EGRESS_CLUSTER_CIDR_DENYLIST
+          value: {{ .Values.pipeline.rustDataPlane.egressClusterCidrDenylist | join "," | quote }}
+        - name: INSTANCE_EGRESS_ALLOW_PRIVATE_IP
+          value: {{ .Values.pipeline.rustDataPlane.instanceEgressAllowPrivateIp | quote }}
+        {{- if eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true" }}
+        {{- include "waddlebot.hostApiTlsServerEnv" . | nindent 8 }}
+        {{- end }}
+        - name: HUB_API_URL
+          value: {{ include "waddlebot.hubApiBaseUrl" . | quote }}
+        # F3 -- internal CA (secretKeyRef) + plaintext refusal for every internal HTTP client in this pod.
+        {{- include "waddlebot.transitCaEnv" . | nindent 8 }}
+        # feature/hub-grpc-env-wiring (closes #569's startup seam) -- core/hub_client::
+        # HubClient needs hub-api's internal gRPC endpoint (TLS mandatory, see
+        # hub_api/grpc_internal/server.py) and its machine-JWT bootstrap endpoint
+        # (the same gRPC address: ServiceAuthService.MintServiceToken, TLS 1.3 + pinned CA). Both
+        # default to hub-api's own in-cluster Service, computed here rather than
+        # requiring a per-environment override (see values.yaml's own comment on this
+        # key, incl. the KNOWN GAP note on hub-api's TLS wiring + hub_client's CA trust).
+        - name: HUB_API_GRPC_ENDPOINT
+          value: {{ .Values.pipeline.rustDataPlane.hubApiGrpcEndpoint | default (printf "https://%s:%v" (include "waddlebot.hubApiGrpcHost" .) .Values.pipeline.hubApi.grpcPort) | quote }}
+        - name: SERVICE_JWT_TOKEN_ENDPOINT
+          value: {{ .Values.pipeline.rustDataPlane.serviceJwtTokenEndpoint | default (printf "https://%s:%v" (include "waddlebot.hubApiGrpcHost" .) .Values.pipeline.hubApi.grpcPort) | quote }}
+        # Matches the audience-scoped projected token this pod already mounts via
+        # waddlebot.serviceJwtBootstrapVolume(Mount) below -- NOT the generic default
+        # k8s SA token path (wrong audience, hub-api's TokenReview call would reject
+        # it with "missing required audience").
+        - name: SERVICE_JWT_SA_TOKEN_PATH
+          value: "/var/run/secrets/waddlebot/service-jwt/service-jwt-bootstrap-token"
+        {{- if eq (include "waddlebot.presentationGrpcEnabled" .) "true" }}
+        # overlay.publish-surface delivery -> svc-presentation's surface gRPC (TLS, CA-only mount).
+        # Default-OFF behind PostHog `waddles.overlay-surfaces` (the owner flips it).
+        {{- include "waddlebot.presentationGrpcClientEnv" . | nindent 8 }}
+        {{- end }}
+        # fix/pii-tokenization-env-override -- plain env off-switch, independent of the
+        # waddles.core.disable-pii-tokenization PostHog kill-switch (unusable in an
+        # environment with no in-cluster PostHog, e.g. alpha). Only rendered when
+        # pipeline.piiTokenization.enabled is false (see values.yaml's own comment);
+        # omitted entirely otherwise, so the default PostHog-gated behavior is unchanged.
+        {{- if not .Values.pipeline.piiTokenization.enabled }}
+        - name: PII_TOKENIZATION_ENABLED
+          value: "false"
+        {{- end }}
+        - name: SERVICE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: SERVICE_API_KEY
+        # Bundle-admin request key (hub-api signs, this stage verifies and consumes
+        # waddles:bundle-admin:requests) -- templates/bundle-admin-request-secret.yaml.
+        - name: BUNDLE_ADMIN_REQUEST_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.bundleAdminRequestSecretName" . }}
+              key: BUNDLE_ADMIN_REQUEST_KEYS
+              optional: true  # absent when the Rust data plane is off; the consumer then logs and stays off
+        # CliConfig reads CACHE_HOST/CACHE_PORT/CACHE_PASSWORD -- not in the shared ConfigMap,
+        # so these are wired explicitly.
+        - name: CACHE_HOST
+          value: {{ .Values.infrastructure.redis.service.name | quote }}
+        - name: CACHE_PORT
+          value: {{ .Values.infrastructure.redis.tls.port | quote }}
+        - name: CACHE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: REDIS_PASSWORD
+        # Bundle object storage (spec 2026-11-06-bundle-object-storage): host-side S3 endpoint +
+        # credentials -- bundles never see these (host-mediated `storage` capability).
+        {{- include "waddlebot.bundleStorage.env" . | nindent 8 }}
+        # Durable audit sink credential (REQUIRED by svc-process whenever BUNDLE_STORAGE_* is set,
+        # outside DEPLOYMENT_TIER=local): the INSERT-only waddles_bundle_storage_audit role's
+        # runtime-generated password, secretKeyRef from <release>-db-credentials ONLY.
+        - name: BUNDLE_STORAGE_AUDIT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.db.credentialsSecretName" . }}
+              key: PW_WADDLES_BUNDLE_STORAGE_AUDIT
+        {{- /* Durable VALKEY_URL override below is TLS-only: fail the render rather than leave the spine on the cache/plaintext envFrom VALKEY_URL. */}}
+        {{- include "waddlebot.assertDurableTls" . }}
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        # fix/valkey-tls-alpha -- overrides the plaintext VALKEY_URL this container would
+        # otherwise inherit via envFrom's secretRef (templates/secrets.yaml) with the
+        # rediss:// TLS listener (see infrastructure/redis.yaml's dual-listener). K8s env
+        # resolution: an explicit `env:` entry always wins over the same name from
+        # `envFrom` regardless of list order. Sourced via secretKeyRef (VALKEY_URL_TLS,
+        # never an inline `value:`) so this entry's field TYPE never flips between
+        # deploys regardless of infrastructure.redis.tls.enabled -- see secrets.yaml's
+        # comment on VALKEY_URL_TLS for why that matters for an in-place upgrade.
+        # VALKEY_PASSWORD is wired explicitly because `penguin_spine::SpineConfig::
+        # validate()`'s security.transport.auth check reads this env var directly -- it
+        # does NOT parse credentials back out of VALKEY_URL. No VALKEY_CA_FILE override:
+        # the mounted CA lands at SpineConfig's own default path
+        # (/etc/waddles/ca/valkey-ca.crt).
+        {{- include "waddlebot.valkeyAcl.durableEnv" (dict "root" . "user" "svc-process" "url" "plain") | nindent 8 }}
+        # bundle-kv rides its OWN dedicated noeviction kv Valkey (valkey-kv): quota counters are
+        # integrity-critical (eviction = quota bypass) and must not share the delivery (durable)
+        # instance. Credential-free URL + password via secretKeyRef from the dedicated
+        # <fullname>-valkey-kv Secret (not the shared envFrom'd one). Kv disabled (local) falls
+        # back to the cache instance. Rust builds the kv conn from these.
+        {{- include "waddlebot.valkeyAcl.kvEnv" (dict "root" . "user" "svc-process") | nindent 8 }}
+        {{- end }}
+        # fix/alpha-deploy-executor-and-failfast -- the legacy single-app selection env
+        # below (PROCESS_APP_ID, PROCESS_INGEST_*, PROCESS_BUNDLE_*) now renders ONLY
+        # when an operator explicitly sets the driving value -- never unconditionally
+        # with an empty string. Default posture (unset): the DB-driven multi-tenant
+        # active-bundle loader further below is the sole bundle-selection path. Empty
+        # (default) previously disabled the spine drain loop/executor load path the
+        # same way, functionally, but left a stale digest/app_id one `helm upgrade` away
+        # from silently winning back if the DB-driven path is ever disabled -- see
+        # values-alpha.yaml's own comment on this change.
+        {{- if .Values.pipeline.rustDataPlane.svcProcess.processAppId }}
+        - name: PROCESS_APP_ID
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processAppId | quote }}
+        {{- end }}
+        {{- if .Values.pipeline.rustDataPlane.svcProcess.processIngestPlatform }}
+        - name: PROCESS_INGEST_PLATFORM
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processIngestPlatform | quote }}
+        {{- end }}
+        {{- if .Values.pipeline.rustDataPlane.svcProcess.processIngestSourceId }}
+        - name: PROCESS_INGEST_SOURCE_ID
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processIngestSourceId | quote }}
+        {{- end }}
+        {{- if .Values.pipeline.rustDataPlane.svcProcess.processBundleDigest }}
+        - name: PROCESS_BUNDLE_DIGEST
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processBundleDigest | quote }}
+        - name: PROCESS_BUNDLE_VERSION
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processBundleVersion | default "1" | quote }}
+        - name: PROCESS_BUNDLE_COMPONENT_KEY
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processBundleComponentKey | default "" | quote }}
+        - name: PROCESS_BUNDLE_SIDECAR_KEY
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.processBundleSidecarKey | default "" | quote }}
+        {{- end }}
+        # DB-driven active-bundle loader (core/svc_process/src/config.rs,
+        # core/bundle_active_set) -- see values.yaml's comment on this block. Reader
+        # host/port/name default to the SAME primary Postgres this pod's DB_* above
+        # already points at (no read replica provisioned yet); DB_READER_PASSWORD comes
+        # from the shared secret (empty by default -- the loader stays disabled until a
+        # real RO-account password is provisioned, see templates/secrets.yaml).
+        {{- if .Values.bundleStorageV2.db.enabled }}
+        # Bundle storage v2 (docs/bundle-storage-v2.md): db/db2/kv host capability connection.
+        # Password from the operator-managed existingSecret only; off by default.
+{{- include "waddlebot.bundleDbEnv" . | nindent 8 }}
+        {{- end }}
+        - name: DB_READER_HOST
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.dbReaderHost | default (include "waddlebot.postgres.readHost" . | default (include "waddlebot.postgres.host" .)) | quote }}
+        # Changelog consumer (watermark + change rows + active-set reads): pinned to the PRIMARY; a lagging replica would make the tracker skip rows below safe_seq.
+        - name: DB_WATERMARK_HOST
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.dbWatermarkHost | default (include "waddlebot.postgres.host" .) | quote }}
+        - name: DB_READER_PORT
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.dbReaderPort | default .Values.infrastructure.postgresql.service.port | quote }}
+        - name: DB_READER_NAME
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.dbReaderName | default .Values.infrastructure.postgresql.database | quote }}
+        # fix/helm-apply-errors -- see templates/svc-action-rust.yaml's identical comment
+        # on this same env var name for the full rationale (identical here): never
+        # switch DB_READER_USER back to valueFrom, a retired chart revision's
+        # valueFrom(waddlebot-bundle-reader/...) for this exact name is why a live
+        # upgrade fails with "env[N].valueFrom: ... may not be specified when value is
+        # not empty" (kubectl's merge-by-name deep-merges the old and new field sets).
+        # feature/bundle-reader-role -- default changed from "svc_process_ro" (never
+        # backed by any migration) to "waddles_bundle_reader" (alembic/versions/
+        # 0032_bundle_reader_role.py), the role name migrations 0025/0028 already
+        # grant SELECT to.
+        - name: DB_READER_USER
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.dbReaderUser | default "waddles_bundle_reader" | quote }}
+        - name: DB_READER_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: DB_READER_PASSWORD
+        # `reputation` host capability (waddles_bundle_reputation): same generated value the
+        # db-migrate hook provisions the role with (secrets.yaml $reputationPassword).
+        - name: BUNDLE_REPUTATION_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: DB_REPUTATION_PASSWORD
+        {{- /* Bundle platform-table capability (spec 2026-11-06-bundle-table-access-grants):
+        EXPLICIT OPT-IN (infrastructure.postgresql.platformTable.enabled, default false -> no env
+        at all, capability fail-closed). Its OWN least-privilege Postgres role
+        (waddles_platform_table, alembic 0079); the password is read by secretKeyRef from
+        <release>-db-credentials ONLY (never the envFrom'd waddlebot-secrets). The capability also
+        stays OFF behind waddles.bundle-platform-table-capability. */}}
+        {{- if (.Values.infrastructure.postgresql.platformTable | default dict).enabled }}
+        - name: BUNDLE_PLATFORM_TABLE_HOST
+          value: {{ .Values.infrastructure.postgresql.service.name | quote }}
+        - name: BUNDLE_PLATFORM_TABLE_PORT
+          value: {{ .Values.infrastructure.postgresql.service.port | quote }}
+        - name: BUNDLE_PLATFORM_TABLE_NAME
+          value: {{ .Values.infrastructure.postgresql.database | quote }}
+        - name: BUNDLE_PLATFORM_TABLE_USER
+          value: "waddles_platform_table"
+        - name: BUNDLE_PLATFORM_TABLE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.db.credentialsSecretName" . }}
+              key: PW_WADDLES_PLATFORM_TABLE
+        {{- end }}
+        {{- /* BUNDLE_SCOPE_TENANT_ID/BUNDLE_SCOPE_COMMUNITY_ID REMOVED (dataplane
+        scale design, multi-tenant change-log consumer -- user requirement: "every
+        svc_process/svc_action pod serves ALL tenants"). This loader now discovers
+        and serves every (tenant_id, community_id) scope in the database itself
+        (bundle_active_set::read_active_set_all); there is no per-pod tenant scope
+        left to configure. */}}
+        - name: BUNDLE_CONFIG_POLL_SECONDS
+          # Incremental change-log poll interval, in whole seconds (floor: 5s,
+          # core/svc_process/src/config.rs CliConfig::bundle_config_poll_interval).
+          # Semantics unchanged from the retired single-tenant watermark loader.
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.bundleConfigPollSeconds | default 300 | quote }}
+        - name: BUNDLE_CONFIG_FULL_RECONCILE_MINUTES
+          # Periodic full active-set reconcile interval, in whole minutes (floor:
+          # 1m) -- bounds the blast radius of any change-log defect to one
+          # interval, independent of the change-log's own correctness.
+          value: {{ .Values.pipeline.rustDataPlane.svcProcess.bundleConfigFullReconcileMinutes | default 15 | quote }}
+        {{- if .Values.pipeline.hubApi.enabled }}
+        # fix/hub-grpc-tls-and-ca-trust (PR #570 review blocker 2) -- the CA that signed
+        # hub-api's internal gRPC server cert, so core/hub_client::HubClient::connect can
+        # verify it (rustls client root store) instead of trusting only system/webpki
+        # roots, which never includes this chart's self-signed/internal CA.
+        {{- include "waddlebot.hubApiGrpcCaEnv" . | nindent 8 }}
+        {{- end }}
+        {{- if (.Values.pipeline.rustDataPlane.svcProcess.translateBackend).enabled }}
+        {{- $tb := .Values.pipeline.rustDataPlane.svcProcess.translateBackend }}
+        {{- if $tb.libretranslateBaseUrl }}
+        - name: LIBRETRANSLATE_BASE_URL
+          value: {{ $tb.libretranslateBaseUrl | quote }}
+        {{- end }}
+        {{- if $tb.translategemmaBaseUrl }}
+        - name: TRANSLATEGEMMA_BASE_URL
+          value: {{ $tb.translategemmaBaseUrl | quote }}
+        {{- end }}
+        - name: TRANSLATEGEMMA_MODEL
+          value: {{ $tb.translategemmaModel | default "translategemma:4b" | quote }}
+        - name: TRANSLATEGEMMA_API_STYLE
+          value: {{ $tb.translategemmaApiStyle | default "ollama" | quote }}
+        - name: LIBRETRANSLATE_TIMEOUT_MS
+          value: {{ $tb.libretranslateTimeoutMs | default 5000 | quote }}
+        - name: TRANSLATEGEMMA_TIMEOUT_MS
+          value: {{ $tb.translategemmaTimeoutMs | default 8000 | quote }}
+        - name: TRANSLATE_MAX_CONCURRENCY
+          value: {{ $tb.maxConcurrency | default 4 | quote }}
+        {{- end }}
+        # feature/alpha-command-flag-envs -- Docker ENV baseline for data-plane feature
+        # flags, keyed `FLAG_<KEY>` (flag key uppercased, `.`/`-` -> `_`), e.g.
+        # `waddles.command-8ball` -> `FLAG_WADDLES_COMMAND_8BALL`. waddle_sdk's
+        # feature_enabled() reads this as the baseline and PostHog overrides it when
+        # connected -- lets alpha run command bundles with posthog.enabled=false. NOT
+        # usable for license-gated flags (Enterprise/Professional entitlements) -- those
+        # resolve against license.penguintech.io only, no env override, by design.
+        {{- if .Values.pipeline.rustDataPlane.svcProcess.extraEnv }}
+        {{- range $key, $value := .Values.pipeline.rustDataPlane.svcProcess.extraEnv }}
+        - name: {{ $key }}
+          value: {{ $value | quote }}
+        {{- end }}
+        {{- end }}
+        {{- include "waddlebot.startupProbe" (dict "root" $ "path" "/health" "port" "http") | nindent 8 }}
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          {{- toYaml .Values.pipeline.rustDataPlane.svcProcess.resources | nindent 10 }}
+        volumeMounts:
+        {{- include "waddlebot.transitTls.caVolumeMount" . | nindent 8 }}
+        - name: tmp
+          mountPath: /tmp
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        {{- include "waddlebot.valkeyTlsCaVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- if eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true" }}
+        {{- include "waddlebot.hostApiTlsVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.pipeline.hubApi.enabled }}
+        {{- include "waddlebot.hubApiGrpcCaVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- include "waddlebot.serviceJwtBootstrapVolumeMount" . | nindent 8 }}
+        {{- if eq (include "waddlebot.presentationGrpcEnabled" .) "true" }}
+        {{- include "waddlebot.presentationGrpcCaVolumeMount" . | nindent 8 }}
+        {{- end }}
+      volumes:
+      {{- include "waddlebot.transitTls.caVolume" . | nindent 6 }}
+      - name: tmp
+        emptyDir: {}
+      {{- include "waddlebot.serviceJwtBootstrapVolume" . | nindent 6 }}
+      {{- if eq (include "waddlebot.presentationGrpcEnabled" .) "true" }}
+      {{- include "waddlebot.presentationGrpcCaVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true" }}
+      {{- include "waddlebot.hostApiTlsVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+      {{- include "waddlebot.valkeyTlsCaVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if .Values.pipeline.hubApi.enabled }}
+      {{- include "waddlebot.hubApiGrpcCaVolume" . | nindent 6 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-svc-process-rust
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: svc-process-rust
+spec:
+  type: ClusterIP
+  ports:
+  - port: {{ .Values.pipeline.rustDataPlane.svcProcess.port }}
+    targetPort: http
+    protocol: TCP
+    name: http
+  - port: {{ .Values.pipeline.rustDataPlane.svcProcess.metricsPort }}
+    targetPort: metrics
+    protocol: TCP
+    name: metrics
+  - port: {{ .Values.pipeline.rustDataPlane.svcProcess.hostApiPort }}
+    targetPort: host-api
+    protocol: TCP
+    name: host-api
+  selector:
+    {{- include "waddlebot.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: svc-process-rust
+# R5 posture: ingress scoped to declared ports, default-deny egress, enforced Tetragon exec allowlist.
+{{- include "waddlebot.workloadPolicies" (dict "root" $ "component" "svc-process-rust" "ports" (list $.Values.pipeline.rustDataPlane.svcProcess.port $.Values.pipeline.rustDataPlane.svcProcess.metricsPort $.Values.pipeline.rustDataPlane.svcProcess.hostApiPort) "runtime" "rust" "binaries" (list "/app/svc-process")) }}
+{{- end }}

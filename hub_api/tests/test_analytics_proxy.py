@@ -5,8 +5,8 @@ get` entirely (no real network I/O in route-level tests) -- which means the
 actual `httpx` call, header construction, and success/failure/timeout
 branching inside `get()` itself is exercised nowhere else. This file closes
 that gap with `httpx.MockTransport` (real `httpx` request/response objects,
-no real socket), mirroring `tests/test_event_calendar_proxy.py`'s own
-pattern for `EventCalendarProxyClient`.
+no real socket), using the same pattern as
+the other proxy-client tests.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _patch_transport(
 ) -> None:
     """Force every `httpx.AsyncClient` built inside `analytics_proxy.py` onto a mock transport.
 
-    Same technique `test_event_calendar_proxy.py::_patch_transport` uses --
+    Same technique the other proxy-client tests use --
     patch the class's own `__init__` for one test (auto-reverted by
     `monkeypatch`) rather than adding a test-only constructor seam to
     production code.
@@ -48,7 +48,7 @@ class TestAnalyticsProxyConfigFromEnv:
         for name in ("ANALYTICS_CORE_API_URL", "SERVICE_API_KEY", "ANALYTICS_PROXY_TIMEOUT_MS"):
             monkeypatch.delenv(name, raising=False)
         cfg = AnalyticsProxyConfig.from_env()
-        assert cfg.base_url == "http://analytics-core:8040"
+        assert cfg.base_url == ""
         assert cfg.timeout_seconds == 10.0
 
     def test_reads_env_overrides(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,4 +173,20 @@ class TestAnalyticsCoreProxyClientGet:
         _patch_transport(monkeypatch, handler)
         client = AnalyticsCoreProxyClient(_CONFIG)
         result = await client.get("/api/v1/analytics/platform/summary")
-        assert result == ProxyResult(ok=False, status_code=502, body=None)
+        assert result == ProxyResult(ok=False, status_code=502, body=None, transport_error=True)
+
+
+@pytest.mark.asyncio
+async def test_unset_base_url_returns_typed_503_and_logs_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """regression: legacy analytics-core deleted -- unset URL is a loud typed 503."""
+    client = AnalyticsCoreProxyClient(
+        AnalyticsProxyConfig(base_url="", api_key="k", timeout_seconds=1.0)
+    )
+    with caplog.at_level("ERROR"):
+        result = await client.get("/api/v1/analytics/platform/summary")
+    assert result.ok is False
+    assert result.status_code == 503
+    assert result.body == {"error": "service_unavailable", "service": "analytics-core"}
+    assert any("analytics_proxy_service_unavailable" in r.message for r in caplog.records)

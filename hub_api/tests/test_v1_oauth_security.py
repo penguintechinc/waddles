@@ -30,10 +30,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from flask_core.tenancy import DEFAULT_TENANT_SLUG
 
 from config import HubAPIConfig
 from services import identity_service, oauth_service
 from services.errors import ApiError
+from services.install_state_binding import bound_state
 
 
 def _cfg() -> HubAPIConfig:
@@ -48,8 +50,7 @@ def _cfg() -> HubAPIConfig:
         db_max_retries=1,
         db_retry_delay=1,
         secret_key="change-me-in-production",
-        jwt_algorithm="HS256",
-        default_tenant_slug="global",
+        default_tenant_slug=DEFAULT_TENANT_SLUG,
         posthog_api_key=None,
         posthog_host="x",
         license_server_url="x",
@@ -89,6 +90,7 @@ class TestIdentityLinkStateIsServerSide:
                 code="irrelevant-attacker-code",
                 state=forged_state,
                 callback_base_url="http://localhost",
+                binding_nonce="n",
             )
         assert exc_info.value.status_code == 400
 
@@ -102,13 +104,14 @@ class TestIdentityLinkStateIsServerSide:
                 code="x",
                 state="0123456789abcdef0123456789abcdef",
                 callback_base_url="http://localhost",
+                binding_nonce="n",
             )
         assert exc_info.value.status_code == 400
 
     async def test_expired_link_state_is_rejected(self, auth_db: Any) -> None:
         """A real, server-issued state past `expires_at` is rejected -- not replayable forever."""
         user_id = _seed_user(auth_db, email="alice@example.com")
-        state = "expired-state-token"
+        state = bound_state("expired-state-token", "n")
         auth_db.dal.hub_oauth_states.insert(
             state=state,
             mode="link",
@@ -127,6 +130,7 @@ class TestIdentityLinkStateIsServerSide:
                 code="x",
                 state=state,
                 callback_base_url="http://localhost",
+                binding_nonce="n",
             )
         assert exc_info.value.status_code == 400
 
@@ -134,7 +138,7 @@ class TestIdentityLinkStateIsServerSide:
         self, auth_db: Any, monkeypatch: Any
     ) -> None:
         """`start_identity_link` persists `user_id` in `hub_oauth_states`, never in the token."""
-        monkeypatch.setenv("DISCORD_CLIENT_ID", "test-client-id")
+        monkeypatch.setenv("DISCORD_CLIENT_ID", "123456789012345678")
         user_id = _seed_user(auth_db, email="bob@example.com")
 
         authorize_url, state = await identity_service.start_identity_link(
@@ -143,6 +147,7 @@ class TestIdentityLinkStateIsServerSide:
             user_id=user_id,
             platform="discord",
             callback_base_url="http://localhost",
+            binding_nonce="n",
         )
 
         # Query via async_dal.select_async (same executor thread/connection
@@ -156,7 +161,9 @@ class TestIdentityLinkStateIsServerSide:
         assert row.user_id == user_id
         assert row.mode == "link"
         # The state token itself carries no decodable user id -- opaque hex.
-        assert str(user_id) not in state or len(state) == 32  # hex token, coincidental digits only
+        assert (
+            str(user_id) not in state or len(state.partition(".")[0]) == 32
+        )  # hex token, coincidental digits only
         assert "discord" in authorize_url
 
 
@@ -177,6 +184,8 @@ class TestOAuthLoginDoesNotAdoptExistingUserByEmail:
                     "id": "attacker-discord-id-999",
                     "username": "attacker",
                     "email": "victim@example.com",
+                    # Worst case: the provider even vouches for the address.
+                    "email_verified": True,
                     "avatar_url": None,
                 },
             )
@@ -188,6 +197,27 @@ class TestOAuthLoginDoesNotAdoptExistingUserByEmail:
             (auth_db.dal.hub_user_identities.hub_user_id == victim_id)
             & (auth_db.dal.hub_user_identities.platform == "discord")
         ).select()
+        assert not linked
+
+    async def test_unverified_claim_of_existing_email_is_never_linked_to_it(
+        self, auth_db: Any
+    ) -> None:
+        """A provider that did not verify the address gets a placeholder, never the victim's row."""
+        victim_id = _seed_user(auth_db, email="victim@example.com")
+        user = await oauth_service._find_or_create_user_from_oauth(  # noqa: SLF001
+            auth_db,
+            auth_db.dal,
+            platform="discord",
+            user_data={
+                "id": "attacker-discord-id-998",
+                "username": "attacker",
+                "email": "victim@example.com",
+                "email_verified": False,
+                "avatar_url": None,
+            },
+        )
+        assert user.id != victim_id and user.email == "attacker@discord.local"
+        linked = auth_db.dal(auth_db.dal.hub_user_identities.hub_user_id == victim_id).select()
         assert not linked
 
     async def test_oauth_login_with_new_identity_and_no_email_conflict_creates_new_user(
@@ -202,6 +232,7 @@ class TestOAuthLoginDoesNotAdoptExistingUserByEmail:
                 "id": "fresh-discord-id-123",
                 "username": "newperson",
                 "email": "newperson@example.com",
+                "email_verified": True,
                 "avatar_url": None,
             },
         )

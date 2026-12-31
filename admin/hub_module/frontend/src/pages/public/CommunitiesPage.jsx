@@ -6,7 +6,7 @@ import CommunityTypeBadge, { communityTypeConfig } from '../../components/Commun
 import { getPlatformIcon, getPlatformLabel, getAllPlatformOptions } from '../../utils/platformConfig';
 
 function CommunitiesPage() {
-  const { isAuthenticated, loading: authLoading } = useAuth();
+  const { isAuthenticated, user, loading: authLoading } = useAuth();
   const [communities, setCommunities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -70,13 +70,15 @@ function CommunitiesPage() {
         <p className="text-navy-400">Browse public communities using Waddles</p>
         {!authLoading && (
           isAuthenticated ? (
-            <Link
-              to="/communities/create"
-              className="btn btn-primary mt-4 inline-block"
-              data-testid="create-community-btn"
-            >
-              + Create a Community
-            </Link>
+            user?.canCreateCommunity !== false && (
+              <Link
+                to="/communities/create"
+                className="btn btn-primary mt-4 inline-block"
+                data-testid="create-community-btn"
+              >
+                + Create a Community
+              </Link>
+            )
           ) : (
             <Link
               to="/login"
@@ -92,6 +94,7 @@ function CommunitiesPage() {
       <div className="flex flex-col sm:flex-row gap-4 mb-8 max-w-2xl mx-auto">
         <div className="flex-1">
           <input
+            aria-label="Search communities"
             type="text"
             placeholder="Search communities..."
             value={search}
@@ -101,6 +104,7 @@ function CommunitiesPage() {
         </div>
         <div className="sm:w-48">
           <select
+            aria-label="Filter by platform"
             value={platformFilter}
             onChange={(e) => setPlatformFilter(e.target.value)}
             className="input w-full"
@@ -114,6 +118,7 @@ function CommunitiesPage() {
         </div>
         <div className="sm:w-48">
           <select
+            aria-label="Filter by type"
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
             className="input w-full"

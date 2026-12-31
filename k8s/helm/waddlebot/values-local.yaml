@@ -5,94 +5,29 @@
 global:
   imageRegistry: "localhost:32000/waddlebot"
   imagePullPolicy: Always
-  storageClass: "microk8s-hostpath"
-  jwtSecret: "local-dev-jwt-secret-change-in-production"
-  moduleSecretKey: "local-dev-module-secret-change-in-production"
-  serviceApiKey: "local-dev-api-key-change-in-production"
-
-# Top-level infrastructure for template compatibility
-redis:
-  enabled: false
-  replicas: 1
-  image:
-    repository: redis
-    tag: 7-bookworm@sha256:33d7c9a245edd95e6703a0addbeaa48fe40c3b3b4783627a72085155462ebfdb
-    pullPolicy: IfNotPresent
-  maxMemory: "256mb"
-  maxMemoryPolicy: "allkeys-lru"
-  resources:
-    requests:
-      memory: "128Mi"
-      cpu: "100m"
-    limits:
-      memory: "512Mi"
-      cpu: "500m"
-
-postgresql:
-  enabled: false
-  replicas: 1
-
-postgres:
-  enabled: false
-  replicas: 1
-
-minio:
-  enabled: false
-  replicas: 1
-
-ollama:
-  enabled: false
-  replicas: 1
-
-qdrant:
-  enabled: false
-  replicas: 1
+  # feature/helm-auto-provision-keys -- was unset here, silently inheriting values.yaml's
+  # "production" default (values.yaml global.deploymentTier comment), which would have
+  # blocked auto-provisioned-secrets.yaml/auto-provisioned-keys-job.yaml's alpha/local
+  # generation path for local/MicroK8s dev. "local" is the second tier (alongside
+  # "alpha") that path treats as safe to auto-generate platform keys in.
+  deploymentTier: "local"
+  # sessionMacKey / moduleSecretKey / serviceApiKey / initialAdmin.password are NOT set here: the
+  # provision-secrets hook generates them on first run (every tier) and refuses committed
+  # placeholder/default-looking literals. Read the admin password with
+  # `kubectl -n waddlebot get secret waddlebot-hub-admin-bootstrap -o jsonpath='{.data.INITIAL_ADMIN_PASSWORD}' | base64 -d`.
+  initialAdmin:
+    email: "admin@waddlebot.localhost.local"
 
 # Namespace configuration
-namespace:
-  create: true
-  name: waddlebot
-
-# Service port configuration for ingress
-hub:
-  service:
-    port: 8060
-
-router:
-  service:
-    port: 8000
-
-identityCore:
-  service:
-    port: 8050
-
-labelsCore:
-  service:
-    port: 8023
-
-browserSource:
-  service:
-    port: 8027
-
-reputation:
-  service:
-    port: 8021
-
-community:
-  service:
-    port: 8020
-
-twitchCollector:
-  service:
-    port: 8002
-
-discordCollector:
-  service:
-    port: 8003
-
-slackCollector:
-  service:
-    port: 8004
+# feature/helm-auto-provision-keys -- pre-existing bug fix: this was a nested
+# {create, name} map, but every template (including base values.yaml's own
+# `namespace: waddlebot`) treats `.Values.namespace` as a plain string; the map shape
+# rendered literally as the garbage string "map[create:true name:waddlebot]" in several
+# resources (silently, no template error) and broke `lookup`/other string-typed calls
+# outright (hard error) in the new auto-provisioned-secrets.yaml. Namespace *creation*
+# is controlled separately by the top-level `namespaceCreate: true` (values.yaml),
+# already effectively true for local via that default.
+namespace: waddlebot
 
 # Infrastructure Services - Local Configuration (disabled for now due to chart issues)
 infrastructure:
@@ -104,171 +39,31 @@ infrastructure:
   # Redis - Single instance for local
   redis:
     enabled: false
-    replicas: 1
+    tls:
+      enabled: false
 
-  # MinIO - Single instance for local
-  minio:
+  # Durable delivery-state Valkey: off with the rest of local's infra (clients fall back to the cache URLs).
+  valkeyDurable:
     enabled: false
-    replicas: 1
+  # Bundle-kv Valkey off too (bundle-kv falls back to the cache instance).
+  valkeyKv:
+    enabled: false
+
+  # SeaweedFS - Single instance for local
+  seaweedfs:
+    # Bundled SeaweedFS holds the bundle-object-storage bucket by default.
+    enabled: true
+    # Pre-create via `make generate-seaweedfs-sse-key` (at-rest encryption is mandatory).
+    encryption:
+      secretName: "seaweedfs-sse-kek"
 
   # Ollama - With GPU support if available
   ollama:
     enabled: false
-    replicas: 1
 
   # Qdrant - Single instance for local
   qdrant:
     enabled: false
-    replicas: 1
-
-  # OpenWhisk - Disabled for local
-  openwhisk:
-    enabled: false
-
-# Processing Module - Local Configuration
-processing:
-  router:
-    enabled: true
-    replicas: 1
-    resourcePreset: medium
-    autoscaling:
-      enabled: false
-
-# Admin Modules - Local Configuration
-admin:
-  hub:
-    enabled: true
-    replicas: 1
-    resourcePreset: medium
-
-# Core Modules - Local Configuration
-core:
-  identity:
-    enabled: true
-    replicas: 1
-    resourcePreset: small
-
-  labels:
-    enabled: true
-    replicas: 1
-    resourcePreset: small
-
-  browserSource:
-    enabled: true
-    replicas: 1
-    resourcePreset: small
-
-  reputation:
-    enabled: true
-    replicas: 1
-    resourcePreset: small
-
-  community:
-    enabled: true
-    replicas: 1
-    resourcePreset: small
-
-  aiResearcher:
-    enabled: true
-    replicas: 1
-    resourcePreset: medium
-
-# Trigger Modules - Local Configuration
-trigger:
-  receivers:
-    twitch:
-      enabled: true
-      replicas: 1
-      resourcePreset: medium
-
-    discord:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    slack:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    youtubeLive:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    kick:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-# Action Modules - Local Configuration
-action:
-  interactive:
-    ai:
-      enabled: true
-      replicas: 1
-      resourcePreset: medium
-
-    alias:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    shoutout:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    inventory:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    calendar:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    memories:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    youtubeMusic:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    spotify:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    loyalty:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-  platformActions:
-    discord:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    slack:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    twitch:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
-
-    youtube:
-      enabled: true
-      replicas: 1
-      resourcePreset: small
 
 # Ingress Configuration - Local/MicroK8s
 ingress:
@@ -284,202 +79,64 @@ ingress:
       paths:
         - path: /
           pathType: Prefix
-          service: hub
-          port: 8060
-        - path: /api/router
-          pathType: Prefix
-          service: router
-          port: 8000
-        - path: /api/identity
-          pathType: Prefix
-          service: identity-core
-          port: 8050
-        - path: /api/labels
-          pathType: Prefix
-          service: labels-core
-          port: 8023
-        - path: /api/browser-source
-          pathType: Prefix
-          service: browser-source
-          port: 8027
-        - path: /api/reputation
-          pathType: Prefix
-          service: reputation
-          port: 8021
-        - path: /api/community
-          pathType: Prefix
-          service: community
-          port: 8020
-        - path: /webhooks/twitch
-          pathType: Prefix
-          service: twitch-collector
-          port: 8002
-        - path: /webhooks/discord
-          pathType: Prefix
-          service: discord-collector
-          port: 8003
-        - path: /webhooks/slack
-          pathType: Prefix
-          service: slack-collector
-          port: 8004
+          service: hub-webui-v3
+          port: 8080
   tls: []  # No TLS for local development
 
-# Database credentials for secrets
-postgres:
-  password: "postgres"
-
-redis:
-  password: "redis-password"
-
-# MinIO credentials
-minio:
-  rootUser: "REPLACE_ME"
-  rootPassword: "REPLACE_ME"
-
-# AWS credentials (for Lambda)
+# fix/helm-platform-credentials -- AWS/GCP/OpenWhisk/WaddleAI/OAuth
+# CREDENTIALS removed from here; they belong only in the operator-managed
+# `waddlebot-platform-credentials` Secret (values.yaml platformCredentials,
+# docs/PLATFORM_CREDENTIALS.md), never in a chart-rendered values file.
 aws:
-  accessKeyId: ""
-  secretAccessKey: ""
   region: "us-east-1"
-  lambdaRoleArn: ""
 
-# GCP credentials (for Cloud Functions)
-gcp:
-  projectId: ""
-  serviceAccount: ""
+gcp: {}
 
-# OpenWhisk credentials (for OpenWhisk functions)
+# OpenWhisk (self-hosted/local, not an externally-issued credential -- out of
+# scope for this change; left as-is)
 openwhisk:
   apiHost: ""
   authKey: ""
   namespace: ""
   insecure: "true"
 
-# WaddleAI Integration
 waddleai:
   baseUrl: ""
-  apiKey: ""
 
-# OAuth Configuration - Placeholders for local development
+# OAuth non-secret config only (local development)
 oauth:
-  discord:
-    clientId: ""
-    clientSecret: ""
-    botToken: ""
-    applicationId: ""
-  twitch:
-    clientId: ""
-    clientSecret: ""
-    webhookSecret: ""
-  slack:
-    clientId: ""
-    clientSecret: ""
-    botToken: ""
-    signingSecret: ""
   youtube:
-    apiKey: ""
-    clientId: ""
-    clientSecret: ""
     webhookCallbackUrl: ""
-  spotify:
-    clientId: ""
-    clientSecret: ""
-  kick:
-    clientId: ""
-    clientSecret: ""
-    webhookSecret: ""
-
-# Shared Environment Variables - Local Overrides
-sharedEnv:
-  # Database Configuration
-  DB_HOST: "postgresql"
-  DB_PORT: "5432"
-  DB_NAME: "waddlebot"
-  DB_USER: "waddlebot"
-  DB_POOL_SIZE: "10"
-  DB_MAX_OVERFLOW: "5"
-
-  # Redis Configuration
-  REDIS_HOST: "redis"
-  REDIS_PORT: "6379"
-  REDIS_DB: "0"
-
-  # MinIO Configuration
-  MINIO_ENDPOINT: "minio:9000"
-  MINIO_SECURE: "false"
-
-  # Ollama Configuration
-  OLLAMA_HOST: "http://ollama:11434"
-  OLLAMA_MODEL: "llama3.1"
-
-  # Qdrant Configuration
-  QDRANT_HOST: "qdrant"
-  QDRANT_PORT: "6333"
-  QDRANT_GRPC_PORT: "6334"
-
-  # Router Configuration
-  ROUTER_URL: "http://router:8000"
-
-  # Hub Configuration
-  HUB_URL: "http://hub:8060"
-
-  # Logging Configuration
-  LOG_LEVEL: "DEBUG"
-  LOG_FORMAT: "json"
-  LOG_FILE_ENABLED: "true"
-  LOG_FILE_PATH: "/var/log/waddlebotlog"
-  LOG_FILE_MAX_BYTES: "5242880"
-  LOG_FILE_BACKUP_COUNT: "3"
-
-  # License Server
-  LICENSE_SERVER_URL: "https://license.penguintech.io"
-  RELEASE_MODE: "false"
-
-  # Feature Flags
-  ENABLE_METRICS: "false"
-  ENABLE_TRACING: "false"
-  ENABLE_PROFILING: "false"
-
-  # Development mode
-  DEBUG: "true"
-  DEVELOPMENT_MODE: "true"
-
-# Persistent Volume Claims - Smaller for local
-persistence:
-  logs:
-    enabled: true
-    size: 2Gi
-    storageClass: "microk8s-hostpath"
-    accessMode: ReadWriteMany
-
-# Resource presets - Reduced for local development
-resourcePresets:
-  small:
-    cpu: "50m"
-    memory: "64Mi"
-    cpuLimit: "200m"
-    memoryLimit: "256Mi"
-  medium:
-    cpu: "100m"
-    memory: "128Mi"
-    cpuLimit: "500m"
-    memoryLimit: "512Mi"
-  large:
-    cpu: "200m"
-    memory: "256Mi"
-    cpuLimit: "1000m"
-    memoryLimit: "1Gi"
-
-# Monitoring - Disabled for local
-monitoring:
-  prometheus:
-    enabled: false
-  grafana:
-    enabled: false
 
 # Network Policies - Disabled for local
 networkPolicy:
   enabled: false
+
+# Egress lockdown — on by default even locally so the CNP + proxy path is
+# exercised before beta; disable with --set egressProxy.enabled=false only
+# for a throwaway smoke test, never commit that override.
+egressProxy:
+  enabled: true
+  environment: "local"
+  replicas: 1
+  resources:
+    requests: { cpu: "50m", memory: "64Mi" }
+    limits: { cpu: "150m", memory: "128Mi" }
+egressPolicy:
+  enabled: true
+  # R5: dev clusters (MicroK8s/Calico today) exempt from the all-workload egress lockdown; the
+  # data-plane + egress-proxy CNPs above still render. Beta/gamma/prod keep the base default (true).
+  workloadEgress:
+    enabled: false
+  clusterCidrs:
+    podCidr: "10.1.0.0/16"      # MicroK8s default — confirm against cluster before deploy
+    serviceCidr: "10.152.183.0/24"
+    nodeCidr: "10.0.0.0/8"
+
+# R5: local deliberately relaxes runAsNonRoot below, which PSA `restricted` rejects -- so a local
+# namespace enforces `baseline` (still no privileged/host*/added caps) and only warns/audits restricted.
+podSecurity:
+  enforce: baseline
 
 # Pod Security Context - Relaxed for local
 podSecurityContext:
@@ -496,117 +153,48 @@ securityContext:
       - ALL
 
 # Modules - Map action structure to modules structure for template compatibility
-modules:
-  # Default service configuration for all modules
-  _defaults: &module_defaults
-    replicas: 1
-    imageTag: latest
-    resources: {}
-    service:
-      type: ClusterIP
-    image:
-      tag: latest
-      pullPolicy: IfNotPresent
-
-  router:
-    <<: *module_defaults
-    enabled: true
-
-  # Core modules
-  identityCore:
-    <<: *module_defaults
-    enabled: true
-
-  labelsCore:
-    <<: *module_defaults
-    enabled: true
-
-  browserSource:
-    <<: *module_defaults
-    enabled: true
-
-  reputation:
-    <<: *module_defaults
-    enabled: true
-
-  community:
-    <<: *module_defaults
-    enabled: true
-
-  aiResearcher:
-    <<: *module_defaults
-    enabled: false
-
-  # Trigger modules (collectors) - nested under collectors
-  collectors:
-    twitch:
-      <<: *module_defaults
-      enabled: true
-
-    discord:
-      <<: *module_defaults
-      enabled: true
-
-    slack:
-      <<: *module_defaults
-      enabled: true
-
-    youtubeLive:
-      <<: *module_defaults
-      enabled: true
-
-    kick:
-      <<: *module_defaults
-      enabled: true
-
-  # Admin modules
-  hub:
-    <<: *module_defaults
-    enabled: true
-
-  interactive:
-    ai:
-      <<: *module_defaults
-      enabled: true
-    alias:
-      <<: *module_defaults
-      enabled: true
-    shoutout:
-      <<: *module_defaults
-      enabled: true
-    inventory:
-      <<: *module_defaults
-      enabled: true
-    calendar:
-      <<: *module_defaults
-      enabled: true
-    memories:
-      <<: *module_defaults
-      enabled: true
-    youtubeMusic:
-      <<: *module_defaults
-      enabled: true
-    spotify:
-      <<: *module_defaults
-      enabled: true
-    loyalty:
-      <<: *module_defaults
-      enabled: true
-
-  pushing:
-    discordAction:
-      <<: *module_defaults
-      enabled: false
-    slackAction:
-      <<: *module_defaults
-      enabled: false
-    twitchAction:
-      <<: *module_defaults
-      enabled: false
-    youtubeAction:
-      <<: *module_defaults
-      enabled: false
-
+# See values-alpha.yaml's spire.enabled comment: false pending
+# https://github.com/penguintechinc/waddles/issues/437 (SPIRE crash-loop
+# breaks the waddlebot-spire-auto-enroll post-upgrade hook Job).
 spire:
-  enabled: true
+  enabled: false
   environment: "alpha"
+
+# R5: no Tetragon agent on local clusters (networkPolicy.enabled is already false above).
+tetragon:
+  enabled: false
+
+# Discord connector service bundle: the Valkey IDENTIFY budget is wired (see values.yaml).
+pipeline:
+  # RTC media (pre-alpha laptop cluster): NodePort exemption, same fixed port as alpha. The
+  # nodePort must equal webrtc.udpPort (the SFU advertises the port it binds). Chart refuses
+  # NodePort outside global.deploymentTier alpha|local.
+  svcStreaming:
+    webrtc:
+      udpPort: 31400
+      media:
+        service:
+          type: NodePort
+          nodePort: { udp: 31400, tcp: 0 }
+          externalTrafficPolicy: Cluster
+        networkPolicy:
+          fromEntities: ["world", "host", "remote-node"]
+  rustDataPlane:
+    svcIngest:
+      connectorRuntime:
+        identifyBudgetReady: true
+
+# chore/presentation-beta-slice -- local/MicroK8s runs the Rust svc-presentation (the overlay
+# beta path), exactly like alpha/dal2alpha. templates/svc-presentation-rust.yaml is the only
+# presentation template (the Python one was removed). Image: svc-presentation:<global.imageTag>.
+presentation:
+  rust:
+    enabled: true
+    nodePort:
+      enabled: true
+      port: 31032
+
+# svc-bundles-executor is a StatefulSet with its own PDB + optional KEDA/HPA-external
+# autoscaling (pipeline.rustDataPlane.bundleExecutor.autoscaling) -- not in this registry.
+autoscaling:
+  services: {}

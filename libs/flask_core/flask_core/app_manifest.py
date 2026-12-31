@@ -10,10 +10,9 @@ must declare, and the validator that keeps a bad manifest from ever reaching
 the registry.
 
 Naming is deliberately load-bearing: ``app_id`` is namespaced
-``waddles.<module>.<feature>.<app>`` so the App's Feature and Module are
-recoverable from the id alone, and ``feature`` (``waddles.<module>.<feature>``)
-must be the exact prefix of ``app_id`` minus its trailing App segment — the
-manifest cannot claim to implement one Feature while being named for another.
+``<github-org>.<repo>.<bundle-name>`` (lowercase, exactly three segments).
+``feature`` is optional and descriptive only (it defaults to the app_id's
+``<org>.<repo>`` prefix) and has no structural relation to ``app_id``.
 
 Extended per docs/plans/2026-08-31-app-bundle-sdk-design.md §3 (App Bundle
 SDK): a bundle's ``bundle.yaml`` may declare a richer ``stages`` map in
@@ -34,11 +33,23 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-# SCCEMBS product modules (docs/plans/2026-08-31-v3-sccembs-program-plan.md
+from flask_core.bundle_attribution import (
+    MARKETPLACE_CATEGORIES,
+    collection_attribution_problem,
+    is_https_url,
+    is_known_spdx,
+    license_requires_review,
+    valid_alternative_to_entry,
+    valid_collection_slug,
+    valid_notice,
+)
+from flask_core.bundle_author import AuthorError, canonical_author
+
+# SCCEBM product modules (docs/plans/2026-08-31-v3-sccebm-program-plan.md
 # §1.1/§9 P4) -- 7 modules, each independently toggleable as a Helm
 # deployment grouping (values.yaml `modules.<name>.enabled`): Socials,
 # Customers, Community, Event, Marketing, Bot, Streaming. This is P4's
-# "migrate KNOWN_MODULES to SCCEMBS" step. The remaining namespaces
+# "migrate KNOWN_MODULES to SCCEBM" step. The remaining namespaces
 # (analytics, video_proxy, auth, compliance, integrations, tenancy, core)
 # are Core/platform capability namespaces: always deployed (no Helm toggle
 # of their own -- Core ships with every install), but their *Features*
@@ -48,7 +59,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 # so App and Feature validation can never drift onto two different lists.
 #
 # "social"/"customer" (singular) are pre-P4 aliases, NOT part of the
-# SCCEMBS taxonomy: `social_module`/`customer_module`'s already-registered
+# SCCEBM taxonomy: `social_module`/`customer_module`'s already-registered
 # Feature contracts (9 + 5, landed pre-P4) still declare `module="social"`/
 # `module="customer"` -- dropping those strings here would break every one
 # of those registrations at import time (parse_feature_contract's
@@ -60,7 +71,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 # gates outside flask_core/hub_api (action/interactive/quote_interaction_
 # module, welcome_interaction_module also key off `waddles.social.*`).
 KNOWN_MODULES = frozenset({
-    # SCCEMBS product modules (canonical, P4)
+    # SCCEBM product modules (canonical, P4)
     "socials",
     "customers",
     "community",
@@ -100,11 +111,27 @@ KNOWN_PROVIDERS = frozenset({"builtin", "thirdparty"})
 # the two share member names.
 KNOWN_EXECUTION_MODELS = frozenset({"native", "thirdparty"})
 
-_SEGMENT = r"[a-z0-9][a-z0-9_-]*"
-# waddles.<module>.<feature>.<app> -- exactly four dot-separated tokens.
-_APP_ID_RE = re.compile(rf"^waddles\.{_SEGMENT}\.{_SEGMENT}\.{_SEGMENT}$")
-# waddles.<module>.<feature> -- exactly three dot-separated tokens.
-_FEATURE_RE = re.compile(rf"^waddles\.{_SEGMENT}\.{_SEGMENT}$")
+# communication_model (StageSpec, §3.2's webhook_push/rest_pull pair) --
+# both thirdparty-vendor-only values (marketplace_execution_service.py).
+# A persistent-socket ingest stage (Discord gateway etc.) is deliberately
+# NOT a third member here: that transport shape is modeled by the shared
+# `libs/waddle_transports` library's own `Transport`/`TransportType.
+# SOCKET`/`Direction.INBOUND` (`core/svc_ingest/receivers/discord_gateway.
+# py`'s `DiscordGatewayReceiver`) in the CODE that implements the
+# receiver, not by the bundle manifest schema -- duplicating that
+# classification into `communication_model` would just be a second,
+# competing vocabulary.
+KNOWN_COMMUNICATION_MODELS = frozenset({"webhook_push", "rest_pull"})
+
+# Same single grammar as hub_api `services.bundle_app_id` / Rust `is_valid_app_id`: segments
+# `[a-z0-9][a-z0-9-]*` (NO `_`; GitHub org/repo `_` maps to `-`), exactly three, <= 127 bytes.
+_SEGMENT = r"[a-z0-9][a-z0-9-]*"
+# <github-org>.<repo>.<bundle-name> -- exactly three dot-separated tokens.
+_APP_ID_RE = re.compile(rf"(?:{_SEGMENT})\.(?:{_SEGMENT})\.(?:{_SEGMENT})")
+_APP_ID_MAX_LEN = 127
+# feature is descriptive only (optional): dotted lowercase tokens, unrelated to app_id.
+_FEATURE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$")
+_FEATURE_MAX_LEN = 128
 # SemVer 2.0.0 core + optional pre-release/build metadata.
 _SEMVER_RE = re.compile(
     r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -131,7 +158,6 @@ REASON_MISSING_FIELD = "missing_field"
 REASON_BAD_SEMVER = "bad_semver"
 REASON_NOT_NAMESPACED = "not_namespaced"
 REASON_UNKNOWN_MODULE = "unknown_module"
-REASON_FEATURE_PREFIX_MISMATCH = "feature_prefix_mismatch"
 REASON_INVALID_PROVIDER = "invalid_provider"
 REASON_UNKNOWN_SURFACE = "unknown_surface"
 # App Bundle SDK spec §3.5 -- three new validation steps, run in the same
@@ -147,8 +173,39 @@ REASON_INVALID_COMPAT_APP_ID = "invalid_compat_app_id"
 REASON_PRESENTATION_MISSING_HTML_ENTRYPOINT = "presentation_missing_html_entrypoint"
 REASON_PRESENTATION_HAS_SCRIPT_ENTRYPOINT = "presentation_has_script_entrypoint"
 REASON_SCRIPT_STAGE_HAS_HTML_ENTRYPOINT = "script_stage_has_html_entrypoint"
+# communication_model has a fixed enum (see KNOWN_COMMUNICATION_MODELS
+# above); a bad value is rejected with the same stable-reason-code
+# convention as every other enum field.
+REASON_INVALID_COMMUNICATION_MODEL = "invalid_communication_model"
+# Attribution/marketplace metadata (bundle.yaml's optional `author`/
+# `license`/`source_url`/`alternative_to`/`homepage_url`/`notice`/
+# `category` block, always optional in this schema -- see this module's
+# own comment above the block in `parse_manifest` for why the
+# mandatory-for-vendors gate lives in `hub_api.services.bundle_manifest_v2`
+# instead). Shared shape rules live in `flask_core.bundle_attribution`;
+# this module only owns the reason codes below.
+REASON_UNKNOWN_SPDX_LICENSE = "unknown_spdx_license"
+REASON_INVALID_SOURCE_URL = "invalid_source_url"
+REASON_INVALID_HOMEPAGE_URL = "invalid_homepage_url"
+REASON_INVALID_ALTERNATIVE_TO = "invalid_alternative_to"
+REASON_INVALID_NOTICE = "invalid_notice"
+REASON_INVALID_CATEGORY = "invalid_category"
+REASON_INVALID_COLLECTION = "invalid_collection"
+REASON_COLLECTION_ATTRIBUTION = "collection_attribution_required"
+REASON_INVALID_KIND = "invalid_kind"
 
-_REQUIRED_STR_FIELDS = ("app_id", "name", "version", "feature", "module", "provider")
+# Optional `kind` field. Deliberately duplicates hub_api's
+# bundle_manifest_v2._infer_kind (flask_core must not import hub_api).
+KNOWN_KINDS = ("app", "service")
+
+
+def _infer_kind(app_id: str, module: str) -> str:
+    """Return the default `kind` ("app") when absent; inference never grants "service"."""
+    del app_id, module
+    return "app"
+
+
+_REQUIRED_STR_FIELDS = ("app_id", "name", "version", "module", "provider")
 
 
 @dataclass(slots=True, frozen=True)
@@ -250,6 +307,16 @@ class AppManifest:
     compatible_with: Tuple[str, ...] = ()
     incompatible_with: Tuple[str, ...] = ()
     platform_compatibility: PlatformCompat = _DEFAULT_PLATFORM_COMPAT
+    author: Optional[str] = None
+    license: Optional[str] = None
+    license_requires_review: bool = False
+    source_url: Optional[str] = None
+    alternative_to: Tuple[str, ...] = ()
+    homepage_url: Optional[str] = None
+    notice: Optional[str] = None
+    category: Optional[str] = None
+    collection: Optional[str] = None
+    kind: str = "app"  # 'app' | 'service'
 
 
 def _require_str(data: Dict[str, Any], key: str) -> str:
@@ -277,6 +344,14 @@ def _compile_stage_spec(stage_name: str, raw: Dict[str, Any]) -> StageSpec:
 
     entrypoint = raw.get("entrypoint")
     html_entrypoint = raw.get("html_entrypoint")
+    communication_model = raw.get("communication_model")
+
+    if communication_model is not None and communication_model not in KNOWN_COMMUNICATION_MODELS:
+        raise ManifestError(
+            REASON_INVALID_COMMUNICATION_MODEL,
+            f"stage {stage_name!r} communication_model {communication_model!r} is not "
+            f"one of {sorted(KNOWN_COMMUNICATION_MODELS)}",
+        )
 
     if stage_name == "presentation":
         if not html_entrypoint:
@@ -302,7 +377,7 @@ def _compile_stage_spec(stage_name: str, raw: Dict[str, Any]) -> StageSpec:
         config=raw.get("config"),
         spec=raw.get("spec"),
         execution_model=raw.get("execution_model"),
-        communication_model=raw.get("communication_model"),
+        communication_model=communication_model,
         webhook_url=raw.get("webhook_url"),
         api_base_url=raw.get("api_base_url"),
         secret_ref=raw.get("secret_ref"),
@@ -347,10 +422,9 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
 
     1. missing/empty required fields
     2. ``version`` that is not valid SemVer 2.0.0
-    3. ``app_id`` that is not namespaced ``waddles.<module>.<feature>.<app>``
+    3. ``app_id`` that is not ``<github-org>.<repo>.<bundle-name>``
     4. ``module`` not one of the known Modules
-    5. ``app_id``'s feature-prefix (``app_id`` minus its trailing App
-       segment) not equal to ``feature``
+    5. a present ``feature`` that is not dotted lowercase tokens
     6. ``provider`` outside ``{builtin, thirdparty}``
     7. any ``surfaces``/``stages`` entry outside
        ``{ingest, process, action, presentation}``
@@ -363,6 +437,16 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
         ``html_entrypoint``, or declaring a script ``entrypoint``
     12. an ``ingest``/``process``/``action`` stage entry in ``stages``
         declaring ``html_entrypoint``
+    13. any ``stages`` entry's ``communication_model`` outside
+        ``{webhook_push, rest_pull}`` (when set)
+    14. a present ``license`` that is not an allowlisted SPDX id
+        (``flask_core.bundle_attribution``); a ``source_url``/``homepage_url``
+        that is not ``https://``; an invalid ``alternative_to`` entry; an
+        empty/oversize ``notice``; a ``category`` outside the marketplace
+        enum. ``author``/``license``/etc. are always optional here -- see
+        the attribution block's own comment below for why the mandatory-
+        for-vendors gate lives in ``hub_api.services.bundle_manifest_v2``
+        instead, not this function.
 
     Two things this function deliberately does **not** check (per App
     Bundle SDK spec §3.5, left for a later, registry-aware pass): whether
@@ -380,36 +464,34 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
     app_id = data["app_id"]
     name = data["name"]
     version = data["version"]
-    feature = data["feature"]
+    feature = data.get("feature")
+    if feature is None:
+        feature = app_id.rsplit(".", 1)[0] if isinstance(app_id, str) else ""
     module = data["module"]
     provider = data["provider"]
 
     if not _SEMVER_RE.match(version):
         raise ManifestError(REASON_BAD_SEMVER, f"{version!r} is not valid SemVer 2.0.0")
 
-    if not _APP_ID_RE.match(app_id):
+    if len(app_id) > _APP_ID_MAX_LEN or not _APP_ID_RE.fullmatch(app_id):
         raise ManifestError(
             REASON_NOT_NAMESPACED,
-            f"app_id {app_id!r} must be namespaced 'waddles.<module>.<feature>.<app>'",
+            f"app_id {app_id!r} must be '<github-org>.<repo>.<bundle-name>'",
         )
 
-    if not _FEATURE_RE.match(feature):
+    if (
+        not isinstance(feature, str)
+        or len(feature) > _FEATURE_MAX_LEN
+        or not _FEATURE_RE.match(feature)
+    ):
         raise ManifestError(
             REASON_NOT_NAMESPACED,
-            f"feature {feature!r} must be namespaced 'waddles.<module>.<feature>'",
+            f"feature {feature!r} must be dotted lowercase tokens",
         )
 
     if module not in KNOWN_MODULES:
         raise ManifestError(
             REASON_UNKNOWN_MODULE, f"module {module!r} is not one of {sorted(KNOWN_MODULES)}"
-        )
-
-    app_id_feature_prefix = app_id.rsplit(".", 1)[0]
-    if app_id_feature_prefix != feature:
-        raise ManifestError(
-            REASON_FEATURE_PREFIX_MISMATCH,
-            f"app_id {app_id!r} implies feature {app_id_feature_prefix!r}, "
-            f"but manifest declares feature {feature!r}",
         )
 
     if provider not in KNOWN_PROVIDERS:
@@ -450,11 +532,11 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
     compatible_with = tuple(data.get("compatible_with", ()))
     incompatible_with = tuple(data.get("incompatible_with", ()))
     for other_app_id in (*compatible_with, *incompatible_with):
-        if not _APP_ID_RE.match(other_app_id):
+        if len(other_app_id) > _APP_ID_MAX_LEN or not _APP_ID_RE.fullmatch(other_app_id):
             raise ManifestError(
                 REASON_INVALID_COMPAT_APP_ID,
                 f"compatible_with/incompatible_with entry {other_app_id!r} must be "
-                "namespaced 'waddles.<module>.<feature>.<app>'",
+                "'<github-org>.<repo>.<bundle-name>'",
             )
 
     # requires_scopes (bundle.yaml's name, spec §3.3) aliases the existing
@@ -464,6 +546,86 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
     permissions = tuple(data.get("requires_scopes", data.get("permissions", ())))
     config_schema = dict(data.get("config_schema", {}))
     is_default = bool(data.get("is_default", False))
+
+    # Attribution/marketplace metadata -- always optional here. `provider:
+    # thirdparty` in THIS schema means "wraps a third-party endpoint"
+    # (App Bundle SDK spec §3.1, `execution_model`'s own docstring above)
+    # and is not by itself evidence of who submitted the App -- pre-existing
+    # fixtures (`test_app_framework.py`'s "Acme Shoutout Pro") legitimately
+    # declare `provider: thirdparty` with no author/license at all. The
+    # actual vendor-onboarding gate (mandatory `author`/`license` for a
+    # caller authenticated via `vendor:onboard`, see `services/vendor_
+    # bundle_authz.py`) lives in `hub_api.services.bundle_manifest_v2`
+    # instead, which both knows the caller's onboarding path and is the
+    # schema real vendor uploads are actually validated against. Shared
+    # SPDX/URL/shape rules live in `flask_core.bundle_attribution` so the
+    # two manifest schemas can never silently drift on what counts as a
+    # valid license or URL for whichever fields ARE present.
+    author = data.get("author")
+    if author is not None:
+        # Optional in this schema, but when present it must be a valid GitHub/name author;
+        # stored in canonical form (`github:<handle>` or plain name).
+        try:
+            author = canonical_author(author)
+        except AuthorError as exc:
+            raise ManifestError(exc.code, str(exc)) from exc
+    license_id = data.get("license")
+    license_needs_review = False
+    if license_id:
+        if not is_known_spdx(license_id):
+            raise ManifestError(
+                REASON_UNKNOWN_SPDX_LICENSE,
+                f"{license_id!r} is not an allowlisted SPDX identifier",
+            )
+        license_needs_review = license_requires_review(license_id)
+
+    source_url = data.get("source_url")
+    if source_url is not None and not is_https_url(source_url):
+        raise ManifestError(
+            REASON_INVALID_SOURCE_URL, f"{source_url!r} must be an https:// URL"
+        )
+
+    homepage_url = data.get("homepage_url")
+    if homepage_url is not None and not is_https_url(homepage_url):
+        raise ManifestError(
+            REASON_INVALID_HOMEPAGE_URL, f"{homepage_url!r} must be an https:// URL"
+        )
+
+    alternative_to = tuple(data.get("alternative_to") or ())
+    for entry in alternative_to:
+        if not valid_alternative_to_entry(entry):
+            raise ManifestError(REASON_INVALID_ALTERNATIVE_TO, f"{entry!r}")
+
+    notice = data.get("notice")
+    if notice is not None and not valid_notice(notice):
+        raise ManifestError(
+            REASON_INVALID_NOTICE, "notice must be non-empty and <=10000 chars"
+        )
+
+    category = data.get("category")
+    if category is not None and category not in MARKETPLACE_CATEGORIES:
+        raise ManifestError(
+            REASON_INVALID_CATEGORY,
+            f"{category!r} is not one of {sorted(MARKETPLACE_CATEGORIES)}",
+        )
+
+    collection = data.get("collection")
+    if collection is not None and not (
+        isinstance(collection, str) and valid_collection_slug(collection)
+    ):
+        raise ManifestError(
+            REASON_INVALID_COLLECTION, f"{collection!r} is not a lowercase kebab-case slug"
+        )
+    problem = collection_attribution_problem(collection, license_id, notice)
+    if problem:
+        raise ManifestError(REASON_COLLECTION_ATTRIBUTION, problem)
+
+    raw_kind = data.get("kind")
+    if raw_kind is not None and raw_kind not in KNOWN_KINDS:
+        raise ManifestError(
+            REASON_INVALID_KIND, f"kind {raw_kind!r} is not one of {list(KNOWN_KINDS)}"
+        )
+    kind = raw_kind or _infer_kind(app_id, module)
 
     return AppManifest(
         app_id=app_id,
@@ -481,4 +643,14 @@ def parse_manifest(data: Dict[str, Any]) -> AppManifest:
         compatible_with=compatible_with,
         incompatible_with=incompatible_with,
         platform_compatibility=platform_compatibility,
+        author=author,
+        license=license_id,
+        license_requires_review=license_needs_review,
+        source_url=source_url,
+        alternative_to=alternative_to,
+        homepage_url=homepage_url,
+        notice=notice,
+        category=category,
+        collection=collection,
+        kind=kind,
     )

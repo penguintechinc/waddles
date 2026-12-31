@@ -1,38 +1,28 @@
 import axios from 'axios';
+import { redirectToLoginIfProtected, shouldSkipAuthRefresh } from '../lib/authRedirect';
 
+// SECURITY (security.md C4 / OWASP A07): the session JWT lives ONLY in the
+// HttpOnly `wb_session` cookie hub-api sets on login/OAuth-exchange/refresh
+// (hub_api/services/session_cookie.py) — never in localStorage, never
+// readable via `document.cookie`. A single XSS payload anywhere in this SPA
+// used to be able to exfiltrate the whole session by reading localStorage;
+// there is now nothing here for it to read. `withCredentials: true` makes
+// axios send that cookie automatically; the browser attaches it to every
+// same-origin request regardless, but this keeps the client explicit and
+// correct if VITE_API_URL ever points elsewhere. hub-api's own CSRF
+// mitigation is the cookie's `SameSite=Lax` attribute (no double-submit
+// token needed — see services/session_cookie.py's docstring), so no
+// X-XSRF-TOKEN handling belongs here either.
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || '',
   timeout: 30000,
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Request interceptor to add auth token and CSRF token
-api.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-
-    // Add CSRF token for state-changing requests (double-submit cookie pattern).
-    // The backend skips CSRF when a Bearer token is present, but the login
-    // endpoint has no Bearer token yet — so we must send X-XSRF-TOKEN there.
-    if (!['get', 'head', 'options'].includes((config.method || '').toLowerCase())) {
-      const csrfToken = document.cookie
-        .split('; ')
-        .find(row => row.startsWith('XSRF-TOKEN='))
-        ?.split('=')[1];
-      if (csrfToken) {
-        config.headers['X-XSRF-TOKEN'] = csrfToken;
-      }
-    }
-
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
+const REFRESH_URL = '/api/v1/auth/refresh';
 
 // Response interceptor for error handling
 api.interceptors.response.use(
@@ -40,23 +30,31 @@ api.interceptors.response.use(
   async (error) => {
     const originalRequest = error.config;
 
-    // Handle 401 errors (token expired)
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    // Handle 401 errors (session expired) — hub-api rotates the session
+    // cookie on a successful /refresh; the browser stores the new cookie
+    // automatically from the Set-Cookie response header, so the retried
+    // request needs nothing attached by hand.
+    //
+    // The refresh call itself is never refreshed: a 401 from /auth/refresh means
+    // the refresh cookie is dead, so it rejects straight to the catch below of
+    // the request that triggered it (-> /login) instead of re-entering here and
+    // refreshing without bound.
+    const isRefreshCall = originalRequest?.url === REFRESH_URL;
+    if (
+      error.response?.status === 401 &&
+      !originalRequest._retry &&
+      !isRefreshCall &&
+      !shouldSkipAuthRefresh(originalRequest?.url)
+    ) {
       originalRequest._retry = true;
 
       try {
-        const response = await api.post('/api/v1/auth/refresh');
+        const response = await api.post(REFRESH_URL);
         if (response.data.success) {
-          localStorage.setItem('token', response.data.token);
-          originalRequest.headers.Authorization = `Bearer ${response.data.token}`;
-          // Notify any socket connections that the token has changed so they
-          // can update their auth and reconnect with the new token.
-          window.dispatchEvent(new CustomEvent('token-refreshed', { detail: { token: response.data.token } }));
           return api(originalRequest);
         }
       } catch (refreshError) {
-        localStorage.removeItem('token');
-        window.location.href = '/login';
+        redirectToLoginIfProtected();
         return Promise.reject(refreshError);
       }
     }
@@ -66,6 +64,23 @@ api.interceptors.response.use(
 );
 
 export default api;
+
+// Server-side OAuth login: hub-api owns client_id + redirect and returns the authorize URL.
+export const oauthApi = {
+  // Enabled login/link providers (hub-api flags `waddles.login-<provider>`); the only list the UI renders.
+  providers: () => api.get('/api/v1/auth/providers'),
+  start: (platform) => api.get(`/api/v1/auth/oauth/${platform}`),
+  // Link a provider to the signed-in account; resolves { authorizeUrl, state } (needs the session cookie).
+  startLink: (platform) => api.get(`/api/v1/auth/oauth/${platform}/link`),
+};
+
+// Account email verification (hub-api services/email_verification.py). The emailed link lands on
+// the webui /verify-email page with the token in the URL fragment; it is POSTed in the body only.
+export const emailVerificationApi = {
+  verify: (token) => api.post('/api/v1/auth/verify-email', { token }),
+  cancelSignup: (token) => api.post('/api/v1/auth/cancel-signup', { token }),
+  resend: (email) => api.post('/api/v1/auth/resend-verification', { email }),
+};
 
 // API helper functions
 export const publicApi = {
@@ -78,49 +93,30 @@ export const publicApi = {
   getStreamDetails: (entityId) => api.get(`/api/v1/public/streams/${entityId}`),
   getSignupSettings: () => api.get('/api/v1/signup-settings'),
   getBanner: () => api.get('/api/v1/public/banner'),
+  // Public song-queue page (no auth required) -- chat users land here via !sq
 };
 
 export const communityApi = {
-  getMyCommunities: () => api.get('/api/v1/communities/my'),
-  create: (data) => api.post('/api/v1/communities/create', data),
-  getDashboard: (id) => api.get(`/api/v1/communities/${id}/dashboard`),
-  getLeaderboard: (id, params) => api.get(`/api/v1/communities/${id}/leaderboard`, { params }),
-  getActivity: (id, params) => api.get(`/api/v1/communities/${id}/activity`, { params }),
-  getEvents: (id, params) => api.get(`/api/v1/communities/${id}/events`, { params }),
-  getMemories: (id, params) => api.get(`/api/v1/communities/${id}/memories`, { params }),
-  getModules: (id) => api.get(`/api/v1/communities/${id}/modules`),
-  getMembers: (id, params) => api.get(`/api/v1/communities/${id}/members`, { params }),
-  updateProfile: (id, data) => api.put(`/api/v1/communities/${id}/profile`, data),
-  leave: (id) => api.post(`/api/v1/communities/${id}/leave`),
+  // Reads/actions below are the ones hub-api serves AND a page still calls through this
+  // wrapper. "My communities", the dashboard, leaderboards, activity stats, the roster, join
+  // requests and community creation moved to typed modules on the served routes:
+  // `services/{myCommunities,communityActivity,communityMembers,joinRequests,communityAdmin}Api.ts`.
   getChatHistory: (id, params) => api.get(`/api/v1/community/${id}/chat/history`, { params }),
   getChatChannels: (id) => api.get(`/api/v1/community/${id}/chat/channels`),
-  // Join functionality
-  join: (id, message) => api.post(`/api/v1/communities/${id}/join`, { message }),
-  getMyJoinRequests: () => api.get('/api/v1/communities/join-requests'),
-  cancelJoinRequest: (requestId) => api.delete(`/api/v1/communities/join-requests/${requestId}`),
-  // Server linking (user adding their server)
-  addServer: (id, data) => api.post(`/api/v1/communities/${id}/servers`, data),
-  getServers: (id) => api.get(`/api/v1/communities/${id}/servers`),
+  // Server linking (user adding their server) -- no hub-api route yet; MyChannels still calls these.
   getMyServerLinkRequests: () => api.get('/api/v1/communities/server-link-requests'),
   cancelServerLinkRequest: (requestId) => api.delete(`/api/v1/communities/server-link-requests/${requestId}`),
-  // Activity leaderboards
-  getWatchTimeLeaderboard: (id, params) =>
-    api.get(`/api/v1/communities/${id}/leaderboard/watch-time`, { params }),
-  getMessageLeaderboard: (id, params) =>
-    api.get(`/api/v1/communities/${id}/leaderboard/messages`, { params }),
-  getMyActivityStats: (id) => api.get(`/api/v1/communities/${id}/activity/my-stats`),
+  // Reputation visibility (gh-310) -- community + global score/tier for the
+  // caller, and a top-scorers leaderboard (display names only, no ids).
+  getMyReputation: (id) => api.get(`/api/v1/community/${id}/reputation/me`),
+  getReputationLeaderboard: (id, params) =>
+    api.get(`/api/v1/community/${id}/reputation/leaderboard`, { params }),
 };
 
 export const adminApi = {
   // Community settings
   getSettings: (communityId) => api.get(`/api/v1/admin/${communityId}/settings`),
   updateSettings: (communityId, data) => api.put(`/api/v1/admin/${communityId}/settings`, data),
-  // Join requests
-  getJoinRequests: (communityId, params) => api.get(`/api/v1/admin/${communityId}/join-requests`, { params }),
-  approveJoinRequest: (communityId, requestId, note) =>
-    api.post(`/api/v1/admin/${communityId}/join-requests/${requestId}/approve`, { note }),
-  rejectJoinRequest: (communityId, requestId, note) =>
-    api.post(`/api/v1/admin/${communityId}/join-requests/${requestId}/reject`, { note }),
   // Member management
   getMembers: (communityId, params) => api.get(`/api/v1/admin/${communityId}/members`, { params }),
   updateMemberRole: (communityId, userId, role) =>
@@ -206,10 +202,16 @@ export const adminApi = {
     api.get(`/api/v1/admin/${communityId}/reputation/config`),
   updateReputationConfig: (communityId, data) =>
     api.put(`/api/v1/admin/${communityId}/reputation/config`, data),
+  getReputationHistory: (communityId, params) =>
+    api.get(`/api/v1/admin/${communityId}/reputation/history`, { params }),
+  getReputationSoftBans:(communityId) =>
+    api.get(`/api/v1/admin/${communityId}/reputation/soft-bans`),
+  setReputationSoftBan: (communityId, userId, expiresAt) =>
+    api.put(`/api/v1/admin/${communityId}/reputation/soft-bans/${userId}`, expiresAt ? { expiresAt } : {}),
+  clearReputationSoftBan: (communityId, userId) =>
+    api.delete(`/api/v1/admin/${communityId}/reputation/soft-bans/${userId}`),
   getAtRiskUsers: (communityId, params) =>
     api.get(`/api/v1/admin/${communityId}/reputation/at-risk`, { params }),
-  getReputationLeaderboard: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/reputation/leaderboard`, { params }),
   // AI Insights
   getAIInsights: (communityId, params) =>
     api.get(`/api/v1/admin/${communityId}/ai-insights`, { params }),
@@ -250,6 +252,18 @@ export const adminApi = {
   updateOverlay: (communityId, data) => api.put(`/api/v1/admin/${communityId}/overlay`, data),
   rotateOverlayKey: (communityId) => api.post(`/api/v1/admin/${communityId}/overlay/rotate`),
   getOverlayStats: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay/stats`),
+  // Overlay Builder: widget palette, composite scene layout, canvas resolution
+  getOverlayWidgets: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay/widgets`),
+  getOverlayLayout: (communityId) => api.get(`/api/v1/admin/${communityId}/overlay/layout`),
+  addOverlayComponent: (communityId, data) =>
+    api.post(`/api/v1/admin/${communityId}/overlay/layout/components`, data),
+  updateOverlayComponent: (communityId, instanceId, data) =>
+    api.patch(`/api/v1/admin/${communityId}/overlay/layout/components/${instanceId}`, data),
+  removeOverlayComponent: (communityId, instanceId) =>
+    api.delete(`/api/v1/admin/${communityId}/overlay/layout/components/${instanceId}`),
+  clearOverlayLayout: (communityId) => api.delete(`/api/v1/admin/${communityId}/overlay/layout`),
+  setOverlayCanvas: (communityId, resolution) =>
+    api.put(`/api/v1/admin/${communityId}/overlay/layout/canvas`, { resolution }),
   // Loyalty configuration
   getLoyaltyConfig: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/loyalty/config`),
@@ -258,45 +272,19 @@ export const adminApi = {
   // Loyalty leaderboard
   getLoyaltyLeaderboard: (communityId, params) =>
     api.get(`/api/v1/admin/${communityId}/loyalty/leaderboard`, { params }),
-  adjustLoyaltyBalance: (communityId, userId, data) =>
-    api.put(`/api/v1/admin/${communityId}/loyalty/user/${userId}/balance`, data),
+  // `memberUuid` is the member's public UUID (leaderboard entry `user_uuid`), never a platform id.
+  adjustLoyaltyBalance: (communityId, memberUuid, data) =>
+    api.put(`/api/v1/admin/${communityId}/loyalty/user/${memberUuid}/balance`, data),
   wipeLoyaltyCurrency: (communityId) =>
     api.post(`/api/v1/admin/${communityId}/loyalty/wipe`),
   getLoyaltyStats: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/loyalty/stats`),
-  // Loyalty giveaways
-  getLoyaltyGiveaways: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/giveaways`, { params }),
-  createLoyaltyGiveaway: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/loyalty/giveaways`, data),
-  getLoyaltyGiveawayEntries: (communityId, giveawayId) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/giveaways/${giveawayId}/entries`),
-  drawLoyaltyGiveawayWinner: (communityId, giveawayId) =>
-    api.post(`/api/v1/admin/${communityId}/loyalty/giveaways/${giveawayId}/draw`),
-  endLoyaltyGiveaway: (communityId, giveawayId) =>
-    api.put(`/api/v1/admin/${communityId}/loyalty/giveaways/${giveawayId}/end`),
-  // Loyalty games management
-  getLoyaltyGamesConfig: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/games/config`),
-  updateLoyaltyGamesConfig: (communityId, data) =>
-    api.put(`/api/v1/admin/${communityId}/loyalty/games/config`, data),
-  getLoyaltyGamesStats: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/games/stats`),
-  getLoyaltyGamesRecent: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/games/recent`, { params }),
-  // Loyalty gear management
-  getLoyaltyGearCategories: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/gear/categories`),
-  getLoyaltyGearItems: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/gear/items`, { params }),
-  createLoyaltyGearItem: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/loyalty/gear/items`, data),
-  updateLoyaltyGearItem: (communityId, itemId, data) =>
-    api.put(`/api/v1/admin/${communityId}/loyalty/gear/items/${itemId}`, data),
-  deleteLoyaltyGearItem: (communityId, itemId) =>
-    api.delete(`/api/v1/admin/${communityId}/loyalty/gear/items/${itemId}`),
-  getLoyaltyGearStats: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/loyalty/gear/stats`),
+  // NOTE (gh-317): giveaways/games/gear-shop admin routes were removed —
+  // hub-api's `services.community_loyalty` (MVP core-currency schema) has
+  // no tables for them; see `hub_api/blueprints/v1/community_loyalty.py`'s
+  // module docstring. Shop items (`loyalty_shop_items`) have a service-layer
+  // `upsert_item()` but no admin blueprint route yet, so no client function
+  // is added for them either.
   // Announcements
   getAnnouncements: (communityId, params) =>
     api.get(`/api/v1/admin/${communityId}/announcements`, { params }),
@@ -373,14 +361,14 @@ export const adminApi = {
     api.put(`/api/v1/admin/${communityId}/music/settings`, settings),
   getMusicProviders: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/music/providers`),
-  initiateMusicProviderOAuth: (communityId, provider) =>
-    api.post(`/api/v1/admin/${communityId}/music/providers/${provider}/oauth`),
+  initiateMusicProviderOAuth: (communityId, provider, redirectUri) =>
+    api.post(`/api/v1/admin/${communityId}/music/providers/${provider}/oauth`, { redirectUri }),
   disconnectMusicProvider: (communityId, provider) =>
     api.delete(`/api/v1/admin/${communityId}/music/providers/${provider}`),
   updateMusicProviderConfig: (communityId, provider, config) =>
     api.put(`/api/v1/admin/${communityId}/music/providers/${provider}/config`, config),
-  getRadioStations: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/music/radio-stations`),
+  getRadioStations: (communityId, params) =>
+    api.get(`/api/v1/admin/${communityId}/music/radio-stations`, { params }),
   addRadioStation: (communityId, station) =>
     api.post(`/api/v1/admin/${communityId}/music/radio-stations`, station),
   deleteRadioStation: (communityId, stationId) =>
@@ -393,83 +381,6 @@ export const adminApi = {
     api.get(`/api/v1/admin/${communityId}/music/dashboard`),
   controlPlayback: (communityId, action) =>
     api.post(`/api/v1/admin/${communityId}/music/playback/control`, { action }),
-
-  // Calendar Events
-  getCalendarEvents: (communityId, params) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events`, { params }),
-  createCalendarEvent: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events`, data),
-  getCalendarEvent: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}`),
-  updateCalendarEvent: (communityId, eventId, data) =>
-    api.put(`/api/v1/admin/${communityId}/calendar/events/${eventId}`, data),
-  deleteCalendarEvent: (communityId, eventId) =>
-    api.delete(`/api/v1/admin/${communityId}/calendar/events/${eventId}`),
-  approveCalendarEvent: (communityId, eventId) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/approve`),
-  rejectCalendarEvent: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/reject`, data),
-  getEventRsvpCounts: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/rsvp-counts`),
-  getEventAttendees: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/attendees`),
-
-  // ===== Calendar Ticketing =====
-  // Ticket types
-  getTicketTypes: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticket-types`),
-  createTicketType: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticket-types`, data),
-  updateTicketType: (communityId, eventId, typeId, data) =>
-    api.put(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticket-types/${typeId}`, data),
-  deleteTicketType: (communityId, eventId, typeId) =>
-    api.delete(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticket-types/${typeId}`),
-
-  // Tickets
-  getTickets: (communityId, eventId, params) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets`, { params }),
-  createTicket: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets`, data),
-  getTicket: (communityId, eventId, ticketId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets/${ticketId}`),
-  cancelTicket: (communityId, eventId, ticketId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets/${ticketId}/cancel`, data),
-  transferTicket: (communityId, eventId, ticketId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets/${ticketId}/transfer`, data),
-
-  // Check-in
-  verifyTicket: (ticketCode, performCheckin = true) =>
-    api.post('/api/v1/admin/calendar/verify-ticket', { ticket_code: ticketCode, perform_checkin: performCheckin }),
-  checkIn: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/check-in`, data),
-  undoCheckIn: (communityId, eventId, ticketId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/tickets/${ticketId}/undo-check-in`, data),
-
-  // Attendance & Reporting
-  getAttendanceStats: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/attendance`),
-  getCheckInLog: (communityId, eventId, params) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/check-in-log`, { params }),
-  exportAttendance: (communityId, eventId, format = 'json') =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/attendance/export`, { params: { format } }),
-
-  // Event admins
-  getEventAdmins: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/admins`),
-  assignEventAdmin: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/admins`, data),
-  updateEventAdmin: (communityId, eventId, adminId, data) =>
-    api.put(`/api/v1/admin/${communityId}/calendar/events/${eventId}/admins/${adminId}`, data),
-  revokeEventAdmin: (communityId, eventId, adminId, data) =>
-    api.delete(`/api/v1/admin/${communityId}/calendar/events/${eventId}/admins/${adminId}`, { data }),
-  getMyEventPermissions: (communityId, eventId) =>
-    api.get(`/api/v1/admin/${communityId}/calendar/events/${eventId}/my-permissions`),
-
-  // Ticketing configuration
-  enableTicketing: (communityId, eventId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticketing/enable`, data),
-  disableTicketing: (communityId, eventId) =>
-    api.post(`/api/v1/admin/${communityId}/calendar/events/${eventId}/ticketing/disable`),
 
   // ===== Live Streaming =====
   getStreamConfig: (communityId) =>
@@ -489,51 +400,9 @@ export const adminApi = {
   getStreamStatus: (communityId) =>
     api.get(`/api/v1/admin/${communityId}/streams/status`),
 
-  // ===== Community Calls (WebRTC) =====
-  getCallRooms: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/calls/rooms`),
-  getCallRoom: (communityId, roomName) =>
-    api.get(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}`),
-  createCallRoom: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms`, data),
-  deleteCallRoom: (communityId, roomName) =>
-    api.delete(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}`),
-  lockCallRoom: (communityId, roomName) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/lock`),
-  unlockCallRoom: (communityId, roomName) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/unlock`),
-  getCallParticipants: (communityId, roomName) =>
-    api.get(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/participants`),
-  kickCallParticipant: (communityId, roomName, identity) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/kick`, { identity }),
-  muteAllCallParticipants: (communityId, roomName) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/mute-all`),
-  getRaisedHands: (communityId, roomName) =>
-    api.get(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/raised-hands`),
-  acknowledgeHand: (communityId, roomName, userId) =>
-    api.post(`/api/v1/admin/${communityId}/calls/rooms/${encodeURIComponent(roomName)}/acknowledge-hand`, { user_id: userId }),
+  // Community calls (admin) moved to the typed `services/callsApi.ts` (UUID room ids, hands, mute).
 
-  // ===== Polls =====
-  getPolls: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/polls`),
-  getPoll: (communityId, pollId) =>
-    api.get(`/api/v1/admin/${communityId}/polls/${pollId}`),
-  createPoll: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/polls`, data),
-  deletePoll: (communityId, pollId) =>
-    api.delete(`/api/v1/admin/${communityId}/polls/${pollId}`),
-
-  // ===== Forms =====
-  getForms: (communityId) =>
-    api.get(`/api/v1/admin/${communityId}/forms`),
-  getForm: (communityId, formId) =>
-    api.get(`/api/v1/admin/${communityId}/forms/${formId}`),
-  createForm: (communityId, data) =>
-    api.post(`/api/v1/admin/${communityId}/forms`, data),
-  deleteForm: (communityId, formId) =>
-    api.delete(`/api/v1/admin/${communityId}/forms/${formId}`),
-  getFormSubmissions: (communityId, formId) =>
-    api.get(`/api/v1/admin/${communityId}/forms/${formId}/submissions`),
+  // Polls and forms are bundle apps now (installed via Bundle Apps); no hub-api routes.
 
   // ===== Support Tickets =====
   getSupportCategories: (communityId) =>
@@ -563,6 +432,18 @@ export const adminApi = {
   // Server link requests (community-initiated)
   createServerLinkRequest: (communityId, data) =>
     api.post(`/api/v1/admin/${communityId}/server-link-requests`, data),
+  // Discord scheduled-event sync toggle (community-wide, flag-gated)
+  getEventDiscordSync: (communityId) =>
+    api.get(`/api/v1/communities/${communityId}/calendar/event-sync`),
+  setEventDiscordSync: (communityId, enabled) =>
+    api.put(`/api/v1/communities/${communityId}/calendar/event-sync`, { enabled }),
+  // Community OAuth connections (gh-320)
+  listCommunityConnections: (communityId) =>
+    api.get(`/api/v1/communities/${communityId}/connections`),
+  authorizeCommunityConnection: (communityId, provider) =>
+    api.post(`/api/v1/communities/${communityId}/connections/${provider}/authorize`),
+  disconnectCommunityConnection: (communityId, provider) =>
+    api.delete(`/api/v1/communities/${communityId}/connections/${provider}`),
 };
 
 export const supportApi = {
@@ -589,30 +470,18 @@ export const platformApi = {
   deactivateCommunity: (id, reason) =>
     api.delete(`/api/v1/platform/communities/${id}`, { data: { reason } }),
   getHealth: () => api.get('/api/v1/platform/health'),
-  getModules: () => api.get('/api/v1/platform/modules'),
   getAuditLog: (params) => api.get('/api/v1/platform/audit-log', { params }),
   getStats: () => api.get('/api/v1/platform/stats'),
 };
 
 export const superAdminApi = {
   getDashboard: () => api.get('/api/v1/superadmin/dashboard'),
-  // Analytics
-  getAnalytics: () => api.get('/api/v1/superadmin/analytics'),
-  getReputationDistribution: () => api.get('/api/v1/superadmin/analytics/reputation'),
-  getGrowthTrends: (params) => api.get('/api/v1/superadmin/analytics/growth', { params }),
-  getActivityBreakdown: () => api.get('/api/v1/superadmin/analytics/activity'),
   getCommunities: (params) => api.get('/api/v1/superadmin/communities', { params }),
   getCommunity: (id) => api.get(`/api/v1/superadmin/communities/${id}`),
   createCommunity: (data) => api.post('/api/v1/superadmin/communities', data),
   updateCommunity: (id, data) => api.put(`/api/v1/superadmin/communities/${id}`, data),
   deleteCommunity: (id) => api.delete(`/api/v1/superadmin/communities/${id}`),
   reassignOwner: (id, data) => api.post(`/api/v1/superadmin/communities/${id}/reassign`, data),
-  // Module registry
-  getAllModules: (params) => api.get('/api/v1/superadmin/marketplace/modules', { params }),
-  createModule: (data) => api.post('/api/v1/superadmin/marketplace/modules', data),
-  updateModule: (id, data) => api.put(`/api/v1/superadmin/marketplace/modules/${id}`, data),
-  publishModule: (id, isPublished) => api.put(`/api/v1/superadmin/marketplace/modules/${id}/publish`, { isPublished }),
-  deleteModule: (id) => api.delete(`/api/v1/superadmin/marketplace/modules/${id}`),
   // Platform configuration
   getPlatformConfigs: () => api.get('/api/v1/superadmin/platform-config'),
   updatePlatformConfig: (platform, data) => api.put(`/api/v1/superadmin/platform-config/${platform}`, data),
@@ -655,16 +524,6 @@ export const superAdminApi = {
     api.post(`/api/v1/superadmin/users/${userId}/password-reset`),
 };
 
-// Marketplace API
-export const marketplaceApi = {
-  browseModules: (communityId, params) => api.get(`/api/v1/admin/${communityId}/marketplace/modules`, { params }),
-  getModuleDetails: (communityId, moduleId) => api.get(`/api/v1/admin/${communityId}/marketplace/modules/${moduleId}`),
-  installModule: (communityId, moduleId) => api.post(`/api/v1/admin/${communityId}/marketplace/modules/${moduleId}/install`),
-  uninstallModule: (communityId, moduleId) => api.delete(`/api/v1/admin/${communityId}/marketplace/modules/${moduleId}`),
-  configureModule: (communityId, moduleId, data) => api.put(`/api/v1/admin/${communityId}/marketplace/modules/${moduleId}/config`, data),
-  addReview: (communityId, moduleId, data) => api.post(`/api/v1/admin/${communityId}/marketplace/modules/${moduleId}/review`, data),
-};
-
 // New unified marketplace API (routes through marketplace module)
 export const unifiedMarketplaceApi = {
   // Catalog
@@ -672,12 +531,6 @@ export const unifiedMarketplaceApi = {
   getCatalogEntry: (source, id, params) => api.get(`/api/v1/marketplace/catalog/${source}/${id}`, { params }),
   getCategories: () => api.get('/api/v1/marketplace/catalog/categories'),
   getFeatured: (params) => api.get('/api/v1/marketplace/catalog/featured', { params }),
-
-  // Community installations
-  getInstalled: (communityId) => api.get(`/api/v1/marketplace/communities/${communityId}/installed`),
-  installModule: (communityId, data) => api.post(`/api/v1/marketplace/communities/${communityId}/install`, data),
-  uninstallModule: (communityId, moduleId, source) => api.delete(`/api/v1/marketplace/communities/${communityId}/install/${moduleId}`, { params: { source } }),
-  toggleModule: (communityId, moduleId, data) => api.put(`/api/v1/marketplace/communities/${communityId}/install/${moduleId}`, data),
 
   // Premium
   getPricing: (params) => api.get('/api/v1/marketplace/premium/pricing', { params }),
@@ -695,6 +548,32 @@ export const vendorApi = {
   submitForReview: (id, data) => api.post(`/api/v1/marketplace/vendor/modules/${id}/submit`, data),
   getRequest: () => api.get('/api/v1/marketplace/vendor/request'),
   createRequest: (data) => api.post('/api/v1/marketplace/vendor/request', data),
+  updateProfile: (data) => api.put('/api/v1/marketplace/vendor/profile', data),
+  getDashboard: () => api.get('/api/v1/marketplace/vendor/dashboard'),
+  getAnalyticsSales: (params) => api.get('/api/v1/marketplace/vendor/analytics/sales', { params }),
+  getAnalyticsInstalls: (params) => api.get('/api/v1/marketplace/vendor/analytics/installs', { params }),
+  getAnalyticsDiscountCodes: () => api.get('/api/v1/marketplace/vendor/analytics/discount-codes'),
+  getAnalyticsCommunities: (params) => api.get('/api/v1/marketplace/vendor/analytics/communities', { params }),
+  exportAnalytics: (params) =>
+    api.get('/api/v1/marketplace/vendor/analytics/export', { params, responseType: 'blob' }),
+  getDiscountCodes: (params) => api.get('/api/v1/marketplace/vendor/discount-codes', { params }),
+  createDiscountCode: (data) => api.post('/api/v1/marketplace/vendor/discount-codes', data),
+  updateDiscountCode: (id, data) => api.put(`/api/v1/marketplace/vendor/discount-codes/${id}`, data),
+  deleteDiscountCode: (id) => api.delete(`/api/v1/marketplace/vendor/discount-codes/${id}`),
+  // NOT served by hub-api yet (pages are gated via unservedFeatures.json: vendor-submissions, vendor-github-sync).
+  getSubmissions: (params) => api.get('/api/v1/marketplace/vendor/submissions', { params }),
+  getGithubConnections: () => api.get('/api/v1/marketplace/vendor/github-sync/connections'),
+  createGithubConnection: (data) => api.post('/api/v1/marketplace/vendor/github-sync/connections', data),
+  updateGithubConnection: (id, data) => api.put(`/api/v1/marketplace/vendor/github-sync/connections/${id}`, data),
+  deleteGithubConnection: (id) => api.delete(`/api/v1/marketplace/vendor/github-sync/connections/${id}`),
+  testGithubConnection: (id) => api.post(`/api/v1/marketplace/vendor/github-sync/connections/${id}/test`),
+};
+
+// Unauthenticated vendor-submission pipeline (hub_api marketplace_vendor.py vendor_public_bp).
+export const vendorPublicApi = {
+  submit: (data) => api.post('/api/v1/marketplace/public/vendor/submit', data),
+  getSubmissionStatus: (submissionId, email) =>
+    api.get(`/api/v1/marketplace/public/vendor/submissions/${encodeURIComponent(submissionId)}`, { params: { email } }),
 };
 
 export const marketplaceAdminApi = {
@@ -704,6 +583,13 @@ export const marketplaceAdminApi = {
   getSubmissions: (params) => api.get('/api/v1/marketplace/admin/marketplace/submissions', { params }),
   approveSubmission: (id, data) => api.post(`/api/v1/marketplace/admin/marketplace/submissions/${id}/approve`, data),
   rejectSubmission: (id, data) => api.post(`/api/v1/marketplace/admin/marketplace/submissions/${id}/reject`, data),
+  getVendorSubmission: (id) => api.get(`/api/v1/marketplace/admin/marketplace/vendor-submissions/${id}`),
+  approveVendorSubmission: (id, data) =>
+    api.post(`/api/v1/marketplace/admin/marketplace/vendor-submissions/${id}/approve`, data),
+  rejectVendorSubmission: (id, data) =>
+    api.post(`/api/v1/marketplace/admin/marketplace/vendor-submissions/${id}/reject`, data),
+  requestVendorSubmissionInfo: (id, data) =>
+    api.post(`/api/v1/marketplace/admin/marketplace/vendor-submissions/${id}/request-info`, data),
   getSettings: () => api.get('/api/v1/marketplace/admin/marketplace/settings'),
   updateSettings: (data) => api.put('/api/v1/marketplace/admin/marketplace/settings', data),
 };
@@ -805,44 +691,6 @@ export const workflowApi = {
     api.post(`/api/v1/admin/${communityId}/workflows/${workflowId}/webhooks/${webhookId}/regenerate`),
 };
 
-// Calendar API
-export const calendarApi = {
-  // OAuth
-  getGoogleAuthUrl: () => api.get('/api/v1/calendar/oauth/google/auth-url'),
-  getMicrosoftAuthUrl: () => api.get('/api/v1/calendar/oauth/microsoft/auth-url'),
-  getConnectedCalendars: () => api.get('/api/v1/calendar/oauth/calendars'),
-  syncCalendar: (id) => api.post(`/api/v1/calendar/oauth/calendars/${id}/sync`),
-  disconnectCalendar: (id) => api.delete(`/api/v1/calendar/oauth/calendars/${id}`),
-
-  // Availability
-  getAvailabilitySettings: () => api.get('/api/v1/calendar/availability/settings'),
-  updateAvailabilitySettings: (data) => api.put('/api/v1/calendar/availability/settings', data),
-  getWeeklyAvailability: () => api.get('/api/v1/calendar/availability/weekly'),
-  updateWeeklyAvailability: (data) => api.put('/api/v1/calendar/availability/weekly', data),
-  getAvailableSlots: (userId, date, duration) => api.get(`/api/v1/calendar/availability/${userId}/slots`, { params: { date, duration } }),
-
-  // Booking Pages
-  createBookingPage: (data) => api.post('/api/v1/calendar/booking-pages', data),
-  getBookingPages: () => api.get('/api/v1/calendar/booking-pages'),
-  getBookingPage: (idOrSlug) => api.get(`/api/v1/calendar/booking-pages/${idOrSlug}`),
-  updateBookingPage: (id, data) => api.put(`/api/v1/calendar/booking-pages/${id}`, data),
-  deleteBookingPage: (id) => api.delete(`/api/v1/calendar/booking-pages/${id}`),
-
-  // Public Booking
-  getBookingSlots: (slug, date) => api.get(`/api/v1/calendar/book/${slug}/slots`, { params: { date } }),
-  createBooking: (slug, data) => api.post(`/api/v1/calendar/book/${slug}`, data),
-  getBooking: (uuid) => api.get(`/api/v1/calendar/bookings/${uuid}`),
-  cancelBooking: (uuid) => api.delete(`/api/v1/calendar/bookings/${uuid}`),
-  getMyBookings: (params) => api.get('/api/v1/calendar/my-bookings', { params }),
-
-  // Group
-  addGroupMember: (pageId, data) => api.post(`/api/v1/calendar/booking-pages/${pageId}/members`, data),
-  removeGroupMember: (pageId, userId) => api.delete(`/api/v1/calendar/booking-pages/${pageId}/members/${userId}`),
-  getGroupMembers: (pageId) => api.get(`/api/v1/calendar/booking-pages/${pageId}/members`),
-  getGroupAvailability: (pageId, date) => api.get(`/api/v1/calendar/booking-pages/${pageId}/group-availability`, { params: { date } }),
-  getBestSlots: (pageId, start, end, limit) => api.get(`/api/v1/calendar/booking-pages/${pageId}/best-slots`, { params: { start, end, limit } }),
-};
-
 // Inventory (Quartermaster) API
 export const inventoryApi = {
   // Admin
@@ -900,13 +748,6 @@ export const tokenApi = {
 };
 
 // ─── Join Request API ────────────────────────────────────────────────────────
-export const joinRequestApi = {
-  submit: (communityId, data) => api.post(`/community/${communityId}/join-requests`, data),
-  getMine: (communityId) => api.get(`/community/${communityId}/join-requests/mine`),
-  list: (communityId) => api.get(`/admin/${communityId}/join-requests`),
-  approve: (communityId, requestId) => api.put(`/admin/${communityId}/join-requests/${requestId}/approve`),
-  reject: (communityId, requestId) => api.put(`/admin/${communityId}/join-requests/${requestId}/reject`),
-};
 
 // ─── Passkey API ─────────────────────────────────────────────────────────────
 export const userOAuthApi = {
@@ -924,6 +765,33 @@ export const passkeyApi = {
   removeCredential: (id) => api.delete(`/api/v1/user/passkey/credentials/${id}`),
   startLogin: (data) => api.post('/api/v1/auth/passkey/login/start', data),
   finishLogin: (data) => api.post('/api/v1/auth/passkey/login/finish', data),
+};
+
+/**
+ * Account MFA (hub_api/blueprints/v1/mfa.py). TOTP is the preferred method; the
+ * otpauth URI returned by `enrollTotp` is rendered as a QR code in the browser
+ * only (never sent to a third-party QR service). Login-step calls carry the
+ * opaque `mfaToken` from a 202 `/auth/login` answer. Enrolling a method while
+ * another is already active needs `reauth` = `{ password, code }` (same shape as
+ * disable / regenerate); the first method is enrolled without it.
+ */
+const reauthBody = (reauth) =>
+  reauth ? { code: reauth.code, password: reauth.password || undefined } : undefined;
+
+export const mfaApi = {
+  status: () => api.get('/api/v1/auth/mfa/status'),
+  enrollTotp: (reauth) => api.post('/api/v1/auth/mfa/totp/enroll', reauthBody(reauth)),
+  confirmTotp: (code) => api.post('/api/v1/auth/mfa/totp/confirm', { code }),
+  enrollEmail: (reauth) => api.post('/api/v1/auth/mfa/email/enroll', reauthBody(reauth)),
+  confirmEmail: (code) => api.post('/api/v1/auth/mfa/email/confirm', { code }),
+  sendEmailCode: () => api.post('/api/v1/auth/mfa/email/send-code'),
+  disable: ({ method, code, password }) =>
+    api.post('/api/v1/auth/mfa/disable', { method, code, password: password || undefined }),
+  regenerateRecoveryCodes: ({ code, password }) =>
+    api.post('/api/v1/auth/mfa/recovery-codes/regenerate', { code, password: password || undefined }),
+  loginSendEmail: (mfaToken) => api.post('/api/v1/auth/mfa/login/email', { mfaToken }),
+  loginVerify: ({ mfaToken, method, code }) =>
+    api.post('/api/v1/auth/mfa/login/verify', { mfaToken, method, code }),
 };
 
 // ─── Interaction (Hub Channels, Forums, Voice) API ──────────────────────────
@@ -960,15 +828,7 @@ export const interactionApi = {
   deleteReply: (communityId, replyId) =>
     api.delete(`/api/v1/admin/${communityId}/interaction/forum/replies/${replyId}`),
 
-  // Voice rooms (proxied to module_rtc via calls controller)
-  getVoiceRooms: (communityId) =>
-    api.get(`/api/v1/community/${communityId}/interact/voice/rooms`),
-  joinVoiceRoom: (communityId, roomName) =>
-    api.post(`/api/v1/community/${communityId}/interact/voice/rooms/${encodeURIComponent(roomName)}/join`),
-  leaveVoiceRoom: (communityId, roomName) =>
-    api.post(`/api/v1/community/${communityId}/interact/voice/rooms/${encodeURIComponent(roomName)}/leave`),
-  createAdHocVoiceRoom: (communityId, data) =>
-    api.post(`/api/v1/community/${communityId}/interact/voice/rooms`, data),
+  // Member voice rooms moved to the typed `services/callsApi.ts`.
 };
 
 // ─── Server Manager (RCON / Voice) API ──────────────────────────────────────
@@ -1016,6 +876,12 @@ export const rconApi = {
     api.get(`/api/v1/admin/${communityId}/rcon/info/${serverId}/players`),
 };
 
+// Enterprise tenant SSO (SAML / custom OIDC / Google connections) -- public, pre-auth.
+export const ssoApi = {
+  getOptions: (tenant) => api.get('/api/v1/auth/sso/options', { params: tenant ? { tenant } : {} }),
+  start: (connectionId) => api.get(`/api/v1/auth/sso/${encodeURIComponent(connectionId)}/start`),
+};
+
 // ── Tenant API ─────────────────────────────────────────────────────
 export const tenantApi = {
   getLoginInfo: (slug) => api.get(`/api/v1/auth/tenant/${slug}`),
@@ -1023,12 +889,19 @@ export const tenantApi = {
   updateTenant: (slug, data) => api.put(`/api/v1/tenant/${slug}`, data),
   getSettings: (slug) => api.get(`/api/v1/tenant/${slug}/settings`),
   updateSettings: (slug, settings) => api.put(`/api/v1/tenant/${slug}/settings`, { settings }),
+  // Signup email-domain restriction (PUT needs the per-action tenant.signup_domains:write scope).
+  getSignupDomains: (slug) => api.get(`/api/v1/tenant/${slug}/signup-domains`),
+  updateSignupDomains: (slug, domains) => api.put(`/api/v1/tenant/${slug}/signup-domains`, { domains }),
+  // Verified-user community creation toggle + registration restriction mode
+  // (PUT needs the per-action tenant.access_policy:write scope).
+  getAccessPolicy: (slug) => api.get(`/api/v1/tenant/${slug}/access-policy`),
+  updateAccessPolicy: (slug, data) => api.put(`/api/v1/tenant/${slug}/access-policy`, data),
   getCommunities: (slug, params) => api.get(`/api/v1/tenant/${slug}/communities`, { params }),
-  getModules: (slug) => api.get(`/api/v1/tenant/${slug}/modules`),
-  updateModules: (slug, allowedModuleIds) => api.put(`/api/v1/tenant/${slug}/modules`, { allowedModuleIds }),
   getAdmins: (slug) => api.get(`/api/v1/tenant/${slug}/admins`),
   addAdmin: (slug, userId, role) => api.post(`/api/v1/tenant/${slug}/admins`, { userId, role }),
   removeAdmin: (slug, userId) => api.delete(`/api/v1/tenant/${slug}/admins/${userId}`),
+  getReputationConfig: (slug) => api.get(`/api/v1/tenant/${slug}/reputation/config`),
+  updateReputationConfig: (slug, data) => api.put(`/api/v1/tenant/${slug}/reputation/config`, data),
 };
 
 // ── Community Roles API ────────────────────────────────────────────
@@ -1051,4 +924,67 @@ export const superadminTenantApi = {
   create: (data) => api.post('/api/v1/superadmin/tenants', data),
   update: (id, data) => api.put(`/api/v1/superadmin/tenants/${id}`, data),
   delete: (id) => api.delete(`/api/v1/superadmin/tenants/${id}`),
+};
+
+// ── Bundle Onboarding API (hub_api/blueprints/v1/bundle_versions.py +
+// bundle_approvals.py) ─────────────────────────────────────────────
+// `app_id` is a URL path segment, not a query value -- encoded so a
+// namespace like `acme.widgets.mybundle` round-trips
+// safely even though it already only contains URL-safe characters.
+export const bundleApi = {
+  // multipart: `manifest` (YAML, required) + `component` (prebuilt WASM,
+  // vendors) OR `source` (tarball, platform:admin only). `source` is
+  // deliberately never sent by vendor-facing UI -- vendor uploads are
+  // 400-refused server-side (services/vendor_bundle_authz.py).
+  createVersion: (appId, formData) =>
+    api.post(`/api/v1/apps/${encodeURIComponent(appId)}/versions`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
+  listVersions: (appId) => api.get(`/api/v1/apps/${encodeURIComponent(appId)}/versions`),
+  getVersion: (appId, version) =>
+    api.get(`/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}`),
+  getPermissions: (appId, version) =>
+    api.get(
+      `/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}/permissions`,
+    ),
+  approveVersion: (appId, version, data) =>
+    api.post(
+      `/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}/approve`,
+      data,
+    ),
+  denyVersion: (appId, version, data) =>
+    api.post(
+      `/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}/deny`,
+      data,
+    ),
+  // Dangerous access grants (platform tables, ...) a version requests + approval state.
+  getAccessGrants: (appId, version) =>
+    api.get(
+      `/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}/access-grants`,
+    ),
+  // Global approval of the requested permission ids; every dangerous id must be acked.
+  approvePermissions: (appId, version, approvedPermissions) =>
+    api.post(
+      `/api/v1/apps/${encodeURIComponent(appId)}/versions/${encodeURIComponent(version)}/permissions/approve`,
+      { approvedPermissions },
+    ),
+  // Bulk approve/reject: `items` = [{appId, version}] (max 200); per-item results in body.
+  bulkApprovals: (action, items, reason) =>
+    api.post('/api/v1/apps/approvals/bulk', { action, items, ...(reason ? { reason } : {}) }),
+};
+
+// ── Global-Admin Bundle Approval Queue (hub_api/blueprints/v1/bundle_admin.py) ──
+export const bundleAdminApi = {
+  listPendingVersions: (params) => api.get('/api/v1/admin/bundle-versions', { params }),
+  // Installed bundles (global current installs) -- params: { kind: 'app' | 'service' }.
+  listInstalled: (params) => api.get('/api/v1/superadmin/bundles', { params }),
+  // Service-bundle global disable (409 has_dependents unless force) / enable.
+  disableService: (appId, force = false) =>
+    api.post(
+      `/api/v1/superadmin/bundles/${encodeURIComponent(appId)}/disable`,
+      null,
+      force ? { params: { force: 'true' } } : undefined,
+    ),
+  enableService: (appId) =>
+    api.post(`/api/v1/superadmin/bundles/${encodeURIComponent(appId)}/enable`),
 };

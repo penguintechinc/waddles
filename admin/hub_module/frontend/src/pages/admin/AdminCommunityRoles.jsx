@@ -90,6 +90,13 @@ function ScopesGrid({ selected, onChange, disabled }) {
   );
 }
 
+/** Pulls the most specific message out of a hub-api error response. */
+function apiErrorMessage(err, fallback) {
+  const data = err?.response?.data;
+  const nested = typeof data?.error === 'string' ? data.error : data?.error?.message;
+  return data?.message ?? nested ?? fallback;
+}
+
 function RoleForm({ initial, onSave, onCancel, saving }) {
   const [form, setForm] = useState(
     initial
@@ -129,50 +136,54 @@ function RoleForm({ initial, onSave, onCancel, saving }) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
         <div>
-          <label className="block text-sm font-medium text-navy-300 mb-1">
+          <label htmlFor="admin-community-roles-name-lowercase" className="block text-sm font-medium text-navy-300 mb-1">
             Name <span className="text-navy-500 font-normal">(lowercase)</span>
           </label>
           <input
+            id="admin-community-roles-name-lowercase"
             type="text"
             required
             value={form.name}
             onChange={handleNameChange}
-            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:outline-none focus:border-sky-500"
+            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500"
             placeholder="e.g. moderator"
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-navy-300 mb-1">Display Name</label>
+          <label htmlFor="admin-community-roles-display-name" className="block text-sm font-medium text-navy-300 mb-1">Display Name</label>
           <input
+            id="admin-community-roles-display-name"
             type="text"
             required
             value={form.displayName}
             onChange={(e) => set('displayName', e.target.value)}
-            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:outline-none focus:border-sky-500"
+            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500"
             placeholder="e.g. Moderator"
           />
         </div>
         <div className="sm:col-span-2">
-          <label className="block text-sm font-medium text-navy-300 mb-1">Description</label>
+          <label htmlFor="admin-community-roles-description" className="block text-sm font-medium text-navy-300 mb-1">Description</label>
           <textarea
+            id="admin-community-roles-description"
             value={form.description}
             onChange={(e) => set('description', e.target.value)}
             rows={2}
-            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:outline-none focus:border-sky-500 resize-none"
+            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500 resize-none"
             placeholder="Optional description"
           />
         </div>
         <div>
-          <label className="block text-sm font-medium text-navy-300 mb-1">
+          <label htmlFor="admin-community-roles-priority-0-49" className="block text-sm font-medium text-navy-300 mb-1">
             Priority <span className="text-navy-500 font-normal">(0–49)</span>
           </label>
           <input
+            id="admin-community-roles-priority-0-49"
             type="number"
             min={0}
             max={49}
             value={form.priority}
             onChange={(e) => set('priority', Math.max(0, Math.min(49, parseInt(e.target.value, 10) || 0)))}
-            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:outline-none focus:border-sky-500"
+            className="bg-navy-900 border border-navy-600 text-sky-100 rounded-lg px-3 py-2 w-full focus:border-sky-500"
           />
         </div>
       </div>
@@ -238,6 +249,9 @@ function RoleRow({ role, onEdit, onDelete }) {
   const displayName = role.displayName ?? role.display_name ?? role.name;
   const scopeCount = role.scopes?.length ?? 0;
   const isSystem = role.is_system ?? false;
+  // hub-api sends these per role (admin: neither; moderator: edit only; custom: both).
+  const canEdit = role.scopes_editable ?? !isSystem;
+  const canDelete = role.deletable ?? !isSystem;
 
   return (
     <div className="bg-navy-800 border border-navy-700 rounded-xl px-4 py-3 flex items-center justify-between gap-4">
@@ -264,8 +278,13 @@ function RoleRow({ role, onEdit, onDelete }) {
           )}
         </div>
       </div>
-      {!isSystem && (
-        <div className="flex items-center gap-1 flex-shrink-0">
+      <div className="flex items-center gap-1 flex-shrink-0">
+        {!canEdit && !canDelete && (
+          <span className="text-xs text-navy-400" title="Predefined role; its scopes are fixed">
+            Locked
+          </span>
+        )}
+        {canEdit && (
           <button
             onClick={() => onEdit(role)}
             className="p-1.5 text-navy-400 hover:text-sky-300 rounded transition-colors"
@@ -273,6 +292,8 @@ function RoleRow({ role, onEdit, onDelete }) {
           >
             <PencilIcon className="h-4 w-4" />
           </button>
+        )}
+        {canDelete && (
           <button
             onClick={() => onDelete(role)}
             className="p-1.5 text-navy-400 hover:text-red-400 rounded transition-colors"
@@ -280,8 +301,8 @@ function RoleRow({ role, onEdit, onDelete }) {
           >
             <TrashIcon className="h-4 w-4" />
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -309,7 +330,7 @@ export default function AdminCommunityRoles() {
       raw.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
       setRoles(raw);
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to load roles.');
+      setError(apiErrorMessage(err, 'Failed to load roles.'));
     } finally {
       setLoading(false);
     }
@@ -328,7 +349,7 @@ export default function AdminCommunityRoles() {
       setShowCreate(false);
       await loadRoles();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to create role.');
+      setError(apiErrorMessage(err, 'Failed to create role.'));
     } finally {
       setSaving(false);
     }
@@ -342,7 +363,7 @@ export default function AdminCommunityRoles() {
       setEditRole(null);
       await loadRoles();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to update role.');
+      setError(apiErrorMessage(err, 'Failed to update role.'));
     } finally {
       setSaving(false);
     }
@@ -356,7 +377,7 @@ export default function AdminCommunityRoles() {
       setDeleteRole(null);
       await loadRoles();
     } catch (err) {
-      setError(err?.response?.data?.message ?? 'Failed to delete role.');
+      setError(apiErrorMessage(err, 'Failed to delete role.'));
     } finally {
       setDeleting(false);
     }

@@ -24,10 +24,11 @@ from typing import Any, cast
 from flask_core.api_utils import error_response
 from flask_core.authz import require_scope
 from flask_core.tenancy import tenant_middleware
-from quart import Blueprint, current_app, jsonify, request
+from quart import Blueprint, current_app, request
 from quart_schema import validate_request, validate_response
 
 from services import platform_config_service as svc
+from services.community_public_id import lookup_public_ids
 from services.errors import ApiError
 
 platform_config_bp = Blueprint(
@@ -58,7 +59,7 @@ class CredentialDTO:
     id: int
     platform: str
     integrationType: str
-    communityId: int | None
+    communityId: str | None
     userId: int | None
     accessToken: str | None
     refreshToken: str | None
@@ -133,12 +134,13 @@ class HubSettingsResponse:
     data: dict[str, str]
 
 
-def _credential_dto(row: svc.CredentialRow) -> CredentialDTO:
+def _credential_dto(row: svc.CredentialRow, public_ids: dict[int, str]) -> CredentialDTO:
+    """Credential DTO; `communityId` is the community's PUBLIC UUID (never the numeric id)."""
     return CredentialDTO(
         id=row.id,
         platform=row.platform,
         integrationType=row.integration_type,
-        communityId=row.community_id,
+        communityId=None if row.community_id is None else public_ids[int(row.community_id)],
         userId=row.user_id,
         accessToken="***" if row.access_token_set else None,
         refreshToken="***" if row.refresh_token_set else None,
@@ -158,24 +160,28 @@ def _credential_dto(row: svc.CredentialRow) -> CredentialDTO:
 
 
 @platform_config_bp.route("/platform-config", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope("users:admin")  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope("users:admin")  # type: ignore[misc]
 @validate_response(ListPlatformConfigsResponse)
-async def get_platform_configs() -> ListPlatformConfigsResponse:
+async def get_platform_configs() -> ListPlatformConfigsResponse | tuple[dict[str, object], int]:
     """Get platform configs."""
     async_dal, dal = _dal()
     integration_type = request.args.get("integrationType")
     platform = request.args.get("platform")
-    rows = await svc.get_platform_configs(
-        async_dal, dal, integration_type=integration_type, platform=platform
-    )
-    dtos = [_credential_dto(r) for r in rows]
+    try:
+        rows = await svc.get_platform_configs(
+            async_dal, dal, integration_type=integration_type, platform=platform
+        )
+    except ApiError as exc:
+        return _err(exc)
+    public_ids = await lookup_public_ids(r.community_id for r in rows if r.community_id is not None)
+    dtos = [_credential_dto(r, public_ids) for r in rows]
     return ListPlatformConfigsResponse(success=True, data=dtos, count=len(dtos))
 
 
 @platform_config_bp.route("/platform-config/<platform>", methods=["PUT"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope("users:admin")  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope("users:admin")  # type: ignore[misc]
 @validate_request(UpdatePlatformConfigRequest)
 @validate_response(MessageResponse)
 async def update_platform_config(
@@ -197,16 +203,17 @@ async def update_platform_config(
 
 
 @platform_config_bp.route("/platform-config/<platform>/test", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope("users:admin")  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope("users:admin")  # type: ignore[misc]
 @validate_response(TestConnectionResponse)
 async def test_platform_connection(
     platform: str,
 ) -> TestConnectionResponse | tuple[dict[str, object], int]:
     """Test platform connection."""
-    async_dal, dal = _dal()
+    auth_header = request.headers.get("Authorization", "")
+    bearer = auth_header[7:] if auth_header.lower().startswith("bearer ") else None
     try:
-        valid, error = await svc.test_platform_connection(async_dal, dal, platform=platform)
+        valid, error = await svc.test_platform_connection(platform, bearer_token=bearer)
     except ApiError as exc:
         return _err(exc)
     return TestConnectionResponse(
@@ -218,8 +225,8 @@ async def test_platform_connection(
 
 
 @platform_config_bp.route("/settings", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope("users:admin")  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope("users:admin")  # type: ignore[misc]
 @validate_response(HubSettingsResponse)
 async def get_hub_settings() -> HubSettingsResponse:
     """Get hub settings."""
@@ -229,13 +236,15 @@ async def get_hub_settings() -> HubSettingsResponse:
 
 
 @platform_config_bp.route("/settings", methods=["PUT"])
-@tenant_middleware  # type: ignore[untyped-decorator]
-@require_scope("users:admin")  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
+@require_scope("users:admin")  # type: ignore[misc]
+@validate_response(HubSettingsResponse)
 async def update_hub_settings() -> tuple[Any, int]:
     """Update hub settings.
 
-    NOT `@validate_request`/`@validate_response` -- Node's `updateHubSettings`
-    accepts an arbitrary flat key/value body (`for (const [key, value] of
+    NOT `@validate_request` (the response IS validated against
+    `HubSettingsResponse`) -- Node's `updateHubSettings` accepts an
+    arbitrary flat key/value body (`for (const [key, value] of
     Object.entries(req.body))`), not a fixed shape; quart-schema's
     dataclass-based `@validate_request` has no "arbitrary extra keys"
     escape hatch the way Node's untyped `req.body` does. Reads the raw
@@ -249,7 +258,7 @@ async def update_hub_settings() -> tuple[Any, int]:
             error_response("Request body must be a JSON object", 400, "BAD_REQUEST"),
         )
     settings = await svc.update_hub_settings(async_dal, dal, updates=updates)
-    return jsonify({"success": True, "data": settings}), 200
+    return HubSettingsResponse(success=True, data=settings), 200
 
 
 BLUEPRINTS: list[Blueprint] = [platform_config_bp]

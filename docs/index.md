@@ -12,14 +12,14 @@ overlays — ships as **App Bundles**: versioned packages of per-stage scripts t
 makes available, and a community activates. First-party functionality is built as bundles too;
 there is no separate "built-in" code path.
 
-Product capability is organized into 7 modules, **SCCEMBS**: Socials, Customers, Community, Event,
-Marketing, Bot, Streaming — each independently toggleable and tier-gated. See
+Product capability is organized into 7 modules, **SCCEBM** (+ Streaming): Socials, Customer, Community, Event, Bot, Marketing — each independently toggleable and tier-gated. See
 [Architecture](ARCHITECTURE.md) for the full container/module breakdown.
 
 ## Key Features
 
 ### Fixed pipeline, App Bundle extensibility
 - 8-container ingest → process → action → presentation pipeline, each stage independently scalable
+- App Bundles execute as **WASI 0.2 WebAssembly components** in credential-less gVisor (`runsc`) sandboxes, using host-resolved `caller_can(scope)` authorization
 - App Bundles installed/available/activated through a 3-tier lifecycle (`installed ⊆ available ⊆ activated`, narrowing global → tenant → community)
 - Multiple bundles can run side by side for the same Feature — no single-winner override
 
@@ -42,8 +42,8 @@ Marketing, Bot, Streaming — each independently toggleable and tier-gated. See
 ## Getting Started
 
 ```bash
-git clone https://github.com/penguintechinc/waddlebot.git
-cd waddlebot
+git clone https://github.com/penguintechinc/waddles.git
+cd waddles
 helm install waddlebot ./k8s/helm/waddlebot -n waddlebot --create-namespace \
   -f k8s/helm/waddlebot/values-alpha.yaml
 ```
@@ -66,21 +66,27 @@ Full deployment and first-run walkthrough: [Quick Start](QUICKSTART.md).
    └───────▶│ svc-streaming │ RTC + HLS/RTMP/AV1 record/forward/transcode
             └───────────────┘
 
-  svc-core   identity · security · credentials · entitlement (gRPC, every stage depends on it)
-  hub-api    admin + tenancy + marketplace + billing + gRPC/REST/MCP (control plane)
-  hub-webui  React SPA + Express static-serve/proxy
+  svc-core   identity · security · credentials · entitlement (RustLang, gRPC, every stage depends on it)
+  hub-api    admin + tenancy + marketplace + billing + gRPC/REST/MCP (Python/Quart control plane)
+  hub-webui  ExpressScript + ReactJS (static-serve/proxy)
 ```
 
-Full detail, per-container table, and current build status: [Architecture](ARCHITECTURE.md).
+Messages crossing a stage boundary are typed `flask_core.stream_pipeline` dataclasses
+(`PlatformEvent`, `StageEnvelope`), not raw dicts.
+
+Full detail, per-container table, typed stage contract, and current build status:
+[Architecture](ARCHITECTURE.md).
 
 ## Core Components
 
 | Component | Description | Technology |
 |-----------|-------------|------------|
-| `svc-core` | Identity, security, credentials, entitlement | Python/Quart, gRPC |
+| `svc-core` | Identity, security, credentials, entitlement | RustLang, gRPC |
+| `svc-ingest`, `svc-process`, `svc-action` | Event pipeline receivers, routing, and outbound actions | RustLang |
+| `svc-presentation` | Overlays + Music Station for OBS browser sources | RustLang |
+| `svc-streaming` | RTC + broadcast media control plane | RustLang |
 | `hub-api` | Admin, tenancy, marketplace, billing, AI routing, MCP | Python/Quart |
-| `hub-webui` | Community/admin web portal | React 18, Express |
-| `svc-presentation` | Overlays + Music Station for OBS browser sources | Python/Quart |
+| `hub-webui` | Community/admin web portal static-serve & proxy | ExpressScript + ReactJS |
 
 ## Why Waddles?
 
@@ -91,7 +97,7 @@ Full detail, per-container table, and current build status: [Architecture](ARCHI
 
 **For developers**
 - Author an App Bundle against a documented per-stage contract instead of a monolith
-- Python/Quart across the pipeline; one Node container (`hub-webui`) only
+- RustLang across `svc-*` containers; Python/Quart for `hub-api`; ExpressScript + ReactJS for `hub-webui`
 - OpenAPI-generated REST, gRPC, and MCP surfaces on `hub-api`
 
 **For streamers**
@@ -103,6 +109,11 @@ Full detail, per-container table, and current build status: [Architecture](ARCHI
 - **[Quick Start](QUICKSTART.md)** — step-by-step deployment
 - **[Architecture](ARCHITECTURE.md)** — 8-container pipeline, App Bundle model, build status
 - **[App Bundle SDK](plans/2026-08-31-app-bundle-sdk-design.md)** — bundle authoring spec
+- **[Enterprise SSO](SSO.md)** — SAML 2.0 / OIDC (Enterprise) and Google (Professional) sign-in: deployment, setup, security model
+- **[JWT Verification](JWT_VERIFICATION.md)** — verifier hardening (one alg per verifier, enforced `iss`/`aud`/claims, `kid`), rejection reasons, per-algorithm metric
+- **[Session Revocation](TOKEN_REVOCATION.md)** — 15-minute access tokens, rotating refresh tokens, server-side revocation (jti / session / revoke-all), outage policy, Rust follow-up contract
+- **[Provider connections](PROVIDER_CONNECTIONS.md)** — standard Twitch/Discord/Slack connection API: per-community encrypted token store, adapter interface, data-plane contract
+- **[Resolve platform user (detokenizer)](reference/identity-resolve-platform-user.md)** — `IdentityService.ResolvePlatformUser`: community-scoped UUID -> raw platform user id for the outbound executor (scope, no-oracle misses, audit)
 - **[Contributing](CONTRIBUTING.md)** — how to contribute
 
 ## Community & Support

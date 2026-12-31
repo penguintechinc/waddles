@@ -1,0 +1,161 @@
+{
+  "contract": "translate-tools",
+  "version": 1,
+  "target_app_id": "penguintechinc.waddles.translate-service",
+  "doc": "Authoritative schemas for the Translation SERVICE bundle tools (producer: bundles/rust/translate-service). Consumers MUST send only placeholder-masked text plus placeholder {token, kind} metadata (never raw usernames, emails, mentions, or secrets).",
+  "tools": {
+    "translate.text": {
+      "access": "read",
+      "risk": "normal",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "masked_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "placeholders": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "object",
+              "properties": {
+                "token": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                }
+              },
+              "required": ["token", "kind"],
+              "additionalProperties": false
+            }
+          },
+          "target_lang": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 16
+          },
+          "source_lang": {
+            "type": ["string", "null"],
+            "minLength": 2,
+            "maxLength": 16
+          },
+          "provider_mode": {
+            "enum": [
+              "auto",
+              "google_cloud",
+              "free_compare",
+              "libretranslate",
+              "googletrans"
+            ]
+          },
+          "enable_translategemma": {
+            "type": "boolean"
+          },
+          "cache_ttl_secs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          }
+        },
+        "required": ["masked_text", "target_lang"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "translated_text": {
+            "type": "string"
+          },
+          "detected_source_lang": {
+            "type": ["string", "null"]
+          },
+          "target_lang": {
+            "type": "string"
+          },
+          "provider_used": {
+            "enum": [
+              "google_cloud",
+              "translategemma",
+              "libretranslate",
+              "googletrans"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": { "type": "string" },
+                "text": { "type": "string" }
+              },
+              "required": ["provider", "text"]
+            }
+          },
+          "gemma_used": {
+            "type": "boolean"
+          },
+          "cached": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "translated_text",
+          "target_lang",
+          "provider_used",
+          "candidates",
+          "gemma_used",
+          "cached"
+        ]
+      }
+    },
+    "translate.detect": {
+      "access": "read",
+      "risk": "normal",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "masked_text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "provider_mode": {
+            "enum": [
+              "auto",
+              "google_cloud",
+              "free_compare",
+              "libretranslate",
+              "googletrans"
+            ]
+          }
+        },
+        "required": ["masked_text"],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "provider_used": {
+            "type": "string"
+          }
+        },
+        "required": ["language", "confidence", "provider_used"]
+      }
+    }
+  }
+}

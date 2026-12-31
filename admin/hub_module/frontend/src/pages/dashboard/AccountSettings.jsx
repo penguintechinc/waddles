@@ -1,7 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import useAuthProviders from '../../hooks/useAuthProviders';
 import api, { passkeyApi, userOAuthApi } from '../../services/api';
+import { ServedFeature } from '../../components/ui';
+import MfaSettings from '../../components/security/MfaSettings';
+import { isFeatureServed } from '../../lib/unservedFeatures';
 import {
   UserCircleIcon,
   LinkIcon,
@@ -61,6 +65,7 @@ const PLATFORMS = {
 
 function AccountSettings() {
   const { user } = useAuth();
+  const { platforms: enabledPlatforms } = useAuthProviders();
   const [searchParams] = useSearchParams();
   const [linkedPlatforms, setLinkedPlatforms] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -105,7 +110,7 @@ function AccountSettings() {
     }
 
     loadUserData();
-    loadOAuthCredentials();
+    if (isFeatureServed('user-oauth-credentials')) loadOAuthCredentials();
   }, [searchParams]);
 
   const loadOAuthCredentials = async () => {
@@ -358,7 +363,9 @@ function AccountSettings() {
         </p>
 
         <div className="space-y-3">
-          {Object.entries(PLATFORMS).map(([key, platform]) => {
+          {Object.entries(PLATFORMS)
+            .filter(([key]) => enabledPlatforms.includes(key) || isLinked(key))
+            .map(([key, platform]) => {
             const linked = isLinked(key);
             const info = getLinkedInfo(key);
 
@@ -449,10 +456,11 @@ function AccountSettings() {
             <form onSubmit={handleSetPassword} className="p-4 bg-navy-900 rounded-lg border border-navy-700 space-y-4">
               {user?.hasPassword && (
                 <div>
-                  <label className="block text-sm font-medium text-sky-200 mb-1">
+                  <label htmlFor="account-settings-current-password" className="block text-sm font-medium text-sky-200 mb-1">
                     Current Password
                   </label>
                   <input
+                    id="account-settings-current-password"
                     type="password"
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
@@ -462,10 +470,11 @@ function AccountSettings() {
                 </div>
               )}
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">
+                <label htmlFor="account-settings-new-password" className="block text-sm font-medium text-sky-200 mb-1">
                   New Password
                 </label>
                 <input
+                  id="account-settings-new-password"
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -476,10 +485,11 @@ function AccountSettings() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">
+                <label htmlFor="account-settings-confirm-new-password" className="block text-sm font-medium text-sky-200 mb-1">
                   Confirm New Password
                 </label>
                 <input
+                  id="account-settings-confirm-new-password"
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -515,6 +525,18 @@ function AccountSettings() {
             You can always sign in using any connected platform. Setting a password allows you to also sign in with your email.
           </p>
         </div>
+      </div>
+
+      {/* Two-step verification (MFA): authenticator app first (recommended), email second */}
+      <div className="card p-6 mt-6" data-testid="account-mfa-card">
+        <div className="flex items-center gap-3 mb-4">
+          <ShieldCheckIcon className="w-6 h-6 text-gold-400" />
+          <h2 className="text-xl font-semibold text-sky-100">Two-step verification</h2>
+        </div>
+        <p className="text-navy-300 mb-4">
+          Require a second step after your password. An authenticator app is the most secure option.
+        </p>
+        <MfaSettings />
       </div>
 
       {/* Passkeys */}
@@ -576,7 +598,8 @@ function AccountSettings() {
           </div>
         )}
       </div>
-      {/* OAuth Credentials */}
+      {/* OAuth Credentials (hub-api serves no /user/oauth/credentials route yet) */}
+      <ServedFeature feature="user-oauth-credentials">
       <div className="card p-6 mt-6">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
@@ -607,8 +630,9 @@ function AccountSettings() {
             <h3 className="font-medium text-sky-100">New OAuth Credential</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">Platform</label>
+                <label htmlFor="account-settings-platform" className="block text-sm font-medium text-sky-200 mb-1">Platform</label>
                 <input
+                  id="account-settings-platform"
                   className="input w-full"
                   placeholder="e.g. twitch, discord"
                   value={oauthForm.platform}
@@ -617,8 +641,9 @@ function AccountSettings() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">Scopes (comma-separated)</label>
+                <label htmlFor="account-settings-scopes-comma-separated" className="block text-sm font-medium text-sky-200 mb-1">Scopes (comma-separated)</label>
                 <input
+                  id="account-settings-scopes-comma-separated"
                   className="input w-full"
                   placeholder="e.g. read:user"
                   value={oauthForm.scopes}
@@ -626,8 +651,9 @@ function AccountSettings() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">Client ID</label>
+                <label htmlFor="account-settings-client-id" className="block text-sm font-medium text-sky-200 mb-1">Client ID</label>
                 <input
+                  id="account-settings-client-id"
                   className="input w-full"
                   placeholder="Client ID"
                   value={oauthForm.clientId}
@@ -636,8 +662,9 @@ function AccountSettings() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-sky-200 mb-1">Client Secret</label>
+                <label htmlFor="account-settings-client-secret" className="block text-sm font-medium text-sky-200 mb-1">Client Secret</label>
                 <input
+                  id="account-settings-client-secret"
                   type="password"
                   className="input w-full"
                   placeholder="Client Secret"
@@ -689,6 +716,7 @@ function AccountSettings() {
           </div>
         )}
       </div>
+      </ServedFeature>
     </div>
   );
 }

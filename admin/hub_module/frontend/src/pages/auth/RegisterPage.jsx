@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { publicApi } from '../../services/api';
+import ResendVerification from './ResendVerification';
 
 function RegisterPage() {
   const navigate = useNavigate();
@@ -16,6 +17,8 @@ function RegisterPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  // Account created but pending email verification (or the mail could not be sent yet).
+  const [pending, setPending] = useState(null);
 
   useEffect(() => {
     publicApi.getSignupSettings()
@@ -24,6 +27,8 @@ function RegisterPage() {
           loading: false,
           enabled: data.signupEnabled === true,
           allowedDomains: data.allowedDomains,
+          registrationMode: data.registrationMode ?? 'allow_all',
+          requiresDiscordRegistration: data.requiresDiscordRegistration === true,
         });
       })
       .catch(() => setSettings({ loading: false, enabled: false }));
@@ -51,10 +56,16 @@ function RegisterPage() {
       const result = await register(form.email, form.password, form.username);
       if (result?.requiresVerification) {
         setMessage(result.message || 'Check your email to verify your account.');
+        setPending({ email: form.email, error: '' });
       } else {
         navigate('/dashboard');
       }
     } catch (err) {
+      if (err.code === 'verification_email_failed') {
+        // Account exists but the mail did not go out: never a dead end, offer a resend.
+        setPending({ email: form.email, error: err.message });
+        return;
+      }
       setError(err.message || 'Registration failed.');
     } finally {
       setSubmitting(false);
@@ -66,6 +77,38 @@ function RegisterPage() {
   }
 
   if (!settings.enabled) {
+    if (settings.registrationMode === 'discord_members') {
+      return (
+        <div className="min-h-[60vh] flex items-center justify-center px-4">
+          <div className="card max-w-md w-full p-6 text-center">
+            <h1 className="text-2xl font-bold text-gold-400">Discord sign-in required</h1>
+            <p className="mt-3 text-navy-300">
+              Registration is restricted to members of an allowed Discord server or clan. Sign in
+              with Discord to create an account.
+            </p>
+            <Link to="/login" className="inline-block mt-6 text-sky-400 hover:text-sky-300">
+              Sign in with Discord
+            </Link>
+          </div>
+        </div>
+      );
+    }
+    if (settings.registrationMode === 'disabled') {
+      return (
+        <div className="min-h-[60vh] flex items-center justify-center px-4">
+          <div className="card max-w-md w-full p-6 text-center">
+            <h1 className="text-2xl font-bold text-gold-400">Registration disabled</h1>
+            <p className="mt-3 text-navy-300">
+              Self-service registration is disabled. New accounts must be added manually by an
+              administrator.
+            </p>
+            <Link to="/login" className="inline-block mt-6 text-sky-400 hover:text-sky-300">
+              Return to sign in
+            </Link>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-[60vh] flex items-center justify-center px-4">
         <div className="card max-w-md w-full p-6 text-center">
@@ -104,7 +147,11 @@ function RegisterPage() {
           </div>
         )}
 
-        {!message && (
+        {pending && (
+          <ResendVerification initialEmail={pending.email} initialError={pending.error} />
+        )}
+
+        {!message && !pending && (
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <label className="block text-sky-200">
               Username

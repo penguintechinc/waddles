@@ -11,12 +11,15 @@ every `libs/flask_core` DB fixture) stands in for the real Postgres
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from flask_core.tenancy import DEFAULT_TENANT_SLUG
 from quart import Quart
 
-from app import create_app
+from app import bridge_session_cookie_to_bearer, create_app
 from config import HubAPIConfig
+from services.bundle_version_service import BUNDLE_MAX_REQUEST_BYTES
 
 
 def _test_config() -> HubAPIConfig:
@@ -31,8 +34,7 @@ def _test_config() -> HubAPIConfig:
         db_max_retries=1,
         db_retry_delay=1,
         secret_key="change-me-in-production",
-        jwt_algorithm="HS256",
-        default_tenant_slug="global",
+        default_tenant_slug=DEFAULT_TENANT_SLUG,
         posthog_api_key=None,
         posthog_host="https://license.penguintech.io",
         license_server_url="https://license.penguintech.io",
@@ -59,6 +61,16 @@ class TestAppFactoryBoots:
             assert app.config.get("dal") is not None
             assert app.config.get("async_dal") is not None
 
+    def test_max_content_length_is_capped(self, app: Quart) -> None:
+        """The cap is explicit and tied to this app's real ceiling, not Quart's 16 MiB default.
+
+        Quart's own built-in default sits exactly at
+        `BUNDLE_MAX_SOURCE_BYTES`, which would silently reject any
+        legitimate 32 MiB `component` upload before it ever reached this
+        app's own per-part checks.
+        """
+        assert app.config["MAX_CONTENT_LENGTH"] == BUNDLE_MAX_REQUEST_BYTES
+
 
 class TestHealthEndpoint:
     async def test_health_returns_200_and_module_name(self, app: Quart) -> None:
@@ -71,10 +83,43 @@ class TestHealthEndpoint:
             assert body["status"] == "healthy"
 
     async def test_healthz_returns_200(self, app: Quart) -> None:
-        async with app.test_app():
-            client = app.test_client()
-            response = await client.get("/healthz")
-            assert response.status_code == 200
+        """Assert `/healthz` returns 200 with mocked, deterministic `psutil` readings.
+
+        `/healthz` (`flask_core.api_utils`) derives from real host CPU/memory via
+        `psutil` -- mock both so this assertion is deterministic regardless of host
+        load. Without this, `psutil.cpu_percent` reading a transient spike (e.g. a
+        heavily loaded shared dev/CI host with unrelated concurrent processes) trips
+        the >95% threshold and flips this test to a flaky, intermittent 503 with no
+        relation to hub-api's own health. regression: gh-314
+        """
+        with (
+            patch("flask_core.api_utils.psutil.virtual_memory") as mock_vmem,
+            patch("flask_core.api_utils.psutil.cpu_percent", return_value=10.0),
+        ):
+            mock_vmem.return_value.percent = 10.0
+            async with app.test_app():
+                client = app.test_client()
+                response = await client.get("/healthz")
+                assert response.status_code == 200
+
+    async def test_healthz_reports_503_when_resources_degraded(self, app: Quart) -> None:
+        """Regression: the degraded-resource branch of `/healthz` must still 503.
+
+        Pinned via mocked `psutil` (independent of real host state) so this can't
+        silently bitrot into an always-200 endpoint while `test_healthz_returns_200`
+        above is also mocked healthy. regression: gh-314
+        """
+        with (
+            patch("flask_core.api_utils.psutil.virtual_memory") as mock_vmem,
+            patch("flask_core.api_utils.psutil.cpu_percent", return_value=10.0),
+        ):
+            mock_vmem.return_value.percent = 95.0
+            async with app.test_app():
+                client = app.test_client()
+                response = await client.get("/healthz")
+                assert response.status_code == 503
+                body: dict[str, Any] = await response.get_json()
+                assert body["status"] == "degraded"
 
 
 class TestVersionedRoutersMounted:
@@ -96,3 +141,72 @@ class TestVersionedRoutersMounted:
             client = app.test_client()
             response = await client.get("/api/v2/core/platform/default/status")
             assert response.status_code == 401
+
+
+class TestServiceJwtRestRoutesRemoved:
+    """The machine-JWT bootstrap moved to gRPC (`ServiceAuthService`) -- no REST route remains.
+
+    gRPC for all intra-cluster calls: `POST /internal/service-token` and
+    `GET /internal/service-jwks.json` must 404, so a stale client fails loud instead of being
+    served over a second, un-migrated surface. The gRPC contract itself is covered by
+    `tests/test_service_auth_grpc.py`.
+    """
+
+    async def test_service_token_route_is_gone(self, app: Quart) -> None:
+        async with app.test_app():
+            client = app.test_client()
+            response = await client.post(
+                "/internal/service-token",
+                headers={"Authorization": "Bearer whatever"},
+                json={"scope": "identity:ephemeral:mint"},
+            )
+            assert response.status_code == 404
+
+    async def test_service_jwks_route_is_gone(self, app: Quart) -> None:
+        async with app.test_app():
+            response = await app.test_client().get("/internal/service-jwks.json")
+            assert response.status_code == 404
+
+
+class TestSessionCookieBridgeWiredIntoRealApp:
+    """security.md C4 fix -- `app.py`'s cookie->bearer bridge is actually mounted.
+
+    The full round-trip proof (login sets the cookie, a *second* request
+    carrying only that cookie -- no `Authorization` header anywhere --
+    reaches an authenticated route) lives in `tests/test_v1_auth_blueprint.py::
+    TestSessionCookieBridgeEndToEnd`: that file's `auth_db` fixture runs
+    real (`migrate=True`) tables, while this file's `create_app()` binds
+    with `migrate=False` (production: schema owned by SQL migrations --
+    see `services/schema.py::bind_auth_tables`), so a login here has no
+    `hub_users` table to actually query against. This class instead
+    proves the hook is wired into the real app object `create_app()`
+    returns, and exercises the two request paths that never touch the DB
+    at all (no auth present; an explicit, invalid bearer header).
+    """
+
+    def test_bridge_is_registered_as_an_app_wide_before_request_hook(self, app: Quart) -> None:
+        # Quart keys `before_request_funcs` by blueprint name; `None` is
+        # the app-wide (no-blueprint) scope `app.before_request()` used.
+        hooks = app.before_request_funcs.get(None, [])
+        assert bridge_session_cookie_to_bearer in hooks
+
+    async def test_authenticated_request_without_cookie_or_header_is_unauthenticated(
+        self, app: Quart
+    ) -> None:
+        async with app.test_app():
+            client = app.test_client()
+            response = await client.get("/api/v1/auth/me")
+            assert response.status_code == 200
+            body = await response.get_json()
+            assert body["user"] is None
+
+    async def test_explicit_bearer_header_still_wins_over_no_cookie(self, app: Quart) -> None:
+        """The bridge is additive -- an existing Authorization caller is untouched."""
+        async with app.test_app():
+            client = app.test_client()
+            response = await client.post(
+                "/api/v1/auth/refresh", headers={"Authorization": "Bearer not-a-real-token"}
+            )
+            # Rejected on the token's own merits (invalid), never silently
+            # swapped for a (nonexistent) cookie -- proves header precedence.
+            assert response.status_code in (400, 401)

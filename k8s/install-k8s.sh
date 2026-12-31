@@ -10,7 +10,6 @@
 #
 # Options:
 #   --helm              Use Helm chart for deployment (default)
-#   --manifests         Use raw Kubernetes manifests for deployment
 #   --build-images      Build and push Docker images to registry
 #   --skip-build        Skip image building (use existing images)
 #   --registry URL      Container registry URL (default: localhost:5000)
@@ -223,33 +222,11 @@ build_and_push_images() {
 
     log_info "Building and pushing Docker images to registry: $REGISTRY"
 
-    # List of all modules to build
+    # Legacy per-module Python images were retired; live images are built by CI / scripts/alpha-deploy.sh
     declare -a MODULES=(
-        "processing/router_module"
-        "admin/hub_module"
-        "core/identity_core_module"
-        "core/labels_core_module"
-        "core/browser_source_core_module"
-        "core/reputation_module"
-        "core/community_module"
-        "core/ai_researcher_module"
-        "trigger/receiver/twitch_module"
-        "trigger/receiver/discord_module"
-        "trigger/receiver/slack_module"
-        "trigger/receiver/youtube_live_module"
-        "trigger/receiver/kick_module_flask"
-        "action/interactive/ai_interaction_module"
-        "action/interactive/alias_interaction_module"
-        "action/interactive/shoutout_interaction_module"
-        "action/interactive/inventory_interaction_module"
-        "action/interactive/calendar_interaction_module"
-        "action/interactive/memories_interaction_module"
-        "action/interactive/youtube_music_interaction_module"
-        "action/interactive/spotify_interaction_module"
-        "action/interactive/loyalty_interaction_module"
     )
 
-    for module in "${MODULES[@]}"; do
+    for module in ${MODULES[@]+"${MODULES[@]}"}; do
         module_name=$(basename "$module")
         module_path="${PROJECT_ROOT}/${module}"
 
@@ -299,7 +276,7 @@ redis:
   persistence:
     storageClass: ${STORAGE_CLASS}
 
-minio:
+seaweedfs:
   persistence:
     storageClass: ${STORAGE_CLASS}
 
@@ -349,46 +326,6 @@ deploy_with_helm() {
     log_success "Helm deployment initiated"
 }
 
-update_manifests_for_deployment() {
-    log_info "Updating manifests for deployment..."
-
-    MANIFESTS_DIR="${SCRIPT_DIR}/manifests"
-    TEMP_MANIFESTS_DIR="/tmp/waddlebot-manifests"
-
-    # Copy manifests to temp directory
-    cp -r "$MANIFESTS_DIR" "$TEMP_MANIFESTS_DIR"
-
-    # Update image registry in all deployment files
-    find "$TEMP_MANIFESTS_DIR" -name "*.yaml" -type f -exec sed -i \
-        "s|localhost:32000/waddlebot|${REGISTRY}/${IMAGE_PREFIX}|g" {} \;
-
-    # Update storage class
-    find "$TEMP_MANIFESTS_DIR" -name "*.yaml" -type f -exec sed -i \
-        "s|storageClassName: microk8s-hostpath|storageClassName: ${STORAGE_CLASS}|g" {} \;
-
-    # Update ingress class
-    sed -i "s|ingressClassName: public|ingressClassName: ${INGRESS_CLASS}|g" \
-        "$TEMP_MANIFESTS_DIR/ingress.yaml"
-
-    log_success "Manifests updated for deployment"
-}
-
-deploy_with_manifests() {
-    log_info "Deploying WaddleBot with raw Kubernetes manifests..."
-
-    update_manifests_for_deployment
-
-    # Set context if specified
-    if [[ -n "$K8S_CONTEXT" ]]; then
-        kubectl config use-context "$K8S_CONTEXT"
-    fi
-
-    # Apply manifests using kustomize
-    kubectl apply -k /tmp/waddlebot-manifests
-
-    log_success "Manifest deployment initiated"
-}
-
 wait_for_deployment() {
     log_info "Waiting for pods to be ready..."
 
@@ -431,7 +368,7 @@ configure_access() {
         echo "  - Or use: minikube service hub -n $NAMESPACE"
     else
         echo "  - http://waddlebot.local (via Ingress)"
-        echo "  - Or use port-forward: kubectl port-forward -n $NAMESPACE svc/hub 8060:8060"
+        echo "  - Or use port-forward: kubectl port-forward -n $NAMESPACE svc/waddlebot-hub-webui-v3 8080:8080"
     fi
 
     echo ""
@@ -450,14 +387,8 @@ uninstall() {
         kubectl config use-context "$K8S_CONTEXT"
     fi
 
-    if [[ "$DEPLOYMENT_METHOD" == "helm" ]]; then
-        log_info "Uninstalling Helm release..."
-        helm uninstall waddlebot -n "$NAMESPACE" || log_warning "Helm release not found"
-    else
-        log_info "Deleting Kubernetes resources..."
-        update_manifests_for_deployment
-        kubectl delete -k /tmp/waddlebot-manifests || log_warning "Resources may not exist"
-    fi
+    log_info "Uninstalling Helm release..."
+    helm uninstall waddlebot -n "$NAMESPACE" || log_warning "Helm release not found"
 
     # Delete namespace
     log_info "Deleting namespace..."
@@ -481,10 +412,6 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         --helm)
             DEPLOYMENT_METHOD="helm"
-            shift
-            ;;
-        --manifests)
-            DEPLOYMENT_METHOD="manifests"
             shift
             ;;
         --build-images)
@@ -559,11 +486,7 @@ main() {
 
     build_and_push_images
 
-    if [[ "$DEPLOYMENT_METHOD" == "helm" ]]; then
-        deploy_with_helm
-    else
-        deploy_with_manifests
-    fi
+    deploy_with_helm
 
     wait_for_deployment
     configure_access

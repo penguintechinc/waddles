@@ -33,7 +33,11 @@ from webauthn.helpers.structs import (
 )
 
 from config import HubAPIConfig
+from services import session_service
+from services.auth_amr import passkey_amr
 from services.errors import bad_request, not_found, unauthorized
+from services.global_identity import is_global_admin
+from services.public_ids import parse_public_id
 
 RP_NAME = os.getenv("PASSKEY_RP_NAME", "Waddles")
 RP_ID = os.getenv("PASSKEY_RP_ID", "localhost")
@@ -144,7 +148,7 @@ async def finish_login(
 
     rows = await async_dal.executesql_async(
         "SELECT pk.id, pk.credential_id, pk.public_key, pk.sign_count, "
-        "u.id, u.email, u.username, u.avatar_url, u.is_super_admin, u.is_vendor, "
+        "u.id, u.email, u.username, u.avatar_url, u.is_vendor, "
         "u.is_analytics_consumer "
         "FROM user_passkeys pk JOIN hub_users u ON u.id = pk.user_id "
         "WHERE pk.credential_id = %s",
@@ -161,7 +165,6 @@ async def finish_login(
         email,
         username,
         avatar_url,
-        is_super_admin,
         is_vendor,
         is_analytics_consumer,
     ) = rows[0]
@@ -199,12 +202,27 @@ async def finish_login(
         email=email,
         username=username,
         avatar_url=avatar_url,
-        is_super_admin=bool(is_super_admin),
+        is_super_admin=await is_global_admin(async_dal, dal, user_id=int(uid)),
         is_vendor=bool(is_vendor),
         is_analytics_consumer=bool(is_analytics_consumer),
     )
-    token = await create_session_token(async_dal, dal, cfg, user=user)
+    token = await create_session_token(
+        async_dal,
+        dal,
+        cfg,
+        user=user,
+        auth_method="passkey",
+        amr=passkey_amr(
+            user_verified=bool(verification.user_verified),
+            single_device=_is_single_device(verification),
+        ),
+    )
     return token, user
+
+
+def _is_single_device(verification: Any) -> bool:
+    """True for a device-bound (hardware) credential, False for a synced / multi-device one."""
+    return str(getattr(verification.credential_device_type, "value", "")) == "single_device"
 
 
 async def list_credentials(async_dal: Any, dal: Any, *, user_id: int) -> list[Any]:
@@ -215,10 +233,43 @@ async def list_credentials(async_dal: Any, dal: Any, *, user_id: int) -> list[An
     return list(rows)
 
 
+async def resolve_credential_public_id(
+    async_dal: Any, dal: Any, *, user_id: int, public_id: object
+) -> int | None:
+    """Numeric id of the passkey `public_id` owned by `user_id`, else `None`.
+
+    Malformed, unknown and another-user's UUIDs all miss identically (uniform 404).
+    """
+    canonical = parse_public_id(public_id)
+    if canonical is None:
+        return None
+    rows = await async_dal.select_async(
+        dal((dal.user_passkeys.public_id == canonical) & (dal.user_passkeys.user_id == user_id))
+    )
+    return int(rows.first().id) if rows else None
+
+
 async def remove_credential(
-    async_dal: Any, dal: Any, *, user_id: int, credential_pk_id: int
+    async_dal: Any,
+    dal: Any,
+    *,
+    user_id: int,
+    credential_pk_id: int,
+    keep_session_id: int | None = None,
 ) -> None:
-    """Remove credential."""
-    await async_dal.delete_async(
+    """Remove a passkey and sign the user out everywhere else.
+
+    A removed authenticator means sessions it opened must not outlive it (lost/stolen device), so
+    every OTHER login session ends -- `keep_session_id` (the caller's own) stays signed in.
+    """
+    removed = await async_dal.delete_async(
         (dal.user_passkeys.id == credential_pk_id) & (dal.user_passkeys.user_id == user_id)
     )
+    if removed:
+        await session_service.revoke_other_sessions(
+            async_dal,
+            dal,
+            user_id=user_id,
+            keep_session_id=keep_session_id,
+            reason="passkey_removed",
+        )

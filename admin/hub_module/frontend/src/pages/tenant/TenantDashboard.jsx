@@ -66,9 +66,9 @@ function TenantDashboard() {
 
   const quickLinks = [
     {
-      label: 'Modules',
-      description: 'Manage allowed modules for this tenant',
-      to: `/tenant/${tenantSlug}/modules`,
+      label: 'Bundles',
+      description: 'Manage which app bundles are available to this tenant',
+      to: `/tenant/${tenantSlug}/bundles`,
       icon: (
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
@@ -85,6 +85,30 @@ function TenantDashboard() {
         <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
             d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"
+          />
+        </svg>
+      ),
+    },
+    {
+      label: 'Reputation',
+      description: 'Tenant-wide auto-ban and at-risk reputation policy',
+      to: `/tenant/${tenantSlug}/reputation`,
+      icon: (
+        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+            d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"
+          />
+        </svg>
+      ),
+    },
+    {
+      label: 'Discord app',
+      description: 'Use your own Discord application (bring your own bot)',
+      to: `/tenant/${tenantSlug}/discord-app`,
+      icon: (
+        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+            d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"
           />
         </svg>
       ),
@@ -157,38 +181,41 @@ function TenantDashboard() {
               </div>
             )}
             <div>
-              <label className="block text-sky-300 text-sm font-medium mb-1">
+              <label htmlFor="tenant-dashboard-display-name" className="block text-sky-300 text-sm font-medium mb-1">
                 Display Name
               </label>
               <input
+                id="tenant-dashboard-display-name"
                 type="text"
                 value={form.displayName}
                 onChange={(e) => setForm((f) => ({ ...f, displayName: e.target.value }))}
-                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:outline-none focus:border-gold-500 text-sm"
+                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:border-gold-500 text-sm"
                 placeholder="Tenant display name"
               />
             </div>
             <div>
-              <label className="block text-sky-300 text-sm font-medium mb-1">
+              <label htmlFor="tenant-dashboard-description" className="block text-sky-300 text-sm font-medium mb-1">
                 Description
               </label>
               <textarea
+                id="tenant-dashboard-description"
                 value={form.description}
                 onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
                 rows={3}
-                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:outline-none focus:border-gold-500 text-sm resize-none"
+                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:border-gold-500 text-sm resize-none"
                 placeholder="Brief description of this tenant"
               />
             </div>
             <div>
-              <label className="block text-sky-300 text-sm font-medium mb-1">
+              <label htmlFor="tenant-dashboard-logo-url" className="block text-sky-300 text-sm font-medium mb-1">
                 Logo URL
               </label>
               <input
+                id="tenant-dashboard-logo-url"
                 type="url"
                 value={form.logoUrl}
                 onChange={(e) => setForm((f) => ({ ...f, logoUrl: e.target.value }))}
-                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:outline-none focus:border-gold-500 text-sm"
+                className="w-full bg-navy-700 border border-navy-600 rounded-lg px-3 py-2 text-sky-100 placeholder-sky-600 focus:border-gold-500 text-sm"
                 placeholder="https://example.com/logo.png"
               />
               {form.logoUrl && (

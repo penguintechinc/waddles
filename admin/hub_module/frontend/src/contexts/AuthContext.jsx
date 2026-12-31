@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import api from '../services/api';
+import { hasAdminSurface } from '../lib/communityScopes';
 
 const AuthContext = createContext(null);
 
@@ -12,14 +13,15 @@ export function AuthProvider({ children }) {
   const [error, setError] = useState(null);
   const lastFetchedAt = useRef(null);
 
-  // Check for existing session on mount
+  // SECURITY (security.md C4): the session JWT lives only in the HttpOnly
+  // `wb_session` cookie hub-api sets on login/OAuth-exchange/refresh — this
+  // page has no way to read it (that is the point: an XSS payload can't
+  // either). There is no client-side signal for "a session cookie might
+  // exist", so every mount unconditionally asks the server via `/me`,
+  // which already handles "not logged in" as a normal `{user: null}`
+  // response rather than an error.
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      fetchCurrentUser();
-    } else {
-      setLoading(false);
-    }
+    fetchCurrentUser();
   }, []);
 
   const fetchCurrentUser = async () => {
@@ -29,15 +31,16 @@ export function AuthProvider({ children }) {
         setUser(response.data.user);
         lastFetchedAt.current = Date.now();
       } else {
-        localStorage.removeItem('token');
+        setUser(null);
       }
     } catch (err) {
-      console.error('Failed to fetch user:', err);
-      // Only clear token on auth errors (401/403). Transient errors like
-      // 429 rate limiting or network failures should not log the user out.
+      console.error('[AuthContext] Failed to fetch current user');
+      // Only clear the client's user state on auth errors (401/403).
+      // Transient errors like 429 rate limiting or network failures should
+      // not log the user out.
       const status = err.response?.status;
       if (status === 401 || status === 403) {
-        localStorage.removeItem('token');
+        setUser(null);
       }
     } finally {
       setLoading(false);
@@ -50,9 +53,6 @@ export function AuthProvider({ children }) {
    * unless force=true is passed.
    */
   const refreshUser = useCallback(async (force = false) => {
-    const token = localStorage.getItem('token');
-    if (!token) return;
-
     const now = Date.now();
     if (!force && lastFetchedAt.current && (now - lastFetchedAt.current) < USER_STALE_THRESHOLD_MS) {
       return; // Data is still fresh
@@ -78,7 +78,8 @@ export function AuthProvider({ children }) {
       setError(null);
       const response = await api.post('/api/v1/auth/login', { email, password });
       if (response.data.success) {
-        localStorage.setItem('token', response.data.token);
+        // The session JWT arrived as an HttpOnly cookie (hub-api's
+        // Set-Cookie on this same response) — nothing to persist client-side.
         setUser(response.data.user);
         return response.data;
       }
@@ -110,14 +111,16 @@ export function AuthProvider({ children }) {
         if (response.data.requiresVerification) {
           return { requiresVerification: true, message: response.data.message };
         }
-        localStorage.setItem('token', response.data.token);
         setUser(response.data.user);
         return response.data;
       }
     } catch (err) {
       const message = err.response?.data?.error?.message || err.response?.data?.error || err.response?.data?.message || 'Registration failed';
       setError(message);
-      throw new Error(message);
+      const wrapped = new Error(message);
+      // Typed code (e.g. verification_email_failed) so the page can offer "resend" instead of a dead end.
+      wrapped.code = err.response?.data?.error?.code;
+      throw wrapped;
     }
   }, []);
 
@@ -127,7 +130,6 @@ export function AuthProvider({ children }) {
       setError(null);
       const response = await api.post('/api/v1/auth/admin', { username, password });
       if (response.data.success) {
-        localStorage.setItem('token', response.data.token);
         setUser(response.data.user);
         return response.data;
       }
@@ -143,7 +145,6 @@ export function AuthProvider({ children }) {
       setError(null);
       const response = await api.post('/api/v1/auth/temp-password', { identifier, password });
       if (response.data.success) {
-        localStorage.setItem('token', response.data.token);
         await fetchCurrentUser();
         return response.data;
       }
@@ -162,7 +163,8 @@ export function AuthProvider({ children }) {
     // proxy/access logs, browser history, and the Referer header).
     const response = await api.post('/api/v1/auth/exchange', { code });
     if (response.data.success && response.data.token) {
-      localStorage.setItem('token', response.data.token);
+      // The exchange response also set the HttpOnly session cookie —
+      // nothing to persist client-side, just pick up the resulting session.
       await fetchCurrentUser();
     }
   }, []);
@@ -170,10 +172,11 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       await api.post('/api/v1/auth/logout');
-    } catch (err) {
-      console.error('Logout error:', err);
+    } catch {
+      console.error('[AuthContext] Logout request failed');
     } finally {
-      localStorage.removeItem('token');
+      // hub-api clears the session cookie on /logout regardless of outcome
+      // above; always clear the client's own view of the session too.
       setUser(null);
     }
   }, []);
@@ -181,11 +184,12 @@ export function AuthProvider({ children }) {
   const refreshToken = useCallback(async () => {
     try {
       const response = await api.post('/api/v1/auth/refresh');
-      if (response.data.success) {
-        localStorage.setItem('token', response.data.token);
+      if (!response.data.success) {
+        logout();
       }
-    } catch (err) {
-      console.error('Token refresh failed:', err);
+      // hub-api rotates the session cookie on success — nothing to persist.
+    } catch {
+      console.error('[AuthContext] Token refresh failed');
       logout();
     }
   }, [logout]);
@@ -211,13 +215,24 @@ export function AuthProvider({ children }) {
     isPlatformAdmin: user?.roles?.includes('platform-admin'),
     isVendor: user?.roles?.includes('vendor'),
     isAnalyticsConsumer: user?.isAnalyticsConsumer || false,
-    // Community-level admin check (for any community, or a specific one)
+    // Scope-based authz (never role names). `scopes` and `tenantSlug` come from
+    // the server-issued session (GET /auth/me); the webui never invents them.
+    scopes: Array.isArray(user?.scopes) ? user.scopes : [],
+    tenantSlug: typeof user?.tenantSlug === 'string' ? user.tenantSlug : null,
+    hasScope: (scope) => Array.isArray(user?.scopes) && user.scopes.includes(scope),
+    // License tier (1 Free, 2 Premium) of one of the caller's communities, from
+    // /auth/me `communities[].licenseTier`. A missing/unknown value is Free. UX hint only: the
+    // server's tier gates are authoritative.
+    communityTier: (communityId) => {
+      const c = user?.communities?.find((x) => x.id === communityId);
+      return c?.licenseTier === 2 ? 2 : 1;
+    },
+    // Community admin-surface check (any community, or a specific one), by scope never role name.
     isCommunityAdmin: (communityId) => {
-      const adminRoles = ['community-owner', 'community-admin', 'moderator'];
       if (communityId) {
-        return user?.communities?.some(c => c.id === Number(communityId) && adminRoles.includes(c.role));
+        return user?.communities?.some(c => c.id === communityId && hasAdminSurface(c.scopes));
       }
-      return user?.communities?.some(c => adminRoles.includes(c.role));
+      return user?.communities?.some(c => hasAdminSurface(c.scopes));
     },
   };
 

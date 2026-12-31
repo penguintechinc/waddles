@@ -9,12 +9,15 @@ import {
   ExclamationTriangleIcon,
 } from '@heroicons/react/24/outline';
 import { adminApi } from '../../services/api';
+import OverlayBuilderTab from './OverlayBuilderTab';
+import { UpgradeNotice, isLicensedFeatureError } from '../../components/ui';
 
 function AdminStreamOverlays() {
   const { communityId } = useParams();
   const [activeTab, setActiveTab] = useState('all-in-one');
 
   // All-in-One Overlay state
+  const [gated, setGated] = useState(false);
   const [overlay, setOverlay] = useState(null);
   const [stats, setStats] = useState(null);
   const [overlayLoading, setOverlayLoading] = useState(true);
@@ -41,6 +44,7 @@ function AdminStreamOverlays() {
       const response = await adminApi.getOverlay(communityId);
       setOverlay(response.data.overlay);
     } catch (err) {
+      if (isLicensedFeatureError(err)) setGated(true);
       setOverlayError('Failed to load overlay');
       console.error(err);
     } finally {
@@ -101,6 +105,7 @@ function AdminStreamOverlays() {
       const response = await adminApi.getBrowserSources(communityId);
       setSources(response.data.sources);
     } catch (err) {
+      if (isLicensedFeatureError(err)) setGated(true);
       console.error('Failed to fetch sources:', err);
     } finally {
       setSourcesLoading(false);
@@ -123,6 +128,7 @@ function AdminStreamOverlays() {
   }
 
   const sourceInfo = {
+    scene: { label: 'Composite Scene', desc: 'Custom multi-component overlay scene', icon: '🎨' },
     ticker: { label: 'Ticker', desc: 'Scrolling text notifications and alerts', icon: '📢' },
     media: { label: 'Media', desc: 'Music and video display with album art', icon: '🎵' },
     general: { label: 'General', desc: 'Custom HTML content and announcements', icon: '📋' },
@@ -130,8 +136,13 @@ function AdminStreamOverlays() {
 
   const tabs = [
     { id: 'all-in-one', label: 'All-in-One Overlay' },
+    { id: 'builder', label: 'Overlay Builder' },
     { id: 'individual', label: 'Individual Sources' },
   ];
+
+  if (gated) {
+    return <UpgradeNotice feature="Stream overlays" />;
+  }
 
   return (
     <div className="space-y-6">
@@ -160,6 +171,8 @@ function AdminStreamOverlays() {
           ))}
         </nav>
       </div>
+
+      {activeTab === 'builder' && <OverlayBuilderTab communityId={communityId} />}
 
       {/* All-in-One Tab Content */}
       {activeTab === 'all-in-one' && (
@@ -346,6 +359,7 @@ function AdminStreamOverlays() {
                     </div>
                     <div className="mt-4 flex items-center space-x-2">
                       <input
+                        aria-label="Browser source URL"
                         type="text"
                         readOnly
                         value={source.url}
@@ -379,8 +393,8 @@ function AdminStreamOverlays() {
       {/* Rotate Confirmation Modal */}
       {showRotateConfirm && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-navy-800 border border-navy-700 rounded-lg p-6 max-w-md mx-4">
-            <h3 className="text-lg font-semibold text-sky-100 mb-2">Rotate Overlay Key?</h3>
+          <div role="dialog" aria-modal="true" aria-labelledby="admin-stream-overlays-dialog-1-title" className="bg-navy-800 border border-navy-700 rounded-lg p-6 max-w-md mx-4">
+            <h3 id="admin-stream-overlays-dialog-1-title" className="text-lg font-semibold text-sky-100 mb-2">Rotate Overlay Key?</h3>
             <p className="text-navy-300 mb-4">
               This will generate a new overlay URL. The old URL will continue working for 5 minutes
               to allow you to update your OBS settings.

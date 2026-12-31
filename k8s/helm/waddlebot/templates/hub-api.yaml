@@ -13,32 +13,89 @@ metadata:
     {{- include "waddlebot.labels" . | nindent 4 }}
     app.kubernetes.io/component: hub-api
 spec:
+  {{- if not (include "waddlebot.hpaManaged" (dict "root" $ "key" "hubApi")) }}
   replicas: {{ .Values.pipeline.hubApi.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "waddlebot.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: hub-api
   template:
     metadata:
+      annotations:
+        # fix/valkey-cert-rollout-and-migrate-wait -- see templates/infrastructure/
+        # redis.yaml's identical annotation comment; rolls this client pod in lockstep
+        # with the Valkey server on any identity/SAN change.
+        # regression: valkey cert regenerated but server pod not rolled; clients BadSignature (alpha 2026-10-02)
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        checksum/valkey-tls: {{ include "waddlebot.valkeyTlsPodChecksum" . | quote }}
+        {{- end }}
       labels:
         {{- include "waddlebot.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: hub-api
     spec:
+      {{- include "waddlebot.terminationGracePeriod" $ | nindent 6 }}
       serviceAccountName: {{ include "waddlebot.serviceAccountName" . }}
       {{- include "waddlebot.imagePullSecrets" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # fix/chart-fresh-install-hooks (alpha 2026-10-01) -- no wait-for-hub-api / schema
+      # initContainer: hub-api observes its own schema in-process at startup
+      # (hub_api/bootstrap.py), gated on its own `/ready` readinessProbe below. hub-api is the
+      # one Deployment in this chart that never waits on itself.
+      {{- if or .Values.infrastructure.seaweedfs.enabled .Values.pipeline.migrationsJob.enabled }}
       initContainers:
-      {{- include "waddlebot.dbMigrateInitContainer" . | nindent 6 }}
+      {{- end }}
+      {{- if .Values.infrastructure.seaweedfs.enabled }}
+      # fix/escrow-bucket-init-ordering -- SeaweedFS bucket init (escrow bucket included) runs
+      # HERE, before the hub-api container, instead of as a post-install hook: the platform vault
+      # refuses to boot without the escrow bucket (`escrow_unavailable`), and a post hook never
+      # runs while `helm upgrade --wait` waits on this pod (fresh-install deadlock). Idempotent
+      # create-if-absent; bounded wait for the S3 gateway; kubelet retries on failure. The vault's
+      # runtime fail-closed check is unchanged. Spec: templates/_seaweedfs_bucket_init.tpl.
+      {{- include "waddlebot.seaweedfsBucketInit.container" . | nindent 6 }}
+      {{- end }}
+      {{- if .Values.pipeline.migrationsJob.enabled }}
+      # fix/db-migrate-fresh-install-ordering -- schema migration runs HERE, before the hub-api
+      # container, instead of as a post-install hook: `/ready` waits for the alembic head revision,
+      # so a post hook never ran under `helm upgrade --install --wait` (fresh-install deadlock).
+      # Advisory-locked across replicas (migrate_locked.py); migrator DSN in THIS container's env
+      # only; kubelet retries until Postgres is up. Spec: templates/_db_migrate.tpl.
+      {{- include "waddlebot.dbMigrate.container" . | nindent 6 }}
+      {{- end }}
       containers:
       - name: hub-api
-        # SKELETON PLACEHOLDER — no Dockerfile/CI image exists yet for hub-api; pinned to
-        # the repo's existing Python base digest rather than inventing one or using a mutable
-        # tag. Replace once hub-api has its own Dockerfile and CI build.
-        image: "{{ .Values.pipeline.pythonBaseImage }}"
-        imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+        # fix/alpha-helm-deploy -- hub_api/Dockerfile (Python 3.13 + Quart control-plane
+        # API, see critical-rules.md Data Plane) now exists; no longer the shared
+        # pipeline.pythonBaseImage skeleton placeholder. Bare module name "hub-api" is the
+        # alpha-local repo under global.imageRegistry -- see scripts/deploy-alpha.sh.
+        image: "{{ include "waddlebot.legacyModuleImage" (dict "root" . "module" "hub-api" "imageTag" .Values.hubApi.imageTag) }}"
+        # Values-driven (.Values.global.imagePullPolicy, default IfNotPresent). Every deploy
+        # now carries a unique per-deploy global.imageTag (alpha SHA8, beta beta-<epoch>), so
+        # the old hardcoded Always (a workaround for a stale same-tag `alpha` push) is
+        # unnecessary -- and fatal for locally-loaded images (kind e2e, alpha local builds),
+        # where Always forces a registry pull the node cannot satisfy and the pod never
+        # becomes Ready. Set global.imagePullPolicy=Always per-env only for a mutable tag.
+        imagePullPolicy: {{ .Values.global.imagePullPolicy | default "IfNotPresent" }}
+        {{- include "waddlebot.preStop" $ | nindent 8 }}
         securityContext:
           {{- toYaml .Values.securityContext | nindent 10 }}
+        {{- if include "waddlebot.transitTlsEnabled" . }}
+        # F3 -- HTTPS-only HTTP listener (the plaintext bind is replaced, not supplemented). hypercorn
+        # floors TLS at 1.2 (1.3 negotiated when offered); ECDSA P-256 cert from the internal CA;
+        # AES-GCM/ChaCha20 suites; HTTP/2 via ALPN (hypercorn h2). A bad cert/key fails startup loud.
+        command:
+        - hypercorn
+        - app:app
+        - --bind
+        - 0.0.0.0:{{ .Values.pipeline.hubApi.port }}
+        - --certfile
+        - /etc/waddlebot/tls/tls.crt
+        - --keyfile
+        - /etc/waddlebot/tls/tls.key
+        - --ciphers
+        - ECDHE+AESGCM:ECDHE+CHACHA20
+        {{- end }}
         ports:
         - name: http
           containerPort: {{ .Values.pipeline.hubApi.port }}
@@ -51,43 +108,366 @@ spec:
             name: {{ include "waddlebot.fullname" . }}-config
         - secretRef:
             name: {{ include "waddlebot.fullname" . }}-secrets
+        # feature/alpha-localized-posthog -- POSTHOG_API_KEY/POSTHOG_KEY auto-
+        # provisioned by templates/infrastructure/posthog/bootstrap.yaml once
+        # posthog.enabled=true (alpha). Listed BEFORE platformCredentials below
+        # so an operator-managed POSTHOG_API_KEY there still wins on a name
+        # collision (envFrom: later source wins) -- this is purely a
+        # convenience default for the in-cluster alpha PostHog, never an
+        # override of an operator's explicit choice. `optional: true`: safe to
+        # reference before the bootstrap Job has run, or when posthog.enabled
+        # is false (Secret never created).
+        - secretRef:
+            name: {{ .Values.posthog.bootstrap.secretName | default "posthog-bootstrap-secret" }}
+            optional: true
+        # fix/helm-platform-credentials -- OAuth app client IDs/secrets, AWS/GCP,
+        # WaddleAI, and PostHog API key (hub_api/services/platform_integrations_crypto.py
+        # and Connections OAuth-flow initiation) come from the operator-managed
+        # platform-credentials Secret, never the chart-rendered `-secrets` Secret.
+        # `optional: true`: hub-api starts fine with zero platforms configured.
+        - secretRef:
+            name: {{ include "waddlebot.platformCredentialsSecretName" . }}
+            optional: true
+        # Per-service EdDSA machine JWT signing key (feature/eddsa-machine-jwt,
+        # security review HIGH finding) -- SERVICE_JWT_ACTIVE_KID and
+        # SERVICE_JWT_PRIVATE_KEY_<kid> land directly as env vars from the
+        # externally-managed Secret `scripts/generate-service-jwt-key.sh`
+        # creates (never from `values.yaml`, see serviceJwt's own comment).
+        # hub-api ONLY -- no other Deployment in this chart mounts this
+        # Secret; `optional: true` lets a deployment boot with issuance
+        # disabled (fails closed, see hub_api/app.py::startup) before the
+        # Secret has ever been generated.
+        - secretRef:
+            name: {{ .Values.serviceJwt.signingSecretName }}
+            optional: true
+        # Enterprise external KMS / BYOK (templates/_kms.tpl): the -kms ConfigMap, the baseline
+        # tenant KEK and any referenced provider-credential Secrets. Renders nothing unless
+        # kms.enabled -- the platform-managed baseline needs none of it.
+        {{- with (include "waddlebot.kms.hubApiEnvFrom" .) }}{{ . | nindent 8 }}{{- end }}
         env:
+        {{- include "waddlebot.posthog.licenseKeyEnv" (dict "root" $ "name" "POSTHOG_API_KEY") | nindent 8 }}
+        {{- include "waddlebot.otel.env" (dict "root" $ "service" "hub-api") | nindent 8 }}
+        {{- if .Values.hubApi.trustForwardedHost }}
+        {{- range .Values.httproute.rules }}
+        {{- if contains "hub-api" (.service | toString) }}{{ fail "hubApi.trustForwardedHost=true but an HTTPRoute rule targets hub-api directly; only hub-webui may front it" }}{{ end }}
+        {{- end }}
+        {{- range .Values.ingress.hosts }}{{ range .paths }}
+        {{- if or (contains "hub-api" ((.service | default "") | toString)) (contains "hub-api" ((.rawService | default "") | toString)) }}{{ fail "hubApi.trustForwardedHost=true but an Ingress path targets hub-api directly; only hub-webui may front it" }}{{ end }}
+        {{- end }}{{ end }}
+        {{- if not .Values.hubApi.trustedProxyCidrs }}{{ fail "hubApi.trustForwardedHost=true requires hubApi.trustedProxyCidrs" }}{{ end }}
+        # Topology only (not a license switch): hub-api is reachable solely via the in-cluster
+        # hub-webui proxy, which sets X-Forwarded-Host from an allowlisted public hostname; the
+        # peer must also be inside trustedProxyCidrs. Result is still matched to the hardcoded
+        # bypass-domain list.
+        - name: TRUSTED_FORWARDED_HOST
+          value: "1"
+        - name: TRUSTED_PROXY_CIDRS
+          value: {{ join "," .Values.hubApi.trustedProxyCidrs | quote }}
+        {{- end }}
+        # Rate limiting and client-IP resolution (hub_api/services/rate_limiting.py). Hops 0 means
+        # X-Forwarded-For is ignored; raise only after confirming the proxy chain depth.
+        - name: TRUSTED_PROXY_HOPS
+          value: {{ .Values.hubApi.trustedProxyHops | int | quote }}
+        - name: RATE_LIMIT_MAX_REQUESTS
+          value: {{ .Values.hubApi.rateLimitMaxRequests | int | quote }}
+        - name: RATE_LIMIT_AUTH_MAX_REQUESTS
+          value: {{ .Values.hubApi.rateLimitAuthMaxRequests | int | quote }}
+        # Event-sync request key (hub-api signs, svc-action verifies) -- templates/event-sync-request-secret.yaml.
+        - name: EVENT_SYNC_REQUEST_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.eventSyncRequestSecretName" . }}
+              key: EVENT_SYNC_REQUEST_KEYS
+              optional: true  # absent when the Rust data plane is off; the client then fails loud at use
+        - name: EVENT_SYNC_REQUEST_ACTIVE_KID
+          value: {{ .Values.eventSyncRequest.activeKid | default "r1" | quote }}
+        # Bundle-admin request key (hub-api signs, svc-process verifies) -- templates/bundle-admin-request-secret.yaml.
+        - name: BUNDLE_ADMIN_REQUEST_KEYS
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.bundleAdminRequestSecretName" . }}
+              key: BUNDLE_ADMIN_REQUEST_KEYS
+              optional: true  # absent when the Rust data plane is off; the gateway then answers 503 loudly
+        - name: BUNDLE_ADMIN_REQUEST_ACTIVE_KID
+          value: {{ .Values.bundleAdminRequest.activeKid | default "b1" | quote }}
+        # H-1/H-3 -- this workload's OWN least-privilege database identity (role waddles_hub_api;
+        # config/postgres/service-roles.yaml). Overrides the envFrom block above; the database
+        # owner/superuser credential is NOT in waddlebot-secrets any more.
+{{- include "waddlebot.dbEnv" (dict "root" . "role" "waddles_hub_api") | nindent 8 }}
+        # Reads default to the read replicas (hub_api/config.py database_read_replica_url -> init_database
+        # read_replica_uri); same role, -ro Service. Absent when no replica exists (primary only).
+{{- include "waddlebot.dbReplicaEnv" (dict "root" . "role" "waddles_hub_api" "name" "DATABASE_READ_REPLICA_URL") | nindent 8 }}
+        {{- if .Values.bundleStorageV2.migrator.enabled }}
+        # Bundle storage v2: DDL role (waddles_bundle_migrator) password; hub-api only, never
+        # mounted into the data-plane pods. Operator-managed existingSecret, off by default.
+{{- include "waddlebot.bundleMigratorEnv" . | nindent 8 }}
+        {{- end }}
+{{- include "waddlebot.transitTls.clientEnv" . | nindent 8 }}
+        # `flask_core.service_jwt.load_issuer_from_env` also reads
+        # SERVICE_JWT_PUBLIC_KEY_<kid> for every still-valid-for-verification
+        # rotation key -- these are public keys, safe to render directly
+        # from values.yaml rather than round-tripping through a Secret.
+        {{- range $kid, $pem := .Values.serviceJwt.publicKeys }}
+        - name: SERVICE_JWT_PUBLIC_KEY_{{ $kid }}
+          value: {{ $pem | quote }}
+        {{- end }}
+        {{- if and .Values.pipeline.svcStreaming.enabled (eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true") }}
+        # hub_api/services/calls_proxy.py -- svc-streaming RoomsService gRPC target (HTTP/2 + mTLS,
+        # ES256 machine JWT per call). Rendered from the same Service name/port
+        # templates/svc-streaming.yaml creates; hub-api has NO in-code default and fails loud on the
+        # first call when this (or the mTLS file set) is absent. The server cert's SAN is the
+        # Service FQDN (waddlebot.hostApiTlsDesiredDnsNames) -- FQDN only: the name-constrained
+        # internal CA does not permit a bare <fullname>-svc-streaming SAN.
+        - name: STREAMING_RTC_GRPC_TARGET
+          value: "{{ include "waddlebot.fullname" . }}-svc-streaming.{{ .Values.namespace }}.svc.cluster.local:{{ .Values.pipeline.svcStreaming.grpcPort }}"
+        # hub-api's own allow-listed SPIFFE identity (serviceJwt.identities.hub-api) -- the `sub`
+        # of the machine JWT it mints for each RoomsService call.
+        - name: STREAMING_RTC_SERVICE_ID
+          value: {{ tpl (index .Values.serviceJwt.identities "hub-api").spiffeId . | quote }}
+        - name: STREAMING_RTC_GRPC_CA_FILE
+          value: /etc/waddlebot/host-api-tls/ca.crt
+        - name: STREAMING_RTC_GRPC_CLIENT_CERT_FILE
+          value: /etc/waddlebot/host-api-tls/tls.crt
+        - name: STREAMING_RTC_GRPC_CLIENT_KEY_FILE
+          value: /etc/waddlebot/host-api-tls/tls.key
+        # TLS server name verified against the svc-streaming cert SANs (waddlebot.hostApiTlsDesiredDnsNames);
+        # defaults to the Service name from the target, so it always matches a SAN.
+        - name: STREAMING_RTC_GRPC_SERVER_NAME
+          value: {{ .Values.pipeline.hubApi.streamingRtc.serverName | default (printf "%s-svc-streaming.%s.svc.cluster.local" (include "waddlebot.fullname" .) .Values.namespace) | quote }}
+        - name: STREAMING_RTC_TIMEOUT_SECONDS
+          value: {{ .Values.pipeline.hubApi.streamingRtc.timeoutSeconds | default 10 | quote }}
+        {{- end }}
+        - name: SERVICE_JWT_AUDIENCE
+          value: {{ .Values.serviceJwt.audience | quote }}
+        - name: SERVICE_JWT_BOOTSTRAP_AUDIENCE
+          value: {{ .Values.serviceJwt.bootstrapAudience | quote }}
+        {{- include "waddlebot.serviceJwtAcceptLegacyEnv" . | nindent 8 }}
+        # `grpc_internal/service_auth_servicer.py`'s allow-list -- see
+        # templates/_service_jwt.tpl::waddlebot.serviceJwtIdentitiesJson.
+        - name: SERVICE_JWT_IDENTITIES
+          value: {{ include "waddlebot.serviceJwtIdentitiesJson" . | quote }}
+        # HIGH-2 SPIFFE-readiness (hub_api/services/machine_auth.py). OFF by default: when ON,
+        # hub-api trusts the peer-identity header below as a verified SVID, so the edge MUST
+        # strip it on non-mTLS traffic and a per-identity community allow-list must exist first
+        # (X-Connection-Community is NOT an entitlement check) -- docs/PROVIDER_CONNECTIONS.md.
+        # This deployment's SPIFFE env segment (spiffe://penguintech.io/<env>/<svc>): the stream
+        # DEK broker (hub_api/services/stream_dek_broker.py) pins callers to it and fails closed
+        # when unset, so an empty value is a render failure, never a silently-broken broker.
+        - name: SPIFFE_ENV
+          value: {{ required "spire.environment is required (SPIFFE env segment for hub-api SPIFFE_ENV)" .Values.spire.environment | quote }}
+        - name: SPIFFE_PEER_TRUST
+          value: {{ .Values.pipeline.hubApi.spiffePeerTrust | default false | quote }}
+        - name: SPIFFE_PEER_ID_HEADER
+          value: {{ .Values.pipeline.hubApi.spiffePeerIdHeader | default "X-Spiffe-Peer-Id" | quote }}
+        {{- with .Values.pipeline.hubApi.credentialManager.url }}
+        {{- if not (hasPrefix "https://" .) }}
+        {{- fail "pipeline.hubApi.credentialManager.url must use HTTPS (the caller bearer must never travel over HTTP)" }}
+        {{- end }}
+        - name: CREDENTIAL_MANAGER_URL
+          value: {{ . | quote }}
+        - name: CREDENTIAL_MANAGER_TIMEOUT_S
+          value: {{ $.Values.pipeline.hubApi.credentialManager.timeoutSeconds | quote }}
+        {{- end }}
+        {{- if .Values.pipeline.hubApi.credentialManager.caSecretName }}
+        - name: CREDENTIAL_MANAGER_CA_FILE
+          value: /etc/waddlebot/credential-manager/ca.crt
+        {{- end }}
         - name: MODULE_NAME
-          value: "hub-api"
-        - name: PIPELINE_STAGE
           value: "hub-api"
         - name: MODULE_PORT
           value: {{ .Values.pipeline.hubApi.port | quote }}
         - name: GRPC_PORT
           value: {{ .Values.pipeline.hubApi.grpcPort | quote }}
-        {{- if .Values.modules.bot.enabled }}
-        - name: MODULE_LOAD_BOT
-          value: "true"
+        # fix/hub-grpc-tls-and-ca-trust (PR #570 review blocker 1) -- without these,
+        # hub_api/grpc_internal/server.py::_load_server_credentials raises KeyError on
+        # os.environ["GRPC_TLS_CERT_PATH"]/["GRPC_TLS_KEY_PATH"] and the internal gRPC
+        # listener never starts (TLS is mandatory there, no insecureDev escape hatch).
+        {{- include "waddlebot.hubApiGrpcTlsServerEnv" . | nindent 8 }}
+        # ONE-WAY AI kill-switch (hub_api/config.py's WADDLES_AI_ENABLED) --
+        # lets this Deployment run with no Ollama/model backend reachable;
+        # never grants access on its own, see values.yaml's own comment.
+        - name: WADDLES_AI_ENABLED
+          value: {{ .Values.pipeline.hubApi.aiEnabled | quote }}
+        # #320 Connections: PUBLIC_WEBUI_URL (OAuth redirect_uri base) and the 12
+        # {DISCORD,TWITCH,SLACK,YOUTUBE,SPOTIFY,KICK}_CLIENT_ID/_CLIENT_SECRET pairs
+        # already reach this container via the envFrom.configMapRef/secretRef blocks
+        # above (shared -config/-secrets objects) -- same whole-object envFrom pattern
+        # svc-action.yaml/svc-ingest.yaml use for the same keys; no per-key duplicates
+        # added here.
+        {{- if include "waddlebot.transitTlsEnabled" . }}
+        {{- include "waddlebot.transitServerEnv" . | nindent 8 }}
+        {{- include "waddlebot.transitCaEnv" . | nindent 8 }}
         {{- end }}
-        {{- if .Values.modules.social.enabled }}
-        - name: MODULE_LOAD_SOCIAL
-          value: "true"
+        - name: CONNECTIONS_STATE_TTL_S
+          value: {{ .Values.pipeline.hubApi.connectionsStateTtlS | quote }}
+        # feature/seaweedfs-object-storage -- least-privilege "hub-api" S3 identity
+        # (Read/Write/List/Tagging, scoped to bucketName only -- see
+        # templates/infrastructure/seaweedfs.yaml's s3-identities.json), overriding the
+        # admin-identity S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY that would otherwise reach
+        # this container via the envFrom.secretRef block above (Kubernetes resolves `env`
+        # after `envFrom`, so an explicit entry here always wins on a name collision).
+        # hub_api/services/storage_service.py reads exactly these two var names.
+        - name: S3_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: HUB_API_S3_ACCESS_KEY_ID
+        - name: S3_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: HUB_API_S3_SECRET_ACCESS_KEY
+        # T7 platform-secret escrow: dedicated bucket + dedicated identity (own Secret, never the
+        # envFrom'd one) -- hub_api/services/platform_secrets/escrow.py. No bundle or data-plane
+        # identity names this bucket.
+        {{- if .Values.infrastructure.seaweedfs.enabled }}
+        - name: PLATFORM_ESCROW_S3_BUCKET
+          value: {{ .Values.infrastructure.seaweedfs.escrow.bucketName | quote }}
+        - name: PLATFORM_ESCROW_S3_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-platform-escrow-s3
+              key: ESCROW_S3_ACCESS_KEY_ID
+        - name: PLATFORM_ESCROW_S3_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-platform-escrow-s3
+              key: ESCROW_S3_SECRET_ACCESS_KEY
         {{- end }}
-        {{- if .Values.modules.customer.enabled }}
-        - name: MODULE_LOAD_CUSTOMER
-          value: "true"
+        - name: CREDENTIAL_ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "waddlebot.fullname" . }}-secrets
+              key: CREDENTIAL_ENCRYPTION_KEY
+              # optional: true -- mirrors _helpers.tpl's dbMigrateInitContainer pattern
+              # for secret keys that may not exist yet on an already-deployed Secret
+              # (live alpha's waddlebot-secrets predates this key); hub_api/config.py
+              # must fail closed on Connections use if this resolves empty/unset.
+              optional: true
+        # feature/bundle-artifact-signing -- BUNDLE_SIGNING_PRIVATE_KEY/BUNDLE_SIGNING_KEY_ID
+        # (hub_api/services/bundle_signing_service.py::PlatformSigner.from_env). Sourced
+        # from a SEPARATE, externally-managed Secret (never this chart's values-templated
+        # waddlebot-secrets, never a `value:` literal) -- see values.yaml's
+        # pipeline.hubApi.bundleSigning comment and scripts/generate-bundle-signing-key.sh.
+        # `optional: true` on both keys: a hub-api deploy that predates the secret being
+        # created must still start (approvals fail closed at sign time, per
+        # PlatformSigner.from_env()'s own 500 rather than this pod crash-looping).
+        - name: BUNDLE_SIGNING_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.pipeline.hubApi.bundleSigning.secretName | default (printf "%s-bundle-signing" (include "waddlebot.fullname" .)) }}
+              key: BUNDLE_SIGNING_PRIVATE_KEY
+              optional: true
+        - name: BUNDLE_SIGNING_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.pipeline.hubApi.bundleSigning.secretName | default (printf "%s-bundle-signing" (include "waddlebot.fullname" .)) }}
+              key: BUNDLE_SIGNING_KEY_ID
+              optional: true
+        # #684 / PR #718 -- OTS AES-256-GCM key (64 hex), auto-provisioned by
+        # auto-provisioned-secrets.yaml; hub-api fails at startup if blank, so not optional.
+        - name: ONE_TIME_SECRET_ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.autoProvisionedKeys.oneTimeSecret.secretName }}
+              key: {{ .Values.autoProvisionedKeys.oneTimeSecret.secretKey }}
+        # DSAR inbox requester-contact AES-256-GCM key (64 hex), auto-provisioned like the OTS key.
+        - name: DSAR_FINGERPRINT_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.autoProvisionedKeys.dsarFingerprint.secretName }}
+              key: {{ .Values.autoProvisionedKeys.dsarFingerprint.secretKey }}
+        # Third-party captcha secret (turnstile/recaptcha) for the PUBLIC DSAR form: opt-in,
+        # operator-supplied Secret `waddlebot-dsar-captcha`. The default provider (altcha) needs
+        # none: its HMAC key DSAR_ALTCHA_HMAC_KEY is chart-generated into waddlebot-secrets (envFrom).
+        - name: DSAR_CAPTCHA_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: waddlebot-dsar-captcha
+              key: DSAR_CAPTCHA_SECRET
+              optional: true
+        # DSAR verification-mail SMTP credentials (operator-supplied Secret; see values.yaml
+        # config.dsarSmtp). Optional: unauthenticated relays need neither key. Never auto-generated,
+        # never a placeholder -- an absent Secret simply means "no SMTP auth".
+        - name: DSAR_SMTP_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.config.dsarSmtp.existingSecret | default "waddlebot-dsar-smtp" }}
+              key: DSAR_SMTP_USERNAME
+              optional: true
+        - name: DSAR_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.config.dsarSmtp.existingSecret | default "waddlebot-dsar-smtp" }}
+              key: DSAR_SMTP_PASSWORD
+              optional: true
+        # Outbound email (hub_api/services/email_service.py): optional SMTP AUTH from the
+        # operator-created Secret named by smtp.existingSecret (keys `username`, `password`).
+        # Blank => no AUTH (IP-allowlisted relays). Never rendered from values; not optional
+        # once named, so a missing Secret blocks the pod instead of silently sending unauthenticated.
+        {{- if .Values.smtp.existingSecret }}
+        - name: SMTP_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.smtp.existingSecret | quote }}
+              key: username
+        - name: SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.smtp.existingSecret | quote }}
+              key: password
         {{- end }}
-        {{- if .Values.modules.marketing.enabled }}
-        - name: MODULE_LOAD_MARKETING
-          value: "true"
+        # Enterprise SSO (hub_api/services/sso_*.py) -- encryption key (optional: SSO is
+        # entitlement-gated), tuning, SSRF allowlist, shared Google client. See templates/_sso.tpl.
+        {{- include "waddlebot.sso.hubApiEnv" . | nindent 8 }}
+        # Ban-evasion suppression (hub_api/services/ban_suppression.py): K_master (the platform
+        # tenant KEK) -- hub-api only -- and the optional retention ceiling. See templates/_suppression.tpl.
+        {{- include "waddlebot.suppression.hubApiEnv" . | nindent 8 }}
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        # regression: seeder VALKEY_URL REPLACE_ME / missing TLS wiring -- hub-api itself
+        # calls hub_api/services/valkey_admin_client.py::build_client() (via
+        # bundle_approval_service.py/bundle_version_service.py/usage_aggregator_service.py,
+        # consumer-group provisioning), the same function the core-bundle-seeder Job calls
+        # (see templates/core-bundle-seeder-job.yaml's identical block) -- without this
+        # override this container inherits the plaintext VALKEY_URL from envFrom's
+        # secretRef above and crashes the first time any of those call sites run, with
+        # "VALKEY_URL must use rediss://" (SECURITY_TRANSPORT_TLS defaults true).
+        {{- include "waddlebot.valkeyAcl.durableEnv" (dict "root" . "user" "hub-api" "url" "auth") | nindent 8 }}
         {{- end }}
+        # GDPR Art. 17 erasure of per-user bundle kv (hub_api/services/erasure_external.py):
+        # bundle kv lives on the dedicated valkey-kv instance, NOT the durable one behind
+        # VALKEY_URL (regression: erasure scanned durable and silently erased nothing). Same
+        # wiring as svc-action-rust: kv on -> <fullname>-valkey-kv; kv off -> the cache instance
+        # that then holds bundle kv. The client never falls back to VALKEY_URL/REDIS_URL.
+        # As its OWN ACL user (hub-api: SCAN/UNLINK/EXISTS/DECRBY/DEL on bundlekv data/count keys only).
+        {{- include "waddlebot.valkeyAcl.kvEnv" (dict "root" . "user" "hub-api") | nindent 8 }}
+        # Per-environment env baseline (e.g. FLAG_<KEY> feature-flag fallbacks honoured by
+        # flask_core when PostHog is unresolved). Free-tier flags only -- license flags are
+        # never env-bypassable. Rendered last so an explicit entry here wins on collision.
+        {{- range $key, $value := .Values.pipeline.hubApi.extraEnv }}
+        - name: {{ $key }}
+          value: {{ $value | quote }}
+        {{- end }}
+        {{- include "waddlebot.startupProbe" (dict "root" $ "path" "/ready" "port" "http" "scheme" (include "waddlebot.transitProbeScheme" .)) | nindent 8 }}
         livenessProbe:
           httpGet:
             path: /health
             port: http
+            scheme: {{ include "waddlebot.transitProbeScheme" . }}
           initialDelaySeconds: 30
           periodSeconds: 10
           timeoutSeconds: 5
           failureThreshold: 3
         readinessProbe:
+          # fix/chart-fresh-install-hooks (alpha 2026-10-01) -- /ready (hub_api/app.py),
+          # not /health: gated on BootstrapStatus.is_ready so K8s never routes traffic to
+          # hub-api until the schema is confirmed at head. livenessProbe stays on
+          # flask_core's /health above -- a schema that's legitimately SCHEMA_BEHIND
+          # (waiting on an operator-run migrate hook) must not get this pod killed.
           httpGet:
-            path: /health
+            path: /ready
             port: http
+            scheme: {{ include "waddlebot.transitProbeScheme" . }}
           initialDelaySeconds: 10
           periodSeconds: 5
           timeoutSeconds: 3
@@ -95,15 +475,53 @@ spec:
         resources:
           {{- toYaml .Values.pipeline.hubApi.resources | nindent 10 }}
         volumeMounts:
+        {{- include "waddlebot.transitTls.caVolumeMount" . | nindent 8 }}
         - name: logs
           mountPath: /var/log/waddlebotlog
         - name: tmp
           mountPath: /tmp
+        {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+        {{- include "waddlebot.valkeyTlsCaVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- include "waddlebot.hubApiGrpcTlsVolumeMount" . | nindent 8 }}
+        {{- if and .Values.pipeline.svcStreaming.enabled (eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true") }}
+        {{- include "waddlebot.hostApiTlsVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- if include "waddlebot.transitTlsEnabled" . }}
+        {{- include "waddlebot.transitServerVolumeMount" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.pipeline.hubApi.credentialManager.caSecretName }}
+        - name: credential-manager-ca
+          mountPath: /etc/waddlebot/credential-manager
+          readOnly: true
+        {{- end }}
       volumes:
+      {{- include "waddlebot.transitTls.caVolume" . | nindent 6 }}
       - name: logs
         emptyDir: {}
       - name: tmp
         emptyDir: {}
+      {{- if eq (include "waddlebot.valkeyTlsMaterialAvailable" .) "true" }}
+      {{- include "waddlebot.valkeyTlsCaVolume" . | nindent 6 }}
+      {{- end }}
+      {{- include "waddlebot.hubApiGrpcTlsVolume" . | nindent 6 }}
+      {{- if .Values.pipeline.migrationsJob.enabled }}
+      {{- include "waddlebot.dbMigrate.volume" . | nindent 6 }}
+      {{- end }}
+      {{- if and .Values.pipeline.svcStreaming.enabled (eq (include "waddlebot.hostApiTlsMaterialAvailable" .) "true") }}
+      {{- include "waddlebot.hostApiTlsVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if include "waddlebot.transitTlsEnabled" . }}
+      {{- include "waddlebot.transitServerVolume" (dict "root" . "component" "hub-api") | nindent 6 }}
+      {{- end }}
+      {{- if .Values.pipeline.hubApi.credentialManager.caSecretName }}
+      - name: credential-manager-ca
+        secret:
+          secretName: {{ .Values.pipeline.hubApi.credentialManager.caSecretName | quote }}
+          items:
+          - key: ca.crt
+            path: ca.crt
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -126,4 +544,18 @@ spec:
   selector:
     {{- include "waddlebot.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: hub-api
+# R5 posture: ingress scoped to declared ports, default-deny egress, enforced Tetragon exec allowlist.
+{{- $smtpEgress := list -}}
+{{- if and .Values.smtp.host .Values.smtp.egress.enabled -}}
+{{- $smtpEgress = list (dict "fqdn" .Values.smtp.host "port" (.Values.smtp.port | default 587)) -}}
+{{- end }}
+{{- /* Each init container gets its OWN Tetragon exec allowlist (containerSelector-scoped). */}}
+{{- $hubInits := list }}
+{{- if $.Values.infrastructure.seaweedfs.enabled }}
+{{- $hubInits = append $hubInits (dict "name" "seaweedfs-bucket-init" "binaries" $.Values.infrastructure.seaweedfs.bucketInitJob.execBinaries) }}
+{{- end }}
+{{- if $.Values.pipeline.migrationsJob.enabled }}
+{{- $hubInits = append $hubInits (dict "name" "db-migrate" "binaries" $.Values.pipeline.migrationsJob.execBinaries) }}
+{{- end }}
+{{- include "waddlebot.workloadPolicies" (dict "root" $ "component" "hub-api" "ports" (list $.Values.pipeline.hubApi.port $.Values.pipeline.hubApi.grpcPort) "runtime" "python" "egress" "https" "kubeApiServer" true "excludePorts" (list $.Values.pipeline.hubApi.grpcPort) "initContainers" $hubInits "extraFqdns" $smtpEgress) }}
 {{- end }}

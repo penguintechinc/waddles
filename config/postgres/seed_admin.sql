@@ -1,42 +1,78 @@
--- Seed Script: Create Default Admin User
--- Run this after init.sql and migrations to create the default admin account
+-- Seed Script: Create or Reset the Admin User
+-- Run this after init.sql and migrations to create/reset the admin account.
 --
--- Default credentials:
---   Email: admin@localhost.local
---   Password: admin123
+-- SECURITY (CWE-798): this script NEVER contains a hardcoded credential.
+-- The admin email and password are read from the ADMIN_EMAIL / ADMIN_PASSWORD
+-- process environment variables (never CLI args, so they never land in shell
+-- history or `ps`) and hashed here with pgcrypto's bcrypt-compatible crypt().
+-- Do not run this file directly with `psql -f` -- use the wrapper:
 --
--- IMPORTANT: Change these credentials in production!
+--   ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='<strong-password>' \
+--     scripts/seed-admin.sh
+--
+-- or set the two env vars and invoke psql directly.
+
+\set ON_ERROR_STOP on
+
+\getenv admin_email ADMIN_EMAIL
+\getenv admin_password ADMIN_PASSWORD
+
+-- Fail loudly (non-zero exit via ON_ERROR_STOP) rather than silently
+-- falling back to any default when required env vars are missing.
+\if :{?admin_email}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'ADMIN_EMAIL env var not set. Run via scripts/seed-admin.sh (see --help).'; END $$;
+\endif
+
+\if :{?admin_password}
+\else
+DO $$ BEGIN RAISE EXCEPTION 'ADMIN_PASSWORD env var not set. Run via scripts/seed-admin.sh (see --help).'; END $$;
+\endif
 
 -- =============================================================================
--- Create Default Admin User
+-- Create or Reset Admin User
 -- =============================================================================
--- Password hash is bcrypt hash of 'admin123' with cost factor 12
--- You can generate a new hash with: node -e "require('bcrypt').hash('yourpassword', 12).then(console.log)"
+-- pgcrypto's crypt(password, gen_salt('bf', 12)) produces a real bcrypt hash
+-- ($2a$/$2b$), interoperable with Node's `bcrypt` package used to verify it.
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 INSERT INTO hub_users (
     email,
     username,
     password_hash,
     is_active,
-    is_super_admin,
     email_verified,
     created_at,
     updated_at
 ) VALUES (
-    'admin@localhost.local',
-    'admin',
-    '$2b$12$4bHCtATjQNY//n42FMy/P.Uieygqwj.Hh5FbuPJJweqXcZbaTSK0u',
-    true,
+    :'admin_email',
+    :'admin_email',
+    crypt(:'admin_password', gen_salt('bf', 12)),
     true,
     true,
     NOW(),
     NOW()
 ) ON CONFLICT (email) DO UPDATE SET
     password_hash = EXCLUDED.password_hash,
-    is_super_admin = true,
     is_active = true,
     email_verified = true,
     updated_at = NOW();
+
+-- Global admin = member + tenant admin of the reserved `system` tenant (no is_super_admin flag).
+INSERT INTO tenants (slug, display_name, is_global)
+    SELECT 'system', 'System', FALSE
+    WHERE NOT EXISTS (SELECT 1 FROM tenants WHERE slug = 'system');
+
+INSERT INTO tenant_members (tenant_id, user_id)
+    SELECT t.id, u.id FROM tenants t, hub_users u
+    WHERE t.slug = 'system' AND u.email = :'admin_email'
+ON CONFLICT (tenant_id, user_id) DO NOTHING;
+
+INSERT INTO tenant_admins (tenant_id, user_id, role)
+    SELECT t.id, u.id, 'tenant-owner' FROM tenants t, hub_users u
+    WHERE t.slug = 'system' AND u.email = :'admin_email'
+ON CONFLICT (tenant_id, user_id) DO NOTHING;
 
 -- =============================================================================
 -- Create Global Community (if not exists)
@@ -68,25 +104,33 @@ INSERT INTO communities (
 -- =============================================================================
 -- Add Admin to Global Community
 -- =============================================================================
+-- Authority is the LINKED role (community_members.community_role_id -> community_roles): seed the
+-- global community's system roles (idempotent, the database's own seed function) and link the
+-- admin to the system `community-admin` row. There is no role string column.
+SELECT seed_community_system_roles(id) FROM communities WHERE name = 'waddlebot-global';
+
 INSERT INTO community_members (
     community_id,
     user_id,
-    role,
+    community_role_id,
     is_active,
     joined_at
 )
 SELECT
     c.id,
     u.id,
-    'admin',
+    r.id,
     true,
     NOW()
 FROM hub_users u
 CROSS JOIN communities c
-WHERE u.email = 'admin@localhost.local'
+JOIN community_roles r
+  ON r.community_id = c.id AND r.name = 'community-admin' AND r.is_system
+WHERE u.email = :'admin_email'
   AND c.name = 'waddlebot-global'
 ON CONFLICT (community_id, user_id) DO UPDATE SET
-    role = 'admin',
+    community_role_id = EXCLUDED.community_role_id,
+    claims_cache = NULL,
     is_active = true;
 
 -- =============================================================================
@@ -103,16 +147,15 @@ WHERE name = 'waddlebot-global';
 -- =============================================================================
 -- Verify Admin User Created
 -- =============================================================================
-DO $$
-DECLARE
-    admin_id INTEGER;
-BEGIN
-    SELECT id INTO admin_id FROM hub_users WHERE email = 'admin@localhost.local';
-    IF admin_id IS NULL THEN
-        RAISE EXCEPTION 'Failed to create admin user';
-    ELSE
-        RAISE NOTICE 'Admin user created successfully with ID: %', admin_id;
-    END IF;
-END $$;
+-- NOTE: :'var' substitution does not reach inside a $$-quoted DO body, so
+-- the check runs as a plain query captured via \gset, and only the failure
+-- branch (which needs no variable) uses a DO block to raise a real error.
+SELECT COUNT(*) AS verify_admin_count FROM hub_users WHERE email = :'admin_email' \gset
+
+\if :verify_admin_count
+\echo 'Admin user verified successfully'
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Failed to create admin user'; END $$;
+\endif
 
 -- Seed Complete

@@ -29,8 +29,13 @@ run_bandit() {
   # HIGH severity + HIGH confidence only. The MEDIUM backlog is real but
   # pre-existing; gating on it now would mean the gate is switched off again
   # within a week. Ratchet down deliberately, never up.
+  # `./.venv,./venv` only match the repo-root venvs -- each service carries its
+  # own (core/svc_*/.venv, hub_api/.venv), and `.claude/worktrees/` holds agent
+  # worktrees, i.e. other branches' checkouts. Left unexcluded, all 384 HIGH/HIGH
+  # findings came from vendored site-packages and other branches; zero were
+  # first-party. Same omission as CHECK_PRUNE_ARGS in scripts/lib/checks.sh.
   bandit -r . -lll -iii --quiet \
-    --exclude ./node_modules,./.worktrees,./tests,./.venv,./venv,./mobile,./.git
+    --exclude ./node_modules,./.worktrees,./.claude,./tests,./.venv,./venv,./.git,*/.venv/*,*/site-packages/*
 }
 run_check "bandit" bandit "$py_count" run_bandit
 
@@ -48,13 +53,16 @@ count_vulnerable_locks() {
   for f in $locks; do
     # PYSEC-2022-252: deep-translator PyPI account takeover, no fixed version
     # published, so every release since 1.8.5 is flagged in perpetuity.
+    # PYSEC-2026-2633..2636: mem0ai 0.1.115, library-only w/ Qdrant, assessed
+    # unreachable; exit = WaddleAI memory migration. Tracking #959, review 2027-01-27.
     if [ "$PY_AUDIT_313" = "1" ]; then
       uv run --quiet --python 3.13 --with pip-audit pip-audit -r "$f" \
         --no-deps --progress-spinner off --ignore-vuln PYSEC-2022-252 \
+        --ignore-vuln PYSEC-2026-2633 --ignore-vuln PYSEC-2026-2634 --ignore-vuln PYSEC-2026-2635 --ignore-vuln PYSEC-2026-2636 \
         >/dev/null 2>&1 || { echo "  vulnerable: $f" >&2; bad=$((bad + 1)); }
     else
       pip-audit -r "$f" --no-deps --progress-spinner off \
-        --ignore-vuln PYSEC-2022-252 >/dev/null 2>&1 \
+        --ignore-vuln PYSEC-2022-252 --ignore-vuln PYSEC-2026-2633 --ignore-vuln PYSEC-2026-2634 --ignore-vuln PYSEC-2026-2635 --ignore-vuln PYSEC-2026-2636 >/dev/null 2>&1 \
         || { echo "  vulnerable: $f" >&2; bad=$((bad + 1)); }
     fi
   done
@@ -83,13 +91,17 @@ run_counted_check "npm-audit" node "$pkg_count" count_vulnerable_npm
 
 go_mods=$(discover -name "go.mod")
 go_count=$(count_lines "$go_mods")
-# core/module_rtc is the only Go left (822 lines) and is slated for a Rust
-# rewrite at P3. These checks skip themselves once the last go.mod is gone.
+# No Go modules remain in-tree (Go phase-out complete). These checks skip
+# themselves when no go.mod exists.
 count_gosec() {
-  local total=0 dir n
+  local total=0 dir n out
   for mod in $go_mods; do
     dir=$(dirname "$mod")
-    n=$( ( cd "$dir" && gosec -quiet ./... 2>&1 ) | grep -cE "^\\[/" || true )
+    # gosec exits 1 when it finds issues; anything else is a crash. stderr is
+    # no longer merged into the counted stream, so a crash cannot be counted
+    # as zero findings.
+    out=$(cd "$dir" && tool_capture "0 1" gosec -quiet ./...) || return 1
+    n=$(printf '%s\n' "$out" | count_matching '^\[/')
     total=$((total + n))
   done
   echo "$total"
@@ -97,10 +109,12 @@ count_gosec() {
 run_counted_check "gosec" gosec "$go_count" count_gosec
 
 count_govulncheck() {
-  local total=0 dir n
+  local total=0 dir n out
   for mod in $go_mods; do
     dir=$(dirname "$mod")
-    n=$( ( cd "$dir" && govulncheck ./... 2>&1 ) | grep -cE "^Vulnerability #" || true )
+    # govulncheck exits 3 when vulnerabilities are found; other codes = failure.
+    out=$(cd "$dir" && tool_capture "0 3" govulncheck ./...) || return 1
+    n=$(printf '%s\n' "$out" | count_matching '^Vulnerability #')
     total=$((total + n))
   done
   echo "$total"
@@ -111,9 +125,12 @@ run_counted_check "govulncheck" govulncheck "$go_count" count_govulncheck
 # tree including .worktrees/, which reports other branches' findings here.
 tracked=$(git ls-files | wc -l | tr -d ' ')
 count_gitleaks() {
-  gitleaks detect --source . --redact --no-banner --report-format json \
-    --report-path /dev/stdout 2>/dev/null \
-    | grep -c '"RuleID"' || true
+  local out
+  # gitleaks exits 1 when it finds leaks (default --exit-code); anything else
+  # is a crash.
+  out=$(tool_capture "0 1" gitleaks detect --source . --redact --no-banner \
+    --report-format json --report-path /dev/stdout) || return 1
+  printf '%s\n' "$out" | count_matching '"RuleID"'
 }
 run_counted_check "gitleaks" gitleaks "$tracked" count_gitleaks
 

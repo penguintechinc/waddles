@@ -1,288 +1,99 @@
 # Waddles
 
-> **Multi-platform community & bot platform — App Bundle marketplace on an ingest → process → action → presentation pipeline.**
+> **One community platform across every channel — powered by sandboxed App Bundles.**
 >
-> Twitch, Discord, Slack, YouTube, Kick, Teams, Mattermost, and Google Chat in one platform, extended by an App Bundle marketplace instead of hand-wired modules.
+> Unify Twitch, Discord, Slack, YouTube, Kick, Microsoft Teams, Mattermost, and Google Chat with extensible moderation, chat automation, live overlays, music queues, streaming, and AI workflows.
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL%203.0-blue.svg)](docs/LICENSE.md)
 [![Architecture](https://img.shields.io/badge/architecture-v3.0.x%20(alpha)-orange.svg)](docs/ARCHITECTURE.md)
-[![Kubernetes](https://img.shields.io/badge/kubernetes-Helm%20v3-blue.svg)](https://kubernetes.io/)
+[![Rust Data Plane Spec](https://img.shields.io/badge/spec-Rust%20Data%20Plane%20%2B%20WASM-blueviolet.svg)](docs/superpowers/specs/2026-09-14-rust-data-plane-design.md)
+[![Kubernetes](https://img.shields.io/badge/kubernetes-Helm%20v3-blue.svg)](docs/KUBERNETES.md)
 
 ---
 
-## What is Waddles?
+## Why Waddles?
 
-Waddles is a chat bot and community platform built around the **SCCEMBS** module set —
-**S**ocials, **C**ustomers, **C**ommunity, **E**vent, **M**arketing, **B**ot, **S**treaming.
-Every capability, first-party or third-party, ships as an **App Bundle**: a versioned package of
-per-stage scripts (`ingest` / `process` / `action` / `presentation`) that a tenant installs,
-makes available, and a community activates. The platform provides the pipeline, identity,
-entitlement, and marketplace; App Bundles provide the behavior.
+Modern communities live across chat, voice, and live streams — yet most bots lock you into a single platform or a rigid set of built-in commands.
 
-v3.0.x is a from-the-ground-up re-architecture of the v2.2.x monolith-of-microservices into a
-fixed 8-container pipeline, still in **alpha** on `release/v3.0.X`. See [Build status](#build-status--what-is-real-today)
-for exactly what's real vs. scaffolded.
+Waddles separates the **platform** from the **extensions**:
 
-## Architecture: 8 containers
+- **Unified Multi-Platform Reach** — Connect Twitch, Discord, Slack, YouTube, Kick, Teams, Mattermost, and Google Chat into one tenant-isolated control plane.
+- **SCCEBM Module Architecture** — Built around **S**ocials, **C**ustomer, **C**ommunity, **E**vent, **B**ot, and **M**arketing workflows.
+- **App Bundle Marketplace** — Every feature ships as a versioned **App Bundle** (`installed ⊆ available ⊆ activated`). Communities can run multiple bundles side-by-side, upgrade independently, and customize behavior without touching core infrastructure.
+- **Zero-Trust Bundle Isolation** — Untrusted or third-party bundles run as credential-less **WASI 0.2 WebAssembly components** inside gVisor (`runsc`) sandboxes, with strict host-enforced capabilities and scopes.
 
-```
- inbound                                                              outbound
-   │                                                                     ▲
-   ▼        ┌───────────────┐    ┌───────────────┐    ┌───────────────┐ │
- svc-ingest │ Valkey stream │ svc-process │ Valkey │  svc-action  │─────┘
-   │  ────▶ └───────────────┘  ────▶       ────▶   └──────┬────────┘
-   │                                                       │ overlay target
-   │                                                ┌──────▼─────────┐
-   │                                                │ svc-presentation │ overlays + Music Station
-   │                                                └──────────────────┘ (OBS browser sources)
-   │        ┌───────────────┐
-   └───────▶│ svc-streaming │ RTC + HLS/RTMP/AV1 record/forward/transcode
-            └───────────────┘
+---
 
-  svc-core   identity · security · credentials · entitlement (gRPC :50203, every stage depends on it)
-  hub-api    admin + tenancy + marketplace + billing + gRPC/REST/MCP  (Python/Quart control plane)
-  hub-webui  React SPA + Express static-serve/proxy — the only Node container
-```
+## Core Capabilities
 
-| Container | Carries | Language | Port |
-|---|---|---|---|
-| `svc-ingest` | Platform receivers + inbound webhooks; loads each activated bundle's `ingest` component | Python/Quart | 8200 |
-| `svc-process` | Event bus, routing, command dispatch, workflow; bundles' `process` component | Python/Quart | 8201 |
-| `svc-action` | Outbound actions/interactions/3rd-party calls; bundles' `action` component + target adapters | Python/Quart | 8202 |
-| `svc-core` | Identity, security, credentials, entitlement — called synchronously by every other stage | Python/Quart, gRPC | 8203 / grpc 50203 |
-| `hub-api` | Admin, tenancy, marketplace, billing, AI routing control plane + gRPC + REST + MCP | Python/Quart | 8204 / grpc 50204 |
-| `hub-webui` | SPA assets, static-serve + `/api` proxy | Node/React + Express | 8205 |
-| `svc-presentation` | Core overlays (`full_screen`/`media`/`crawler`) + Music Station + bundles' `presentation` component | Python/Quart | 8207 |
-| `svc-streaming` | RTC + HLS/RTMP/AV1 record/forward/transcode control plane | Python (Rust migration planned) | 8208 / grpc 50208 |
+- **App Bundle Marketplace & Polyglot SDKs** — Build extensions in **Python, Rust, or JavaScript/TypeScript**, or bring any language that compiles to **WASI 0.2** (C/C++, Go, Zig, Swift, and more).
+  - *Learn more:* [App Bundle Authoring Guide](docs/APP_BUNDLE_AUTHORING.md) · [App Bundle SDK Spec](docs/plans/2026-08-31-app-bundle-sdk-design.md)
+- **Live Overlays & Music Station** — Per-community music queues (YouTube, Spotify) paired with real-time OBS browser-source overlays (`full_screen`, `media`, `crawler`, `ticker`, `alert_box`, `chat`, `goals`).
+  - *Learn more:* [Overlay Browser-Source Guide](docs/guides/overlay-browser-source.md) · [Music Requests Service](docs/music-requests-service.md)
+- **Streaming & RTC Control Plane** — Native WebRTC rooms (WHIP/WHEP) and HLS/RTMP/AV1 recording, transcoding, and relay.
+  - *Learn more:* [System Architecture](docs/ARCHITECTURE.md) · [RTC Media Exposure](docs/RTC_MEDIA_EXPOSURE.md)
+- **Moderation, Reputation & Cross-Platform Sync** — Community-scoped floor bans, native Twitch and Discord unban synchronization, and host-verified OIDC scopes.
+  - *Learn more:* [Reputation Service](docs/bundle-reputation-service.md) · [Roles & Scopes](docs/roles-and-scopes.md)
+- **AI Routing & Token Billing** — Free local inference, metered models, Bring-Your-Own-Key (BYOK) routing, and a built-in token ledger.
+  - *Learn more:* [Token Billing](docs/token-billing-debit.md) · [AI Knowledge Sources](docs/ai-knowledge-sources.md)
+- **Enterprise Multi-Tenancy & Compliance** — Hard tenant isolation, SSO (OAuth2, SAML 2.0, OIDC), DSAR inbox workflows, and per-tenant encryption at rest.
+  - *Learn more:* [Security Model](docs/SECURITY.md) · [SSO](docs/SSO.md) · [Privacy & Compliance](docs/PRIVACY.md)
 
-A ninth container, `svc-rtc` (Go, WebRTC/SFU), still runs standalone and is the planned absorption
-target into `svc-streaming` — not yet merged.
+---
 
-Each pipeline stage publishes onto the next stage's own Valkey stream — `process` never calls
-`action` directly. A slow `action` handler only backs up its own queue, never blocks `ingest` or
-`process`. Streams are isolated per `(tenant, community, app_id, stage)`:
-`waddles:t:{tenant}:c:{community}:app:{app_id}:{stage}`.
+## Architecture at a Glance
 
-## App Bundle model
+Waddles pairs a high-throughput **Rust data plane** (`svc-*`) over **Valkey Streams** with a **Python/Quart control plane** (`hub-api`), a **React 18 web portal** (`hub-webui`), and **WASI 0.2 App Bundles** isolated in **gVisor**.
 
-```
-Core → Module → Feature → App (Bundle)
-```
+For the full pipeline flow diagram, container responsibilities, ports, isolation keys, and typed stage contracts, see **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and the **[Rust Data Plane Specification](docs/superpowers/specs/2026-09-14-rust-data-plane-design.md)**.
 
-- **Core** — mandatory, non-toggleable platform: identity, tenancy, entitlement, marketplace, event bus.
-- **Module** — one of the 7 SCCEMBS modules, globally toggleable via Helm.
-- **Feature** — a capability inside a module (`waddles.community.chat`, `waddles.streaming.music_station`).
-- **App (Bundle)** — the code implementing a Feature. A bundle **is** the App, not a group of Apps:
-  `bundle.yaml` manifest + a `{config, spec, script}` directory per stage it implements
-  (`ingest`/`process`/`action`, optionally `presentation`).
-
-**3-tier lifecycle**, strict subset invariant `activated ⊆ available ⊆ installed`:
-
-| Tier | Scope | Table |
-|---|---|---|
-| Installed | Global/platform | `app_catalog` |
-| Available | Tenant | `app_tenant_availability` |
-| Activated | Community (a **set**, not one winner) | `app_activations` |
-
-A community can run several bundles side by side for the same Feature (`resolve_apps`, not the old
-single-winner `resolve_app`) — e.g. 4 giveaway bundles running independently. Conflicts are
-declared explicitly via `incompatible_with` (symmetric; blocks co-activation) rather than picked by
-narrowest-scope-wins.
-
-**Distribution**: hub-api is the sole writer to `app_catalog` (control plane, primary DB). Each
-stage-runner **polls** hub-api for its stage's installed set and reconciles locally — a restarting
-or newly-scaled replica self-heals on its first poll. Per-event routing reads go to a **read
-replica**, never hub-api or the primary, so the admin API never sits on the event hot path.
-
-**Standardized action targets** — every `action` stage bundle declares one `target_type`, and the
-platform provides one adapter per type: `webhook` | `rest_api` | `grpc_api` | `graphql_api` |
-`email` | `overlay` | `message_queue`. `overlay` fans out to `svc-presentation`'s three surfaces:
-`full_screen` | `media` | `crawler`.
-
-Full spec: [`docs/plans/2026-08-31-app-bundle-sdk-design.md`](docs/plans/2026-08-31-app-bundle-sdk-design.md).
-Container/module mapping detail: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
-## SCCEMBS modules
-
-| # | Module | Scope |
-|---|---|---|
-| S | **Socials** | External social-media management — posts/responses/analytics for LinkedIn, X, Facebook, Instagram, TikTok |
-| C | **Customers** | CRM — accounts, contacts, opportunities, cases |
-| C | **Community** | Internal engagement — forum, chat, polls, announcements, raffles |
-| E | **Event** | Event/conference management — calendar, ticketing |
-| M | **Marketing** | Campaigns, shortlinking, emailing |
-| B | **Bot** | Multi-platform bot — commands, connectors, interactions (wraps v2.2.x's feature set) |
-| S | **Streaming** | `svc-streaming` container + hub-api control plane — stream/calls/overlay/Music Station |
-
-The **community entity** (teams/OUs) is Core infrastructure, not the Community module — module
-toggles turn off *behavior*, never the tenancy hierarchy itself.
-
-## Feature flags & licensing
-
-Two-gate model, AND'd together — a feature is available only if **both** are true:
-
-```
-MODULE global toggle (Helm: modules.<name>.enabled)
-        │
-PER-CAPABILITY PostHog flag  waddles.{module}.{feature}   (new flags default OFF)
-        │
-TIER gate (license entitlement: free / professional / enterprise)
-```
-
-Unreachable license/flag server degrades to last-known cache — never fails open on a flag it has
-never seen. Entitlement resolves narrowest-first: community → tenant.
-
-| Tier | Sizing | Gated features |
-|---|---|---|
-| Free | ≤50 employees, 1 admin, 1 tenant | Core product |
-| Professional | 50–200 employees | Whitelabelling, Google OAuth2 SSO, unlimited workflows/admins |
-| Enterprise | 200+ employees or 10+ years, many tenants | SAML 2.0/OIDC SSO, audit & compliance, advanced analytics, WaddleAI |
-
-**License-bypass domains** skip the license gate only — the PostHog flag gate always still runs —
-and resolve to a **depth**, not a flat yes/no:
-
-| Host pattern | Depth |
-|---|---|
-| `*.penguintech.cloud`, `*.penguincloud.io` (PenguinTech's own pre-prod SaaS) | Global **and** per-community — every tier is demoable pre-prod |
-| `*.waddles.app` (the product's own prod domain) | Global only — individual communities still pay for community-scoped entitlement |
-| Anything else | None — validated against `license.penguintech.io` |
-
-## Hero features
-
-- **App Bundle marketplace** — install/available/activate lifecycle in hub-api, vendor
-  submission + review, discount codes, per-vendor analytics.
-- **Music Station** — one per-community queue mixing YouTube and Spotify (SoundCloud planned),
-  fed by song requests and imported playlists, normalized to a common `Track` model. The player,
-  overlay, and live SSE push to OBS browser sources are real; per-source ingest bundles and
-  moderation tooling are still landing.
-- **Presentation & overlays** — `full_screen` / `media` / `crawler` overlay surfaces plus any
-  bundle's own `presentation` component, served per-community by `svc-presentation` for OBS.
-- **Streaming proxy control plane** — record / display / forward-to-N-targets / transcode / RTC,
-  fronting external transcode and SFU engines today; native Rust data plane is a planned migration,
-  not yet built.
-- **Premium AI routing** — free-local model → premium local model (metered) → BYOK (your own
-  OpenAI/Anthropic/etc. key, proxied server-side, never client-side). Lives in
-  `hub_api/services/ai_routing/`.
-- **Metered token billing** — one ledger mechanism for two consumables today: streaming
-  transcode tokens and premium-AI tokens. Global admin sets pricing; communities buy a balance
-  that usage decrements. Lives in `hub_api/services/token_billing_service.py` /
-  `token_ledger.py`.
-
-## Build status — what is real today
-
-v3.0.x is mid-migration. Read this before assuming a container is production-ready:
-
-| Container | App code | Dockerfile | Helm chart wiring |
-|---|---|---|---|
-| `svc-ingest`, `svc-process`, `svc-action`, `svc-presentation`, `svc-streaming`, `hub-api`, `hub-webui` | Real, tested | Real, per-container | **Still pinned to a shared placeholder base image** — no CI-built per-container image yet |
-| `svc-core` | Not consolidated — identity/security/credentials still live as separate module services (`core/identity_core_module`, `core/security_core_module`, `core/credential_manager_module`) | Skeleton | Skeleton |
-
-The 8-container Helm templates **coexist** with ~31 legacy per-module Deployments from v2.2.x
-(router, collectors, action-platforms, etc.) — the legacy set still carries most live traffic
-during cutover. Nothing is deleted; see
-[`k8s/helm/waddlebot/PIPELINE_MAPPING.md`](k8s/helm/waddlebot/PIPELINE_MAPPING.md) for the full
-31→8 mapping and what's left.
+---
 
 ## Quick Start
 
-```bash
-git clone https://github.com/penguintechinc/waddlebot.git
-cd waddlebot
+Deploy the alpha stack to a local Kubernetes cluster (MicroK8s or Docker Desktop) with Helm v3:
 
-# Local/alpha (MicroK8s or Docker Desktop)
+```bash
+git clone https://github.com/penguintechinc/waddles.git
+cd waddles
+
 helm install waddlebot ./k8s/helm/waddlebot -n waddlebot --create-namespace \
   -f k8s/helm/waddlebot/values-alpha.yaml
-
-# Beta
-helm install waddlebot ./k8s/helm/waddlebot -n waddlebot --create-namespace \
-  -f k8s/helm/waddlebot/values-beta.yaml
 ```
 
-**See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the full deployment and first-run guide.**
+See **[docs/QUICKSTART.md](docs/QUICKSTART.md)** for prerequisites, secret provisioning, and first-run setup.
 
-### Access the Admin Portal
-
-- **Alpha:** `https://waddles.localhost.local`
-- **Beta:** `https://waddlebot.penguintech.cloud`
-- **Production:** `https://waddles.app`
-
-## Screenshots
-
-> Regenerate with `node scripts/capture-screenshots.cjs` (requires hub backend + frontend running).
-
-### User Dashboard
-![User Dashboard](docs/screenshots/dashboard.png)
-![User Profile](docs/screenshots/dashboard-profile.png)
-![User Settings](docs/screenshots/dashboard-settings.png)
-
-### Community Portal
-![Communities List](docs/screenshots/communities.png)
-![Community Dashboard](docs/screenshots/community-dashboard.png)
-![Community Chat](docs/screenshots/community-chat.png)
-![Community Leaderboard](docs/screenshots/community-leaderboard.png)
-![Community Members](docs/screenshots/community-members.png)
-![Community Settings](docs/screenshots/community-settings.png)
-
-### Admin Panel
-![Admin Overview](docs/screenshots/admin-overview.png)
-![Admin Members](docs/screenshots/admin-members.png)
-![Admin Servers](docs/screenshots/admin-servers.png)
-![Admin Modules](docs/screenshots/admin-modules.png)
-![Admin AI Insights](docs/screenshots/admin-ai-insights.png)
-![Admin Marketplace](docs/screenshots/admin-marketplace.png)
-![Admin Reputation](docs/screenshots/admin-reputation.png)
-
-### Super Admin
-![Super Admin Dashboard](docs/screenshots/superadmin-dashboard.png)
-![Community Management](docs/screenshots/superadmin-communities.png)
+---
 
 ## Documentation
 
-| Guide | Description |
-|-------|-------------|
-| **[Architecture](docs/ARCHITECTURE.md)** | 8-container pipeline, App Bundle model, module ownership |
-| **[Quick Start](docs/QUICKSTART.md)** | Helm deployment and first-time setup |
-| **[App Bundle SDK](docs/plans/2026-08-31-app-bundle-sdk-design.md)** | Bundle authoring spec — manifest, stages, lifecycle, distribution |
-| **[Kubernetes](docs/KUBERNETES.md)** | Helm chart reference |
-| **[Database](docs/DATABASE.md)** | Schema, migrations, per-service accounts |
-| **[Contributing](docs/CONTRIBUTING.md)** | Building new App Bundles and contributing |
-| **[Security](docs/SECURITY.md)** | Security policy and reporting |
-| **[Changelog](CHANGELOG.md)** | Version history |
+| Guide | What's Inside |
+|---|---|
+| **[Architecture Overview](docs/ARCHITECTURE.md)** | 8-container topology, pipeline flow diagram, ports, and isolation model |
+| **[Rust Data Plane & WASM Spec](docs/superpowers/specs/2026-09-14-rust-data-plane-design.md)** | Deep-dive specification for Rust services, WASI 0.2 sandbox, and Valkey Streams |
+| **[Quick Start Guide](docs/QUICKSTART.md)** | Step-by-step local deployment and first-run walkthrough |
+| **[App Bundle Authoring](docs/APP_BUNDLE_AUTHORING.md)** | End-to-end guide to building, testing, and publishing App Bundles |
+| **[App Bundle SDK Spec](docs/plans/2026-08-31-app-bundle-sdk-design.md)** | Stage contracts, WIT interfaces, and manifest schemas |
+| **[Kubernetes Deployment](docs/KUBERNETES.md)** | Helm values, overlays, and cluster configuration reference |
+| **[Database Architecture](docs/DATABASE.md)** | Schema design, Alembic migrations, and per-service DB accounts |
+| **[Security Policy](docs/SECURITY.md)** | Threat model, tenant isolation, and vulnerability reporting |
+| **[Contributing](docs/CONTRIBUTING.md)** | Development workflow, testing standards, and PR guidelines |
 
-**Browse all docs:** [/docs](docs/)
+**Browse all documentation:** [/docs](docs/)
 
-## Technology Stack
+---
 
-**Backend:** Python 3.13, Quart (async), PostgreSQL, Valkey
-**Frontend:** React 18, Vite, TailwindCSS v4 (`hub-webui`)
-**Infrastructure:** Docker, Kubernetes (Helm v3), GitHub Actions
-**AI/LLM:** Ollama (free-local), OpenAI/Anthropic (BYOK), premium-metered local models
-**Storage:** PostgreSQL, MinIO (S3), Qdrant (vectors)
+## Client Applications
+
+Mobile and desktop client code is maintained in separate repositories (`penguinm` for Android/iOS Flutter apps and `penguind` in `penguin` for the desktop client). Waddles hosts the server-side services and APIs (`hub-api`).
+
+## Acknowledgements
+
+- Command designs inspired by **PenguinTwitchBot by SuperPenguinTV** (GitHub [@Psychoboy](https://github.com/Psychoboy/PenguinTwitchBot)), used with permission. Ideas and design only; no code copied.
 
 ## License
 
-**Open Source (GPL-3.0)** — free for personal, internal, and educational use.
-
-**Commercial License** required for:
-- SaaS/hosting services
-- Commercial products embedding Waddles
-- Managed services for clients
-
-**Contributor Employer Exception:** companies employing contributors get perpetual GPL-2.0 access
-to versions their employee contributed to.
-
-See [LICENSE.md](LICENSE.md) for full terms.
-
-## Community & Support
-
-- **Documentation:** [/docs](docs/)
-- **Issues:** [GitHub Issues](https://github.com/penguintechinc/waddlebot/issues)
-- **Company:** [www.penguintech.io](https://www.penguintech.io)
-- **Email:** support@penguintech.io
-
-## Contributing
-
-We welcome contributions! See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for guidelines.
+**Open Source (AGPL-3.0, with PenguinTech exceptions)** — free for personal, internal, and non-commercial use. A commercial license is required for SaaS hosting, resale, and embedded commercial deployments. SDKs and client libraries are licensed under MIT. See [docs/LICENSE.md](docs/LICENSE.md) and [docs/LICENSING.md](docs/LICENSING.md).
 
 ---
 

@@ -1,6 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import api, { communityApi, userApi } from '../../services/api';
+import api, { communityApi, oauthApi, userApi } from '../../services/api';
+import useAuthProviders from '../../hooks/useAuthProviders';
+import { ServedFeature } from '../../components/ui';
+import { isFeatureServed } from '../../lib/unservedFeatures';
 import {
   LinkIcon,
   XMarkIcon,
@@ -63,13 +66,24 @@ const STATUS_BADGE = {
   rejected: 'bg-red-500/20 text-red-300 border-red-500/30',
 };
 
+
+/** Member server-link requests have no hub-api route yet; see unservedFeatures.json. */
+const LINK_REQUESTS_FEATURE = 'member-server-link-requests';
+
+/**
+ * Lists the signed-in user's linked platforms and lets them connect more. Account linking
+ * asks hub-api for the provider authorize URL (no provider URLs or client ids live here).
+ */
 function MyChannels() {
   const { user } = useAuth();
+  // hub-api's enabled providers are the only linkable ones (`GET /api/v1/auth/providers`).
+  const { platforms: linkablePlatforms } = useAuthProviders();
   const [linkedPlatforms, setLinkedPlatforms] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
+  const [connecting, setConnecting] = useState(null);
 
   // Join request modal
   const [joinModal, setJoinModal] = useState(null); // platform key
@@ -87,10 +101,10 @@ function MyChannels() {
       setError(null);
       const [platformsRes, requestsRes] = await Promise.all([
         userApi.getLinkedPlatforms(),
-        communityApi.getMyServerLinkRequests(),
+        isFeatureServed(LINK_REQUESTS_FEATURE) ? communityApi.getMyServerLinkRequests() : null,
       ]);
       setLinkedPlatforms(platformsRes.data.platforms || []);
-      setMyRequests(requestsRes.data.requests || []);
+      setMyRequests(requestsRes?.data.requests || []);
     } catch (err) {
       setError('Failed to load channel data');
     } finally {
@@ -98,8 +112,27 @@ function MyChannels() {
     }
   };
 
-  const handleConnectPlatform = (platformKey) => {
-    window.location.href = `/api/v1/auth/${platformKey}`;
+  const handleConnectPlatform = async (platformKey) => {
+    const name = PLATFORMS[platformKey]?.name ?? platformKey;
+    setError(null);
+    if (!linkablePlatforms.includes(platformKey)) {
+      setError(`Connecting ${name} isn't supported yet.`);
+      return;
+    }
+    setConnecting(platformKey);
+    try {
+      const response = await oauthApi.startLink(platformKey);
+      const authorizeUrl = response.data?.authorizeUrl;
+      if (typeof authorizeUrl !== 'string' || authorizeUrl === '') {
+        throw new Error('hub-api returned no authorize URL');
+      }
+      window.location.href = authorizeUrl;
+    } catch (err) {
+      setError(
+        err.response?.data?.error?.message || err.response?.data?.message || `Could not start the ${name} connection. Please try again.`,
+      );
+      setConnecting(null);
+    }
   };
 
   const openJoinModal = (platformKey) => {
@@ -172,7 +205,7 @@ function MyChannels() {
             <ExclamationTriangleIcon className="w-5 h-5 text-red-400" />
             <span className="text-red-400">{error}</span>
           </div>
-          <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
+          <button aria-label="Close" onClick={() => setError(null)} className="text-red-400 hover:text-red-300">
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
@@ -184,7 +217,7 @@ function MyChannels() {
             <CheckCircleIcon className="w-5 h-5 text-emerald-400" />
             <span className="text-emerald-300">{success}</span>
           </div>
-          <button onClick={() => setSuccess(null)} className="text-emerald-400 hover:text-emerald-300">
+          <button aria-label="Close" onClick={() => setSuccess(null)} className="text-emerald-400 hover:text-emerald-300">
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
@@ -194,7 +227,9 @@ function MyChannels() {
       <section>
         <h2 className="text-lg font-semibold text-sky-100 mb-4">Connected Platforms</h2>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Object.entries(PLATFORMS).map(([key, platform]) => {
+          {Object.entries(PLATFORMS)
+            .filter(([key]) => linkablePlatforms.includes(key) || linkedPlatformKeys.has(key))
+            .map(([key, platform]) => {
             const isLinked = linkedPlatformKeys.has(key);
             const linkedData = linkedPlatforms.find((p) => p.platform?.toLowerCase() === key);
             return (
@@ -220,6 +255,7 @@ function MyChannels() {
                 </div>
 
                 {isLinked ? (
+                  isFeatureServed(LINK_REQUESTS_FEATURE) && (
                   <button
                     onClick={() => openJoinModal(key)}
                     className="w-full px-3 py-2 bg-navy-700 hover:bg-navy-600 text-sky-100 rounded-lg text-sm transition-colors flex items-center justify-center space-x-2"
@@ -227,9 +263,11 @@ function MyChannels() {
                     <LinkIcon className="w-4 h-4" />
                     <span>Request to Join a Community</span>
                   </button>
+                  )
                 ) : (
                   <button
                     onClick={() => handleConnectPlatform(key)}
+                    disabled={connecting !== null}
                     className="w-full px-3 py-2 bg-gold-500 hover:bg-gold-600 text-navy-900 font-medium rounded-lg text-sm transition-colors"
                   >
                     Connect {platform.name}
@@ -244,6 +282,7 @@ function MyChannels() {
       {/* Pending requests */}
       <section>
         <h2 className="text-lg font-semibold text-sky-100 mb-4">My Community Link Requests</h2>
+        <ServedFeature feature={LINK_REQUESTS_FEATURE}>
         {myRequests.length === 0 ? (
           <div className="bg-navy-800 border border-navy-700 rounded-lg p-8 text-center">
             <LinkIcon className="w-10 h-10 text-navy-500 mx-auto mb-3" />
@@ -306,17 +345,18 @@ function MyChannels() {
             </table>
           </div>
         )}
+        </ServedFeature>
       </section>
 
       {/* Join Request Modal */}
       {joinModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-navy-800 border border-navy-700 rounded-lg p-6 max-w-md w-full mx-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="my-channels-dialog-1-title" className="bg-navy-800 border border-navy-700 rounded-lg p-6 max-w-md w-full mx-4">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-sky-100">
+              <h3 id="my-channels-dialog-1-title" className="text-lg font-semibold text-sky-100">
                 Request to Join a Community
               </h3>
-              <button onClick={closeJoinModal} className="text-navy-400 hover:text-sky-100">
+              <button aria-label="Close" onClick={closeJoinModal} className="text-navy-400 hover:text-sky-100">
                 <XMarkIcon className="w-6 h-6" />
               </button>
             </div>
@@ -334,15 +374,16 @@ function MyChannels() {
 
             <div className="space-y-4">
               <div>
-                <label className="block text-sm font-medium text-navy-300 mb-1">
+                <label htmlFor="my-channels-community-name-or-slug" className="block text-sm font-medium text-navy-300 mb-1">
                   Community Name or Slug
                 </label>
                 <input
+                  id="my-channels-community-name-or-slug"
                   type="text"
                   value={communitySlug}
                   onChange={(e) => setCommunitySlug(e.target.value)}
                   placeholder="e.g. my-awesome-community"
-                  className="w-full px-3 py-2 bg-navy-900 border border-navy-700 rounded-lg text-sky-100 placeholder-navy-500 focus:outline-none focus:border-gold-500 text-sm"
+                  className="w-full px-3 py-2 bg-navy-900 border border-navy-700 rounded-lg text-sky-100 placeholder-navy-500 focus:border-gold-500 text-sm"
                   onKeyDown={(e) => e.key === 'Enter' && handleJoinRequest()}
                 />
               </div>

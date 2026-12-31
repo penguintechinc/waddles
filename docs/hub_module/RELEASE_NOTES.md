@@ -47,8 +47,8 @@
 - Command processor already enforced `is_enabled` check per command (confirmed working)
 - `AdminModules.jsx` (existing) correctly greys out core module toggles
 
-#### Platform Extensibility — `libs/platform_receiver`
-- New shared library `libs/platform_receiver/` installable via `pip install`
+#### Platform Extensibility — libs/platform_receiver
+- New shared library libs/platform_receiver installable via `pip install`
 - `PlatformReceiverBase` abstract class: implement `start()`/`stop()`, call `dispatch(build_chat_event(...))` — router integration is automatic
 - Standardised event schema: `build_chat_event`, `build_slash_event`, `build_stream_event`
 - Shared response utilities: `split_for_chat`, `get_response_content`, `format_error`
@@ -108,10 +108,6 @@
 - Database: `user_access_tokens`, `community_access_tokens` tables (migration 048)
 - Scope catalog reused from existing `permission_scopes` table
 
-#### License Bypass for Waddles-Branded Domains
-- `waddles.penguintech.cloud` and `waddles.penguincloud.io` added to premium bypass list
-- All services with `is_premium()` bypass logic updated consistently
-
 #### Signup Controls & CAPTCHA
 - Super Admin can enable/disable public signup (`allow_public_signup`)
 - CAPTCHA support: reCAPTCHA v2 and Cloudflare Turnstile; site/secret keys stored in `hub_settings`
@@ -166,7 +162,6 @@
 - Admin calendar event management: CRUD, approval/rejection, RSVPs, attendees
 - New admin page: Calendar Events with create/edit modal, status badges, approve/reject actions
 - Routes registered at `/api/v1/calendar/*` (user) and `/api/v1/admin/:communityId/calendar/*` (admin)
-- Shared proxy utility extracted to `utils/calendarProxy.js`
 
 #### Support Community Type + Ticket System
 - New `support` community type for help desks and customer support
@@ -303,8 +298,6 @@ This is the initial stable release of the Waddles Hub Module - the central admin
 - ✅ Module registry administration
 - ✅ Platform OAuth configuration
 - ✅ Hub settings management
-- ✅ Kong Gateway integration
-- ✅ Service/route/plugin management
 - ✅ SSL certificate management (Certbot integration)
 
 #### Security Features
@@ -399,7 +392,6 @@ This is the initial stable release of the Waddles Hub Module - the central admin
 
 ### SuperAdmin (25+ endpoints)
 - Communities, modules, platform config
-- Kong Gateway management
 - Hub settings
 
 ---

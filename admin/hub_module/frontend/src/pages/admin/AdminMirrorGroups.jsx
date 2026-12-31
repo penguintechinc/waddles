@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
-import { FormModalBuilder } from '@penguintechinc/react-libs';
+import { FormModalBuilder } from '../../components/FormModal';
 import { getPlatformIcon } from '../../utils/platformConfig';
 import { WADDLES_COLORS } from '../../theme/waddlebotTheme';
 
@@ -355,6 +355,7 @@ function AdminMirrorGroups() {
                         </div>
                         <div className="flex items-center space-x-3">
                           <select
+                            aria-label="Member sync direction"
                             value={member.direction}
                             onChange={(e) => handleUpdateMemberDirection(member.id, e.target.value)}
                             className="input text-sm py-1"

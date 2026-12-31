@@ -24,7 +24,8 @@ fix applied to the `communities`-backed routes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -33,8 +34,15 @@ from quart import Blueprint, current_app, request
 from quart_schema import validate_response
 
 from config import HubAPIConfig
+from services import landing_stats_cache
 from services import public_service as svc
+from services.community_public_id import lookup_public_id, lookup_public_ids
+from services.db_routing import get_read_dals, reads_from_replica, record_primary_read
+from services.default_tenant import DefaultTenantMissingError
 from services.errors import ApiError
+from services.pagination import parse_limit
+
+logger = logging.getLogger("waddles.hub_api.public")
 
 public_bp = Blueprint("v1_public", __name__, url_prefix="/api/v1/public")
 #: `GET /api/v1/signup-settings` -- Node's `routes/index.js` top-level alias
@@ -43,7 +51,17 @@ signup_settings_alias_bp = Blueprint("v1_signup_settings_alias", __name__, url_p
 
 
 def _dal() -> tuple[Any, Any]:
-    """Return `(async_dal, dal)` from app config."""
+    """Return `(async_dal, read_dal)` -- every route using this is an anonymous GET read.
+
+    Public pages tolerate replica lag (seconds). The signup-settings reads are NOT routed here
+    (they gate registration; see `docs/hub-api-db-routing.md`) and use `_primary_dals()`.
+    """
+    return get_read_dals()
+
+
+def _primary_dals() -> tuple[Any, Any]:
+    """Return `(async_dal, dal)` on the primary -- for the registration-gating reads."""
+    record_primary_read("public.signup_settings")
     return current_app.config["async_dal"], current_app.config["dal"]
 
 
@@ -63,7 +81,7 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value else None
 
 
-async def _default_tenant_or_500() -> Any:
+async def _default_tenant_or_500(async_dal: Any, dal: Any) -> Any:
     """`public_service.resolve_default_tenant()`, converted to a 500 `ApiError` on failure.
 
     A missing/inactive default tenant is a deployment-configuration
@@ -71,11 +89,14 @@ async def _default_tenant_or_500() -> Any:
     500 via `ApiError`, never silently swallowed into an empty result
     that would look like "no communities exist".
     """
-    async_dal, dal = _dal()
     try:
         return await svc.resolve_default_tenant(async_dal, dal, _cfg())
-    except LookupError as exc:
-        raise ApiError(str(exc), 500, "INTERNAL_ERROR") from exc
+    except DefaultTenantMissingError as exc:
+        # The ERROR log (slug + existing reserved tenants) was written by `require_default_tenant`;
+        # the client gets a stable structured code, never the tenant inventory.
+        raise ApiError(
+            "The platform's default tenant is not configured", 500, "DEFAULT_TENANT_MISSING"
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -125,13 +146,21 @@ class StatsResponse:
 
     success: bool
     stats: PublicStatsDTO
+    computedAt: str
+
+
+@dataclass(slots=True, frozen=True)
+class StatsWarmingResponse:
+    """503 body while no snapshot exists yet (CronJob has not populated the cache)."""
+
+    status: str
 
 
 @dataclass(slots=True, frozen=True)
 class SpotlightedCommunityDTO:
     """Spotlighted community DTO."""
 
-    id: int
+    id: str
     name: str | None
     displayName: str | None
     description: str | None
@@ -163,7 +192,7 @@ class PaginationDTO:
 class PublicCommunityDTO:
     """Public community DTO (list row)."""
 
-    id: int
+    id: str
     name: str | None
     displayName: str | None
     description: str | None
@@ -186,7 +215,7 @@ class ListCommunitiesResponse:
 class PublicCommunityDetailDTO:
     """Public community detail DTO."""
 
-    id: int
+    id: str
     name: str | None
     displayName: str | None
     description: str | None
@@ -260,91 +289,8 @@ class SignupSettingsResponse:
     signupEnabled: bool
     hasAllowedDomains: bool
     allowedDomains: list[str] | None
-
-
-@dataclass(slots=True, frozen=True)
-class MarketplaceModuleDTO:
-    """Marketplace module DTO (list row)."""
-
-    id: int
-    name: str
-    displayName: str | None
-    description: str | None
-    version: str | None
-    author: str | None
-    category: str | None
-    iconUrl: str | None
-    isCore: bool
-    avgRating: str
-    reviewCount: int
-    installCount: int
-    createdAt: str | None
-
-
-@dataclass(slots=True, frozen=True)
-class MarketplaceModulesResponse:
-    """Response DTO for marketplace modules."""
-
-    success: bool
-    modules: list[MarketplaceModuleDTO]
-    pagination: PaginationDTO
-
-
-@dataclass(slots=True, frozen=True)
-class ReviewDTO:
-    """Review DTO."""
-
-    id: int
-    rating: int | None
-    reviewText: str | None
-    author: str
-    authorAvatar: str | None
-    createdAt: str | None
-
-
-@dataclass(slots=True, frozen=True)
-class MarketplaceModuleDetailDTO:
-    """Marketplace module detail DTO."""
-
-    id: int
-    name: str
-    displayName: str | None
-    description: str | None
-    version: str | None
-    author: str | None
-    category: str | None
-    iconUrl: str | None
-    isCore: bool
-    configSchema: dict[str, Any] | None
-    avgRating: str
-    reviewCount: int
-    installCount: int
-    createdAt: str | None
-    reviews: list[ReviewDTO] = field(default_factory=list)
-
-
-@dataclass(slots=True, frozen=True)
-class MarketplaceModuleResponse:
-    """Response DTO for marketplace module."""
-
-    success: bool
-    module: MarketplaceModuleDetailDTO
-
-
-@dataclass(slots=True, frozen=True)
-class CategoryDTO:
-    """Category DTO."""
-
-    name: str
-    moduleCount: int
-
-
-@dataclass(slots=True, frozen=True)
-class CategoriesResponse:
-    """Response DTO for categories."""
-
-    success: bool
-    categories: list[CategoryDTO]
+    registrationMode: str = "allow_all"
+    requiresDiscordRegistration: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -364,14 +310,24 @@ class BannerResponse:
 
 @public_bp.route("/stats", methods=["GET"])
 @validate_response(StatsResponse)
-async def get_stats() -> StatsResponse | tuple[dict[str, object], int]:
-    """Get stats."""
-    async_dal, dal = _dal()
+@validate_response(StatsWarmingResponse, 503)
+async def get_stats() -> StatsResponse | tuple[StatsWarmingResponse, int]:
+    """Serve the cached landing stats snapshot (refreshed by the 5-minute CronJob).
+
+    Never queries the DB: a cache miss or Valkey error returns a typed 503
+    `{"status": "warming"}` and logs a WARN -- no on-request recompute fallback.
+    """
     try:
-        ctx = await _default_tenant_or_500()
-    except ApiError as exc:
-        return _err(exc)
-    stats = await svc.get_stats(async_dal, dal, ctx)
+        snapshot = await landing_stats_cache.read_snapshot(
+            landing_stats_cache.get_client(current_app.config)
+        )
+    except Exception:  # noqa: BLE001 - cache outage must surface as typed 503, not 500
+        logger.warning("landing stats cache read failed; returning warming", exc_info=True)
+        return StatsWarmingResponse(status="warming"), 503
+    if snapshot is None:
+        logger.warning("landing stats snapshot missing; CronJob has not populated it")
+        return StatsWarmingResponse(status="warming"), 503
+    stats = snapshot["stats"]
     return StatsResponse(
         success=True,
         stats=PublicStatsDTO(
@@ -380,26 +336,30 @@ async def get_stats() -> StatsResponse | tuple[dict[str, object], int]:
             twitch=TwitchStatsDTO(**stats["twitch"]),
             slack=SlackStatsDTO(**stats["slack"]),
         ),
+        computedAt=snapshot["computed_at"],
     )
 
 
 @public_bp.route("/communities/spotlighted", methods=["GET"])
 @validate_response(SpotlightedCommunitiesResponse)
+@reads_from_replica("public.get_spotlighted_communities")
 async def get_spotlighted_communities() -> (
     SpotlightedCommunitiesResponse | tuple[dict[str, object], int]
 ):
     """Get spotlighted communities."""
     async_dal, dal = _dal()
     try:
-        ctx = await _default_tenant_or_500()
+        ctx = await _default_tenant_or_500(async_dal, dal)
     except ApiError as exc:
+        logger.debug("public.api_error status=%s", exc.status_code)
         return _err(exc)
     rows = await svc.get_spotlighted_communities(async_dal, dal, ctx)
+    public_ids = await lookup_public_ids(int(r.id) for r in rows)
     return SpotlightedCommunitiesResponse(
         success=True,
         communities=[
             SpotlightedCommunityDTO(
-                id=r.id,
+                id=public_ids[int(r.id)],
                 name=r.name,
                 displayName=r.display_name or r.name,
                 description=r.description,
@@ -415,23 +375,26 @@ async def get_spotlighted_communities() -> (
 
 @public_bp.route("/communities", methods=["GET"])
 @validate_response(ListCommunitiesResponse)
+@reads_from_replica("public.list_communities")
 async def list_communities() -> ListCommunitiesResponse | tuple[dict[str, object], int]:
     """List communities."""
     async_dal, dal = _dal()
     try:
-        ctx = await _default_tenant_or_500()
+        ctx = await _default_tenant_or_500(async_dal, dal)
     except ApiError as exc:
+        logger.debug("public.api_error status=%s", exc.status_code)
         return _err(exc)
     page = int(request.args.get("page", "1"))
-    limit = int(request.args.get("limit", "12"))
+    limit = parse_limit(request.args.get("limit"), default=12)
     rows, total, total_pages = await svc.list_communities(
         async_dal, dal, ctx, page=page, limit=limit
     )
+    public_ids = await lookup_public_ids(int(r.id) for r in rows)
     return ListCommunitiesResponse(
         success=True,
         communities=[
             PublicCommunityDTO(
-                id=r.id,
+                id=public_ids[int(r.id)],
                 name=r.name,
                 displayName=r.display_name or r.name,
                 description=r.description,
@@ -448,20 +411,22 @@ async def list_communities() -> ListCommunitiesResponse | tuple[dict[str, object
     )
 
 
-@public_bp.route("/communities/<int:community_id>", methods=["GET"])
+@public_bp.route("/communities/<cuuid:community_id>", methods=["GET"])
 @validate_response(GetCommunityResponse)
+@reads_from_replica("public.get_community")
 async def get_community(community_id: int) -> GetCommunityResponse | tuple[dict[str, object], int]:
     """Get community."""
     async_dal, dal = _dal()
     try:
-        ctx = await _default_tenant_or_500()
+        ctx = await _default_tenant_or_500(async_dal, dal)
         row = await svc.get_community(async_dal, dal, ctx, community_id=community_id)
     except ApiError as exc:
+        logger.debug("public.api_error status=%s", exc.status_code)
         return _err(exc)
     return GetCommunityResponse(
         success=True,
         community=PublicCommunityDetailDTO(
-            id=row.id,
+            id=await lookup_public_id(int(row.id)),
             name=row.name,
             displayName=row.display_name or row.name,
             description=row.description,
@@ -477,10 +442,11 @@ async def get_community(community_id: int) -> GetCommunityResponse | tuple[dict[
 
 @public_bp.route("/live", methods=["GET"])
 @validate_response(LiveStreamsResponse)
+@reads_from_replica("public.get_live_streams")
 async def get_live_streams() -> LiveStreamsResponse:
     """Get live streams."""
     async_dal, dal = _dal()
-    limit = int(request.args.get("limit", "20"))
+    limit = parse_limit(request.args.get("limit"), default=20)
     rows = await svc.get_live_streams(async_dal, dal, limit=limit)
     return LiveStreamsResponse(
         success=True,
@@ -502,6 +468,7 @@ async def get_live_streams() -> LiveStreamsResponse:
 
 @public_bp.route("/live/<entity_id>", methods=["GET"])
 @validate_response(StreamDetailsResponse)
+@reads_from_replica("public.get_stream_details")
 async def get_stream_details(
     entity_id: str,
 ) -> StreamDetailsResponse | tuple[dict[str, object], int]:
@@ -510,6 +477,7 @@ async def get_stream_details(
     try:
         row = await svc.get_stream_details(async_dal, dal, entity_id=entity_id)
     except ApiError as exc:
+        logger.debug("public.api_error status=%s", exc.status_code)
         return _err(exc)
     return StreamDetailsResponse(
         success=True,
@@ -537,13 +505,15 @@ async def _build_signup_settings_response() -> SignupSettingsResponse:
     typing widens it to `Any`), which `--strict`'s `no-any-return`
     correctly flags.
     """
-    async_dal, dal = _dal()
-    signup_enabled, allowed_domains = await svc.get_signup_settings(async_dal, dal)
+    async_dal, dal = _primary_dals()
+    settings = await svc.get_signup_settings(async_dal, dal)
     return SignupSettingsResponse(
         success=True,
-        signupEnabled=signup_enabled,
-        hasAllowedDomains=len(allowed_domains) > 0,
-        allowedDomains=allowed_domains or None,
+        signupEnabled=settings.signup_enabled,
+        hasAllowedDomains=len(settings.allowed_domains) > 0,
+        allowedDomains=settings.allowed_domains or None,
+        registrationMode=settings.registration_mode,
+        requiresDiscordRegistration=settings.requires_discord_registration,
     )
 
 
@@ -561,103 +531,9 @@ async def get_signup_settings_alias() -> SignupSettingsResponse:
     return await _build_signup_settings_response()
 
 
-@public_bp.route("/marketplace/modules", methods=["GET"])
-@validate_response(MarketplaceModulesResponse)
-async def get_marketplace_modules() -> MarketplaceModulesResponse:
-    """Get marketplace modules."""
-    async_dal, dal = _dal()
-    page = int(request.args.get("page", "1"))
-    limit = int(request.args.get("limit", "25"))
-    search = request.args.get("search", "")
-    category = request.args.get("category")
-
-    stats_list, total, total_pages = await svc.get_marketplace_modules(
-        async_dal, dal, page=page, limit=limit, search=search, category=category
-    )
-    return MarketplaceModulesResponse(
-        success=True,
-        modules=[
-            MarketplaceModuleDTO(
-                id=s["module"].id,
-                name=s["module"].name,
-                displayName=s["module"].display_name or s["module"].name,
-                description=s["module"].description,
-                version=s["module"].version,
-                author=s["module"].author,
-                category=s["module"].category,
-                iconUrl=s["module"].icon_url,
-                isCore=bool(s["module"].is_core),
-                avgRating=f"{s['avg_rating']:.1f}",
-                reviewCount=s["review_count"],
-                installCount=s["install_count"],
-                createdAt=_iso(s["module"].created_at),
-            )
-            for s in stats_list
-        ],
-        pagination=PaginationDTO(
-            page=page, limit=min(100, max(1, limit)), total=total, totalPages=total_pages
-        ),
-    )
-
-
-@public_bp.route("/marketplace/modules/<int:module_id>", methods=["GET"])
-@validate_response(MarketplaceModuleResponse)
-async def get_marketplace_module(
-    module_id: int,
-) -> MarketplaceModuleResponse | tuple[dict[str, object], int]:
-    """Get marketplace module."""
-    async_dal, dal = _dal()
-    try:
-        stats = await svc.get_marketplace_module(async_dal, dal, module_id=module_id)
-    except ApiError as exc:
-        return _err(exc)
-    module = stats["module"]
-    return MarketplaceModuleResponse(
-        success=True,
-        module=MarketplaceModuleDetailDTO(
-            id=module.id,
-            name=module.name,
-            displayName=module.display_name or module.name,
-            description=module.description,
-            version=module.version,
-            author=module.author,
-            category=module.category,
-            iconUrl=module.icon_url,
-            isCore=bool(module.is_core),
-            configSchema=module.config_schema,
-            avgRating=f"{stats['avg_rating']:.1f}",
-            reviewCount=stats["review_count"],
-            installCount=stats["install_count"],
-            createdAt=_iso(module.created_at),
-            reviews=[
-                ReviewDTO(
-                    id=r["id"],
-                    rating=r["rating"],
-                    reviewText=r["review_text"],
-                    author=r["author"],
-                    authorAvatar=r["author_avatar"],
-                    createdAt=_iso(r["created_at"]),
-                )
-                for r in stats["reviews"]
-            ],
-        ),
-    )
-
-
-@public_bp.route("/marketplace/categories", methods=["GET"])
-@validate_response(CategoriesResponse)
-async def get_marketplace_categories() -> CategoriesResponse:
-    """Get marketplace categories."""
-    async_dal, dal = _dal()
-    pairs = await svc.get_marketplace_categories(async_dal, dal)
-    return CategoriesResponse(
-        success=True,
-        categories=[CategoryDTO(name=name, moduleCount=count) for name, count in pairs],
-    )
-
-
 @public_bp.route("/banner", methods=["GET"])
 @validate_response(BannerResponse)
+@reads_from_replica("public.get_banner")
 async def get_banner() -> BannerResponse:
     """Get banner."""
     async_dal, dal = _dal()

@@ -1,0 +1,101 @@
+# egress-proxy (Rust) -- Waddles network-level egress gateway
+# (feature/bundle-egress-gateway PR #463's skeleton Deployment; this is
+# the real image, replacing that PR's `debian:bookworm-slim` placeholder
+# in `k8s/helm/waddlebot/values.yaml` `egressProxy.image`).
+#
+# Build (context = core/, the PARENT of this directory -- NOT this
+# directory alone). egress-proxy's Cargo.toml declares same-repo path
+# dependencies on three sibling crates (`service_auth`, the hub-api
+# machine-JWT verifier; `bundle-host-http`, the shared SSRF-hardened
+# address checks; and `egress-assertion`, the signed allowlist assertion
+# wire format shared with `bundle-host-http`'s signer -- PR #468/#469).
+# `bundle-host-http` itself has a same-repo path dependency on
+# `egress-assertion` too, so the build context must include all three or
+# `cargo build` fails closed with "unable to update /service_auth" /
+# "/bundle_host_http" / "/egress_assertion" (no such file). Run from core/:
+#   docker build -f egress_proxy/Dockerfile.rust --build-context proto=../proto -t localhost:32000/waddlebot/egress-proxy:alpha-<epoch> .
+
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS builder
+
+# cmake + a C/C++ compiler are required to build aws-lc-sys -- this
+# crate's `jsonwebtoken` dependency (verifying the signed allowlist
+# assertion, `src/assertion.rs`) uses the `aws_lc_rs` crypto backend, same
+# rationale as core/service_auth's own Cargo.toml/Dockerfile comment
+# (RUSTSEC-2023-0071 -- no `rsa` crate in the graph).
+# protobuf-compiler (protoc) is required by `service_auth`'s build.rs (tonic-prost-build,
+# compiling the machine-JWT bootstrap contract `proto/waddles/hub/internal/v1/service_auth.proto`
+# -- the JWKS is fetched over gRPC).
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        cmake=3.25.1-1 build-essential=12.9 ca-certificates=20250419~deb12u2 \
+        protobuf-compiler=3.21.12-3+deb12u1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY egress_proxy/Cargo.toml egress_proxy/Cargo.lock ./egress_proxy/
+COPY egress_proxy/src ./egress_proxy/src
+COPY service_auth ./service_auth
+COPY bundle_host_http ./bundle_host_http
+COPY egress_assertion ./egress_assertion
+# `service_auth`'s build.rs resolves protos at `CARGO_MANIFEST_DIR/../../proto` -- for
+# `/build/service_auth` that is `/proto`. The repo-root `proto/` tree is a sibling of `core/`
+# (this Dockerfile's build context), so it is supplied as the named `proto` build context
+# (see build-egress-proxy.yml's `build-contexts`), exactly like core/svc_ingest/Dockerfile.rust.
+# `proto` is a named build context (--build-context), not a FROM alias -> DL3022 false positive.
+# hadolint ignore=DL3022
+COPY --from=proto . /proto
+WORKDIR /build/egress_proxy
+# Bump CACHE_EPOCH (workflow build-arg, repo variable ALPHA_CACHE_EPOCH) to abandon every cache mount id
+# below and force a clean rebuild; the value is also part of the RUN layer cache key.
+ARG CACHE_EPOCH=1
+# BuildKit cache mounts (bounded, explicit ids; none of this reaches the image layers):
+#  - cargo registry/git: downloaded crates, PRIVATE to this image (id carries the image name, sharing=locked).
+#    Never share these between images: cargo's package-cache lock lives outside the mounted dirs, so two
+#    concurrent builds on one shared git db corrupt it ("revision ... not found", deploy run 43637937508).
+#    Content is checksum-verified against Cargo.lock, so it cannot change build output.
+#  - target dir: ONE per image (id waddles-target-<image>) so a source change recompiles only
+#    the changed first-party crates, not every third-party dependency. Lives in the BuildKit
+#    pod's local store, which the pod's GC policy caps (exec.cachemount kept 6h, 40GB total).
+#    The binary is copied out inside the same RUN because cache mounts are not in the layer.
+# `--locked` stays: a stale/poisoned cache can never change the resolved dependency set, and cargo
+# re-verifies every registry crate against the checksum in Cargo.lock. Trust boundary: only the
+# deploy-set runners (release pushes) can reach the BuildKit pod -- docs/ALPHA_CHANGED_ONLY_BUILDS.md.
+RUN --mount=type=cache,id=waddles-cargo-registry-egress-proxy-v${CACHE_EPOCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=waddles-cargo-git-egress-proxy-v${CACHE_EPOCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=waddles-target-egress-proxy-v${CACHE_EPOCH},target=/build/egress_proxy/target,sharing=locked \
+    cargo build --release --locked \
+    && install -D -m 0755 target/release/egress-proxy /out/egress-proxy
+
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+
+# `ca-certificates` for rustls (webpki/native roots) on outbound TLS
+# (JWKS fetch via reqwest, OTLP export once wired).
+# Full apt-get upgrade (not just libpcre2-8-0) clears every fixable
+# HIGH/CRITICAL OS-package CVE the pinned debian:bookworm-slim digest
+# still ships (perl/perl-base, libcap, libgnutls, libpcre2-8-0, ...).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install --no-install-recommends -y \
+        ca-certificates=20250419~deb12u2 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --home-dir /nonexistent \
+       --shell /usr/sbin/nologin appuser
+
+COPY --from=builder --chown=appuser:appuser /out/egress-proxy /app/egress-proxy
+
+WORKDIR /app
+USER appuser
+
+ENV PROXY_LISTEN_PORT=8443 \
+    METRICS_PORT=9090
+
+# Native Rust healthcheck subcommand -- never curl (rules/client.md,
+# rules/general.md anti-patterns table).
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
+    CMD ["/app/egress-proxy", "--healthcheck"]
+
+EXPOSE 8443 9090
+
+ENTRYPOINT ["/app/egress-proxy"]

@@ -1,0 +1,55 @@
+{{- if .Values.tetragon.enabled }}
+{{- $root := . }}
+{{- $policies := list
+  (dict "suffix" "exec-allowlist" "component" "server" "allowed" .Values.tetragon.allowedExec)
+  (dict "suffix" "test-exec-allowlist" "component" "helm-test" "allowed" .Values.tetragon.testAllowedExec) }}
+{{- range $p := $policies }}
+---
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicyNamespaced
+metadata:
+  name: {{ printf "%s-%s" (include "libretranslate.fullname" $root) $p.suffix }}
+  labels:
+    {{- include "libretranslate.labels" (dict "root" $root "component" "server") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "libretranslate.selectorLabels" (dict "root" $root "component" $p.component) | nindent 6 }}
+  kprobes:
+    {{- range $call := list (dict "call" "sys_execve" "idx" 0) (dict "call" "sys_execveat" "idx" 1) }}
+    - call: {{ $call.call }}
+      syscall: true
+      args:
+        {{- if eq (int $call.idx) 1 }}
+        - index: 0
+          type: int
+        {{- end }}
+        - index: {{ $call.idx }}
+          type: string
+      selectors:
+        - matchArgs:
+            - index: {{ $call.idx }}
+              operator: NotEqual
+              values:
+                {{- toYaml $p.allowed | nindent 16 }}
+            - index: {{ $call.idx }}
+              operator: NotPrefix
+              values:
+                - /proc/self/fd/
+          matchActions:
+            - action: {{ $root.Values.tetragon.action }}
+        - matchArgs:
+            - index: {{ $call.idx }}
+              operator: Prefix
+              values:
+                - /proc/self/fd/
+          matchBinaries:
+            - operator: NotIn
+              followChildren: false
+              values:
+                {{- toYaml $root.Values.tetragon.runcCallers | nindent 16 }}
+          matchActions:
+            - action: {{ $root.Values.tetragon.action }}
+    {{- end }}
+{{- end }}
+{{- end }}

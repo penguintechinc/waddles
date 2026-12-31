@@ -2,7 +2,7 @@
 
 **Architecture generation:** v3.0.x (alpha, `release/v3.0.X`)
 
-This is the reference architecture doc. For a quick orientation, see the [README](../README.md#architecture-8-containers).
+This is the reference architecture doc. For a high-level product overview, see the [README](../README.md).
 For the App Bundle authoring spec, see [`docs/plans/2026-08-31-app-bundle-sdk-design.md`](plans/2026-08-31-app-bundle-sdk-design.md).
 
 ## Table of Contents
@@ -11,7 +11,7 @@ For the App Bundle authoring spec, see [`docs/plans/2026-08-31-app-bundle-sdk-de
 - [Pipeline flow](#pipeline-flow)
 - [App Bundle model](#app-bundle-model)
 - [Distribution & control plane](#distribution--control-plane)
-- [Module ownership (SCCEMBS)](#module-ownership-sccembs)
+- [Module ownership (SCCEBM)](#module-ownership-sccebm)
 - [Feature flags & licensing](#feature-flags--licensing)
 - [Build status caveats](#build-status-caveats)
 - [Technology stack](#technology-stack)
@@ -25,22 +25,21 @@ hub-api**, not its own container.
 
 | Container | Responsibility | Language | HTTP port | gRPC port |
 |---|---|---|---|---|
-| `svc-ingest` | Platform receivers + inbound webhooks; loads each activated bundle's `ingest` component | Python/Quart | 8200 | — |
-| `svc-process` | Event bus, command routing, workflow orchestration; bundles' `process` component | Python/Quart | 8201 | — |
-| `svc-action` | Outbound actions/interactions/3rd-party calls; bundles' `action` component + target adapters | Python/Quart | 8202 | — |
-| `svc-core` | Identity, security, credentials, entitlement — synchronous gRPC, every stage depends on it | Python/Quart | 8203 | 50203 |
+| `svc-ingest` | Platform receivers + inbound webhooks; loads each activated bundle's `ingest` component | RustLang | 8200 | — |
+| `svc-process` | Event bus, command routing, workflow orchestration; bundles' `process` component | RustLang | 8201 | — |
+| `svc-action` | Outbound actions/interactions/3rd-party calls; bundles' `action` component + target adapters | RustLang | 8202 | — |
+| `svc-core` | Identity, security, credentials, entitlement — synchronous gRPC, every stage depends on it | RustLang | 8203 | 50203 |
 | `hub-api` | Admin, tenancy, marketplace, billing, AI routing, MCP — control plane | Python/Quart | 8204 | 50204 |
-| `hub-webui` | SPA assets, static-serve + `/api` proxy — the **only** Node container | Node/React + Express | 8205 | — |
-| `svc-presentation` | Core overlays (`full_screen`/`media`/`crawler`) + Music Station + bundles' `presentation` component | Python/Quart | 8207 | — |
-| `svc-streaming` | RTC + HLS/RTMP/AV1 record/forward/transcode control plane | Python today; Rust migration planned, not started | 8208 | 50208 |
+| `hub-webui` | SPA assets, static-serve + `/api` proxy for the ReactJS webui | ExpressScript + ReactJS | 8205 | — |
+| `svc-presentation` | Core overlays (`full_screen`/`media`/`crawler`/`ticker`/`alert_box`/`chat`/`goals`) + Music Station + bundles' `presentation` component; every push is detokenized + HTML-escaped before it is fanned out to the browser page ([guide](guides/overlay-browser-source.md)) | RustLang | 8207 | — |
+| `svc-streaming` | RTC + HLS/RTMP/AV1 record/forward/transcode control plane | RustLang | 8208 | 50208 |
 
 `svc-core` is synchronous gRPC, not a pipeline stage — every other container calls it directly for
 auth/entitlement checks rather than going through a Valkey queue, since those calls block the
 caller and can't tolerate queue latency.
 
-A ninth container, **`svc-rtc`** (Go, WebRTC/SFU via LiveKit, port 8206), still runs standalone.
-It is the design's absorption target into `svc-streaming` (RTC capability) but that merge has not
-happened — `svc-rtc` and `svc-streaming` are two containers today, gated independently in Helm.
+The former standalone Go `svc-rtc` container (WebRTC/SFU via LiveKit) is retired: its room, join,
+moderation and raised-hand surface now lives in `svc-streaming` (Rust, native WHIP/WHEP SFU).
 
 ## Pipeline flow
 
@@ -74,6 +73,31 @@ waddles:t:{tenant}:c:{community}:app:{app_id}:state
 
 Tenant-wide activations (no specific community) use a literal `c:_tenant` segment so every key
 stays uniformly parseable. Consumer groups: `{app_id}:{stage}-group`.
+
+### Typed stage contract
+
+Every message crossing a stage boundary is a frozen `@dataclass(slots=True, frozen=True)` from
+`flask_core.stream_pipeline` (re-exported from `flask_core`), never a raw dict — round-tripped
+through Valkey as JSON (`json.dumps(envelope.to_dict())` on LPUSH, `StageEnvelope.from_dict(
+json.loads(raw))` on RPOP):
+
+- **`PlatformEvent`** — `{platform, event_type, actor, payload, occurred_at}`. What an `ingest`
+  bundle's `normalize()` returns.
+- **`StageEnvelope`** — `{tenant, community, app_id, stage, event, ts}`. The actual queue message.
+  The carried event lives under **`event`**, deliberately not `payload` — a bundle always reaches
+  its data at `envelope.event.payload[...]`, never `envelope.payload[...]`, so a
+  payload-under-payload double-nesting bug is structurally impossible.
+
+Bundle entrypoint contracts per stage:
+
+| Stage | Signature |
+|---|---|
+| `ingest` | `normalize(raw: dict) -> PlatformEvent` |
+| `process` | `transform(event: PlatformEvent) -> PlatformEvent` |
+| `action` | `send(envelope: StageEnvelope, config, *, http_client) -> TransportResult` |
+
+A malformed or legacy-shaped message (missing `event`, wrong field types) raises `EnvelopeError`
+on read — refused, never silently coerced.
 
 ## App Bundle model
 
@@ -110,8 +134,11 @@ stream directly from its own JS for live data.
 | Transport | Direct function call | `webhook_push` (HMAC-SHA256 signed) or `rest_pull` (bearer/HMAC) |
 | Failure mode | Exception → DLQ | Timeout (default 5000ms) or non-2xx → DLQ |
 
-Community/third-party-authored **native** scripts are deferred until a real sandbox exists — today
-`native` execution is first-party-only.
+Going forward, all App Bundles execute within a sandboxed **WASI 0.2 + gVisor (`runsc`) runtime environment** (`svc-bundles-executor`), ensuring strong multi-tenant isolation, memory safety, and controlled capability gating across native and third-party bundles.
+
+### Host-resolved authorization (`caller_can`)
+
+Platform badges (`is_mod`, `is_broadcaster`) are per-channel display hints only — because channels and servers map N:M to Waddles communities, a platform moderator must never implicitly authorize community-wide state changes. Bundles authorize privileged actions via the WIT `authz` interface (`caller_can(scope)` in Python, Rust, and C# SDKs), which resolves the triggering actor's Waddles community role to OIDC scopes on `svc-process` and fails closed on unlinked or unprivileged actors.
 
 ### Standardized action targets
 
@@ -164,9 +191,9 @@ Polling (not push) means a restarting or newly-scaled-out runner self-heals to t
 installed set on its own next poll — hub-api never needs to know a given replica exists. Routing
 reads are cached with a short TTL, invalidated on the stage-runner's own poll cycle.
 
-## Module ownership (SCCEMBS)
+## Module ownership (SCCEBM)
 
-7 product modules, each a Helm-toggleable grouping of default App Bundles
+7 product modules (SCCEBM + Streaming), each a Helm-toggleable grouping of default App Bundles
 (`modules.<name>.enabled`), plus Core (mandatory, no toggle):
 
 | Module | Owns |
@@ -183,7 +210,7 @@ reads are cached with a short TTL, invalidated on the stage-runner's own poll cy
 credentials, tenancy (the **community entity** — teams/OUs — lives here, not in the Community
 module), marketplace, token/billing, analytics, event bus.
 
-`KNOWN_MODULES` in `libs/flask_core/flask_core/app_manifest.py` carries the canonical SCCEMBS set
+`KNOWN_MODULES` in `libs/flask_core/flask_core/app_manifest.py` carries the canonical SCCEBM set
 plus two transitional aliases (`social`, `customer`, singular) kept because pre-migration Feature
 contracts still register under those names — a follow-up rename, not yet done.
 
@@ -201,55 +228,29 @@ A Feature is available iff **both** gates pass. Unreachable license/flag server 
 last-known cached value — never fails open on a flag it has never seen. Entitlement resolution
 order: community → tenant (narrowest first).
 
-**License-bypass domains** (`libs/flask_core/flask_core/entitlement.py`) skip the license gate
-only — the PostHog flag gate always still runs — matched against the **full hostname** via
-`fnmatch` (never a substring check, so `waddles.penguintech.cloud.attacker.com` cannot spoof
-`*.penguintech.cloud`). Bypass resolves to a **depth**:
-
-| Host pattern | Depth | Why |
-|---|---|---|
-| `penguincloud.io`, `*.penguincloud.io`, `penguintech.cloud`, `*.penguintech.cloud` | `global_community` | PenguinTech's own pre-prod SaaS (alpha/beta/gamma) — every tier, including per-community Enterprise features, must be exercisable pre-prod |
-| `waddles.app`, `*.waddles.app` | `global` | The product's own prod domain — individual communities still pay for community-scoped entitlement |
-| Anything else | `none` | Validated against `license.penguintech.io` |
-
 ## Build status caveats
 
 Read this before assuming a container is production-ready:
 
-- **App code is real** for `svc-ingest`, `svc-process`, `svc-action`, `svc-presentation`,
-  `svc-streaming`, `hub-api`, and `hub-webui` — each has a working `app.py`/`runner.py`, tests, and
-  its own `Dockerfile`.
-- **Helm chart wiring lags the code**: every pipeline container's Deployment template still pins
-  `image:` to a shared placeholder base digest (`pipeline.pythonBaseImage` /
-  `pipeline.nodeBaseImage` in `values.yaml`) — no CI build publishes a per-container image yet.
-- **`svc-core` is the exception** — no consolidated container exists. Identity, security, and
-  credential logic still run as three separate module services (`core/identity_core_module`,
-  `core/security_core_module`, `core/credential_manager_module`); `svc-core.yaml` is a Helm
-  skeleton with no backing app code.
-- **The 8-container Helm templates coexist with ~31 legacy per-module Deployments** carried over
-  from v2.2.x (router, per-platform collectors, action-platforms, etc.) — nothing has been deleted.
-  The legacy set still serves most live functionality during cutover. Full 31→8 mapping:
-  [`k8s/helm/waddlebot/PIPELINE_MAPPING.md`](../k8s/helm/waddlebot/PIPELINE_MAPPING.md).
-- **`svc-streaming` fronts external engines**, it does not implement its own media transport: an
-  internal RTMP/AV1 transcode proxy and LiveKit (SFU) sit behind it today. A native Rust data
-  plane is a documented future direction (`docs/plans/2026-08-31-svc-streaming-design.md`), not
-  shipped.
-- **Music Station**: the presentation layer (player, overlay, live SSE push to OBS) and the
-  YouTube/Spotify provider resolvers (normalized `Track` model, `hub_api/services/music_providers/`)
-  are real. Per-source `ingest` bundles, a shared `process`-stage queue manager, and SoundCloud
-  support are not yet built — the presentation layer reads an existing queue key format directly.
+- **App code & container builds are real** for `svc-ingest`, `svc-process`, `svc-action`, `svc-presentation`,
+  `svc-streaming`, `svc-bundles-executor`, `hub-api`, and `hub-webui` — each has a working implementation,
+  tests, its own `Dockerfile`, and dedicated CI image builds.
+- **`svc-core` is folded into `hub-api`**: identity, security, and credential logic live in `hub_api/` rather than separate module containers; `svc-core.yaml` is a retired Helm skeleton.
+- **v2.2.x legacy per-module Deployments have been retired** (full historical 31→8 mapping: [`k8s/helm/waddlebot/PIPELINE_MAPPING.md`](../k8s/helm/waddlebot/PIPELINE_MAPPING.md)).
+- **`svc-streaming` native Rust SFU**: `svc-streaming` implements native WHIP/WHEP WebRTC rooms and moderation alongside HLS/RTMP/AV1 record/forward/transcode control (`LiveKit` is retired).
+- **Music Station**: the presentation layer (player, overlay, live SSE push to OBS), `music-requests`, and the YouTube, Spotify, and SoundCloud provider bundles are implemented.
 
 ## Technology stack
 
-**Backend:** Python 3.13, Quart (async), PostgreSQL, Valkey
-**Frontend:** React 18, Vite, TailwindCSS v4 (`hub-webui`)
+**Services (`svc-*`):** RustLang
+**Control Plane (`hub-api`):** Python 3.13, Quart (async)
+**Web UI (`hub-webui`):** ExpressScript + ReactJS (React 18), Vite, TailwindCSS v4
 **Infrastructure:** Docker, Kubernetes (Helm v3), GitHub Actions
-**AI/LLM:** Ollama (free-local), OpenAI/Anthropic (BYOK), premium-metered local models
-**Storage:** PostgreSQL, MinIO (S3), Qdrant (vectors)
+**Data & Caching:** PostgreSQL, Valkey, SeaweedFS (S3), Qdrant (vectors)
 
 ## See also
 
 - [`docs/plans/2026-08-31-app-bundle-sdk-design.md`](plans/2026-08-31-app-bundle-sdk-design.md) — full bundle authoring spec
-- [`docs/plans/2026-08-31-v3-sccembs-program-plan.md`](plans/2026-08-31-v3-sccembs-program-plan.md) — program roadmap and phase history
+- [`docs/plans/2026-08-31-v3-sccebm-program-plan.md`](plans/2026-08-31-v3-sccebm-program-plan.md) — program roadmap and phase history
 - [`docs/architecture/core-boundary.md`](architecture/core-boundary.md) — per-file module-ownership evidence
 - [`k8s/helm/waddlebot/PIPELINE_MAPPING.md`](../k8s/helm/waddlebot/PIPELINE_MAPPING.md) — legacy container → pipeline container mapping

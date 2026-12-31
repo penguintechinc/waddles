@@ -1,0 +1,43 @@
+# feature/e2e-helm-rust-dataplane -- cert-manager path (global.hostApiTls.certManager.
+# enabled=true) for the svc-bundles-executor<->stage host-API mTLS identity, preferred over the
+# static Secret (templates/host-api-tls-secret.yaml) whenever the cluster already runs
+# cert-manager. Mirrors templates/grpc-tls-certificate.yaml exactly, but mints into the
+# fullname-host-api-tls Secret name for the SEPARATE host-API identity -- never conflated
+# with the gRPC Certificate above.
+# Requires a pre-existing Issuer/ClusterIssuer named global.hostApiTls.certManager.issuerName
+# (an internal CA issuer -- out of this chart's scope to provision).
+{{- if .Values.global.hostApiTls.certManager.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "waddlebot.fullname" . }}-host-api-tls
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "waddlebot.labels" . | nindent 4 }}
+    app.kubernetes.io/component: host-api-tls
+spec:
+  secretName: {{ include "waddlebot.fullname" . }}-host-api-tls
+  duration: {{ .Values.global.hostApiTls.certManager.duration | default "2160h" | quote }}
+  renewBefore: {{ .Values.global.hostApiTls.certManager.renewBefore | default "360h" | quote }}
+  # fix/chart-host-api-stage-identity -- MUST equal the CN templates/host-api-tls-secret.yaml's
+  # genSignedCert path sets (waddlebot.hostApiStageIdentity in _helpers.tpl) -- the executor's
+  # HOST_API_STAGE_IDENTITY pins to this exact string via PinnedIdentityVerifier's CN fallback
+  # (core/bundle_executor/src/tls.rs), and both provisioning paths must stay interchangeable.
+  commonName: {{ include "waddlebot.hostApiStageIdentity" . | quote }}
+  usages:
+    - server auth
+    - client auth
+  # fix/cert-regen-on-identity-change -- sourced from the same
+  # waddlebot.hostApiTlsDesiredDnsNames helper templates/host-api-tls-secret.yaml's
+  # genSignedCert path uses, so the cert-manager and alpha/local-generate provisioning
+  # paths can never drift apart on SANs either.
+  dnsNames:
+    {{- include "waddlebot.assertNoWildcardSan" (dict "what" "global.hostApiTls (host-api-tls Certificate)" "names" (include "waddlebot.hostApiTlsDesiredDnsNames" . | splitList ",")) }}
+    {{- range include "waddlebot.hostApiTlsDesiredDnsNames" . | splitList "," }}
+    - {{ . | quote }}
+    {{- end }}
+  issuerRef:
+    name: {{ .Values.global.hostApiTls.certManager.issuerName }}
+    kind: {{ .Values.global.hostApiTls.certManager.issuerKind | default "ClusterIssuer" }}
+    group: cert-manager.io
+{{- end }}

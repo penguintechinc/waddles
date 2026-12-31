@@ -1,0 +1,67 @@
+schema_version: 2
+app_id: penguintechinc.waddles.wix-event-sync
+name: Wix Integration (Python)
+version: 1.1.5
+module: core
+provider: builtin
+author: github:penguintechinc
+license: Apache-2.0
+source_url: https://github.com/penguintechinc/waddles/tree/main/bundles/python/wix
+language: python
+artifact: component
+execution_model: wasi-component
+is_default: false
+stages:
+  process:
+    entry: "waddle:bundle/process-stage#transform"
+    consumes:
+      - platform: wix
+        event_types: ["event.created", "event.updated", "event.canceled"]
+    produces: []
+    config: {}
+    spec:
+      required_config: []
+  action:
+    entry: "waddle:bundle/action-stage#dispatch"
+    config: {}
+    spec:
+      required_config: []
+egress: []
+data:
+  tables: []
+limits:
+  timeout_ms: 5000
+  memory_mb: 64
+  egress_rps: 5
+permissions:
+  - id: storage.kv
+    justification: "Wix event ordering state, the Wix->Discord event id map and the last tool-failure code per module"
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.create"
+    justification: "event sync: mirror a new Wix event as a Discord scheduled event (default-OFF module, approved grant required)"
+    params:
+      write: true
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.update"
+    justification: "event sync: mirror a Wix event edit to its Discord scheduled event (default-OFF module, approved grant required)"
+    params:
+      write: true
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.cancel"
+    justification: "event sync: cancel the Discord scheduled event when the Wix event is canceled (default-OFF module, approved grant required)"
+    params:
+      write: true
+config_schema: {}
+compatible_with: []
+incompatible_with: []
+platform_compatibility:
+  tested_with: "1.0.0"
+  min_version: "1.0.0"
+  max_version: null
+requested_tools:
+  - tool: discord.scheduled_event.create
+    access: write
+    target_app_id: penguintechinc.waddles.discord
+  - tool: discord.scheduled_event.update
+    access: write
+    target_app_id: penguintechinc.waddles.discord
+  - tool: discord.scheduled_event.cancel
+    access: write
+    target_app_id: penguintechinc.waddles.discord

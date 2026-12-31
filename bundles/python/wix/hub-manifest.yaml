@@ -1,0 +1,53 @@
+# hub-api install-pipeline manifest (schema_version 2) for penguintechinc.waddles.wix-event-sync -- see bundles/python/pyping/hub-manifest.yaml for why this is separate from bundle.yaml.
+schema_version: 2
+app_id: penguintechinc.waddles.wix-event-sync
+name: Wix Integration (Python)
+version: 1.1.5
+module: core
+provider: builtin
+author: github:penguintechinc
+language: python
+artifact: prebuilt
+execution_model: native
+is_default: false
+stages:
+  process:
+    entry: "waddle:bundle/process-stage#transform"
+    consumes:
+      - platform: wix
+        event_types: ["event.created", "event.updated", "event.canceled"]
+  action:
+    entry: "waddle:bundle/action-stage#dispatch"
+egress: []
+data:
+  tables: []
+limits:
+  timeout_ms: 5000
+  memory_mb: 64
+  egress_rps: 5
+permissions:
+  - id: storage.kv
+    justification: "Wix event ordering state, the Wix->Discord event id map and the last tool-failure code per module"
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.create"
+    justification: "event sync: mirror a new Wix event as a Discord scheduled event (default-OFF module, approved grant required)"
+    params:
+      write: true
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.update"
+    justification: "event sync: mirror a Wix event edit to its Discord scheduled event (default-OFF module, approved grant required)"
+    params:
+      write: true
+  - id: "tool.call:penguintechinc.waddles.discord:discord.scheduled_event.cancel"
+    justification: "event sync: cancel the Discord scheduled event when the Wix event is canceled (default-OFF module, approved grant required)"
+    params:
+      write: true
+routes_to: []
+requested_tools:
+  - tool: discord.scheduled_event.create
+    access: write
+    target_app_id: penguintechinc.waddles.discord
+  - tool: discord.scheduled_event.update
+    access: write
+    target_app_id: penguintechinc.waddles.discord
+  - tool: discord.scheduled_event.cancel
+    access: write
+    target_app_id: penguintechinc.waddles.discord

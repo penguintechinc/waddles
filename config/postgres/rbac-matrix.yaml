@@ -1,0 +1,1178 @@
+# config/postgres/rbac-matrix.yaml
+#
+# Normative role x table x privilege matrix (spec D28 / Sec11.10.1).
+# Grants are generated FROM this file by scripts/db/rbac_matrix.py --
+# nobody writes a GRANT by hand. Every role and every table this
+# milestone (M2b) touches has an explicit row, including "no privilege"
+# rows, so the live-grants CI test (hub_api/tests/test_rbac_live_grants.py)
+# can assert set equality rather than only checking presence.
+#
+# Appended to, never rewritten, by later milestones (M3/M4/M5/M6) as
+# their own services/tables land -- each appends its own role/table
+# rows to this same file and adds its own migration that re-renders
+# grants scoped to its own new rows.
+version: 1
+roles:
+  - hub_api
+  - waddles_publisher
+  - svc_ingest
+  - svc_process
+  - svc_action
+  - svc_streaming
+  - webui
+  - migration_runner
+tables:
+  - app_versions
+  - app_active_versions
+  - app_version_uploads
+  - app_install_approvals
+  - app_stream_grants
+  - custom_platforms
+  - ingest_sources
+  - platform_settings
+  - app_versions_audit_log
+  - workstreams
+  - workstream_usage_hourly
+  - app_source_bindings
+  - app_global_installs
+  - bundle_tenant_availability
+  - app_permission_requests
+  - app_tenant_permission_restrictions
+  - community_permission_grants
+  - app_permission_grant_versions
+  - bundle_reputation_adjustments
+  - tenant_platform_credentials
+  - guild_tenant_pairings
+  - calendar_event_discord_syncs
+  - discord_guild_tenants
+  - community_role_sync_bindings
+  - tenant_platform_apps
+  - platform_connections
+  - community_connection_access
+  - keystore.tenant_encryption_keys
+  - tenant_kms_configs
+  - sso_connections
+  - sso_identities
+  - suppression_records
+  - app_commands
+  - role_sync_community_grants
+  - role_sync_discord_grants
+  - role_sync_purged_bindings
+  - role_sync_remediation_queue
+  - user_active_context
+  - discord_role_mirror_mappings
+  - discord_role_mirror_grants
+  - keystore.stream_dek_issuances
+  - bundle_precompile_requests
+grants:
+  # app_versions: exactly two writers (spec Sec6.10). Every other role
+  # gets zero privileges -- listed explicitly so the equality check
+  # sees an intentional absence, not an unexamined gap.
+  - role: waddles_publisher
+    table: app_versions
+    privileges: [INSERT, UPDATE, DELETE]
+  - role: hub_api
+    table: app_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: svc_ingest
+    table: app_versions
+    privileges: []
+  - role: svc_process
+    table: app_versions
+    privileges: []
+  - role: svc_action
+    table: app_versions
+    privileges: []
+  - role: svc_streaming
+    table: app_versions
+    privileges: []
+  - role: webui
+    table: app_versions
+    privileges: []
+  - role: migration_runner
+    table: app_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # app_active_versions: hub-api-owned pointer table. Only hub_api writes.
+  - role: hub_api
+    table: app_active_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_active_versions
+    privileges: []
+  - role: svc_ingest
+    table: app_active_versions
+    privileges: []
+  - role: svc_process
+    table: app_active_versions
+    privileges: []
+  - role: svc_action
+    table: app_active_versions
+    privileges: []
+  - role: svc_streaming
+    table: app_active_versions
+    privileges: []
+  - role: webui
+    table: app_active_versions
+    privileges: []
+  - role: migration_runner
+    table: app_active_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # app_versions_audit_log: written only by the trigger (SECURITY DEFINER);
+  # hub_api gets read access to display history, nobody else touches it.
+  - role: hub_api
+    table: app_versions_audit_log
+    privileges: [SELECT]
+  - role: waddles_publisher
+    table: app_versions_audit_log
+    privileges: []
+  - role: svc_ingest
+    table: app_versions_audit_log
+    privileges: []
+  - role: svc_process
+    table: app_versions_audit_log
+    privileges: []
+  - role: svc_action
+    table: app_versions_audit_log
+    privileges: []
+  - role: svc_streaming
+    table: app_versions_audit_log
+    privileges: []
+  - role: webui
+    table: app_versions_audit_log
+    privileges: []
+  - role: migration_runner
+    table: app_versions_audit_log
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # Hub-api-exclusive control-plane tables (Task 3's migration). Every
+  # other role gets zero privileges on every one of them.
+  - role: hub_api
+    table: app_version_uploads
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_version_uploads
+    privileges: []
+  - role: svc_ingest
+    table: app_version_uploads
+    privileges: []
+  - role: svc_process
+    table: app_version_uploads
+    privileges: []
+  - role: svc_action
+    table: app_version_uploads
+    privileges: []
+  - role: svc_streaming
+    table: app_version_uploads
+    privileges: []
+  - role: webui
+    table: app_version_uploads
+    privileges: []
+  - role: migration_runner
+    table: app_version_uploads
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: app_install_approvals
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_install_approvals
+    privileges: []
+  - role: svc_ingest
+    table: app_install_approvals
+    privileges: []
+  - role: svc_process
+    table: app_install_approvals
+    privileges: []
+  - role: svc_action
+    table: app_install_approvals
+    privileges: []
+  - role: svc_streaming
+    table: app_install_approvals
+    privileges: []
+  - role: webui
+    table: app_install_approvals
+    privileges: []
+  - role: migration_runner
+    table: app_install_approvals
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: app_stream_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_stream_grants
+    privileges: []
+  - role: svc_ingest
+    table: app_stream_grants
+    privileges: []
+  - role: svc_process
+    table: app_stream_grants
+    privileges: []
+  - role: svc_action
+    table: app_stream_grants
+    privileges: []
+  - role: svc_streaming
+    table: app_stream_grants
+    privileges: []
+  - role: webui
+    table: app_stream_grants
+    privileges: []
+  - role: migration_runner
+    table: app_stream_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: custom_platforms
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: custom_platforms
+    privileges: []
+  - role: svc_ingest
+    table: custom_platforms
+    privileges: []
+  - role: svc_process
+    table: custom_platforms
+    privileges: []
+  - role: svc_action
+    table: custom_platforms
+    privileges: []
+  - role: svc_streaming
+    table: custom_platforms
+    privileges: []
+  - role: webui
+    table: custom_platforms
+    privileges: []
+  - role: migration_runner
+    table: custom_platforms
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: ingest_sources
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: ingest_sources
+    privileges: []
+  - role: svc_ingest
+    table: ingest_sources
+    privileges: []
+  - role: svc_process
+    table: ingest_sources
+    privileges: []
+  - role: svc_action
+    table: ingest_sources
+    privileges: []
+  - role: svc_streaming
+    table: ingest_sources
+    privileges: []
+  - role: webui
+    table: ingest_sources
+    privileges: []
+  - role: migration_runner
+    table: ingest_sources
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: platform_settings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: platform_settings
+    privileges: []
+  - role: svc_ingest
+    table: platform_settings
+    privileges: []
+  - role: svc_process
+    table: platform_settings
+    privileges: []
+  - role: svc_action
+    table: platform_settings
+    privileges: []
+  - role: svc_streaming
+    table: platform_settings
+    privileges: []
+  - role: webui
+    table: platform_settings
+    privileges: []
+  - role: migration_runner
+    table: platform_settings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # workstreams (D30): hub-api-owned, 1:1 with ingest_sources. Only hub_api writes.
+  - role: hub_api
+    table: workstreams
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: workstreams
+    privileges: []
+  - role: svc_ingest
+    table: workstreams
+    privileges: []
+  - role: svc_process
+    table: workstreams
+    privileges: []
+  - role: svc_action
+    table: workstreams
+    privileges: []
+  - role: svc_streaming
+    table: workstreams
+    privileges: []
+  - role: webui
+    table: workstreams
+    privileges: []
+  - role: migration_runner
+    table: workstreams
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # workstream_usage_hourly (D31): append-only. hub_api gets SELECT/INSERT
+  # only -- no UPDATE/DELETE for anyone, including hub_api (spec Sec11.10.1,
+  # Sec5.12 literal wording: "no UPDATE/DELETE for anyone"). migration_runner
+  # keeps this matrix's uniform DDL-time-only grant (never used at runtime,
+  # matching every other table's migration_runner row) so a future column
+  # migration on this table is not a special case.
+  - role: hub_api
+    table: workstream_usage_hourly
+    privileges: [SELECT, INSERT]
+  - role: waddles_publisher
+    table: workstream_usage_hourly
+    privileges: []
+  - role: svc_ingest
+    table: workstream_usage_hourly
+    privileges: []
+  - role: svc_process
+    table: workstream_usage_hourly
+    privileges: []
+  - role: svc_action
+    table: workstream_usage_hourly
+    privileges: []
+  - role: svc_streaming
+    table: workstream_usage_hourly
+    privileges: []
+  - role: webui
+    table: workstream_usage_hourly
+    privileges: []
+  - role: migration_runner
+    table: workstream_usage_hourly
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # app_source_bindings (migration 0025): hub-api-owned AUTO-BIND record,
+  # only hub_api writes. `waddles_bundle_reader` (the Rust data-plane's
+  # own read role) is granted SELECT directly by that migration, guarded
+  # by IF EXISTS -- it is not part of this matrix's `roles:` list since
+  # it is provisioned by a separate (parallel) migration, not this one.
+  - role: hub_api
+    table: app_source_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_source_bindings
+    privileges: []
+  - role: svc_ingest
+    table: app_source_bindings
+    privileges: []
+  - role: svc_process
+    table: app_source_bindings
+    privileges: []
+  - role: svc_action
+    table: app_source_bindings
+    privileges: []
+  - role: svc_streaming
+    table: app_source_bindings
+    privileges: []
+  - role: webui
+    table: app_source_bindings
+    privileges: []
+  - role: migration_runner
+    table: app_source_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # --- migration 0027 (App Bundle 3-tier split, services/bundle_approval_service.py) ---
+  # app_global_installs: GLOBAL tier -- hub-api-owned, same "one writer" shape as app_active_versions.
+  - role: hub_api
+    table: app_global_installs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_global_installs
+    privileges: []
+  - role: svc_ingest
+    table: app_global_installs
+    privileges: []
+  - role: svc_process
+    table: app_global_installs
+    privileges: []
+  - role: svc_action
+    table: app_global_installs
+    privileges: []
+  - role: svc_streaming
+    table: app_global_installs
+    privileges: []
+  - role: webui
+    table: app_global_installs
+    privileges: []
+  - role: migration_runner
+    table: app_global_installs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # bundle_tenant_availability: TENANT tier -- hub-api-owned.
+  - role: hub_api
+    table: bundle_tenant_availability
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: bundle_tenant_availability
+    privileges: []
+  - role: svc_ingest
+    table: bundle_tenant_availability
+    privileges: []
+  - role: svc_process
+    table: bundle_tenant_availability
+    privileges: []
+  - role: svc_action
+    table: bundle_tenant_availability
+    privileges: []
+  - role: svc_streaming
+    table: bundle_tenant_availability
+    privileges: []
+  - role: webui
+    table: bundle_tenant_availability
+    privileges: []
+  - role: migration_runner
+    table: bundle_tenant_availability
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # --- migration 0032 (Bundle Permissions & Capability Gate grant storage,
+  #     services/bundle_permission_service.py) --- hub-api is the only RW
+  # path for all five tables (spec Sec4); the data plane's own read-only
+  # access is `waddles_bundle_reader`, granted separately in the migration
+  # itself (not part of this matrix, same precedent as migrations
+  # 0025/0028's own `_BUNDLE_READER_ROLE` guarded grants).
+  - role: hub_api
+    table: app_permission_requests
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_permission_requests
+    privileges: []
+  - role: svc_ingest
+    table: app_permission_requests
+    privileges: []
+  - role: svc_process
+    table: app_permission_requests
+    privileges: []
+  - role: svc_action
+    table: app_permission_requests
+    privileges: []
+  - role: svc_streaming
+    table: app_permission_requests
+    privileges: []
+  - role: webui
+    table: app_permission_requests
+    privileges: []
+  - role: migration_runner
+    table: app_permission_requests
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: app_tenant_permission_restrictions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: svc_ingest
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: svc_process
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: svc_action
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: svc_streaming
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: webui
+    table: app_tenant_permission_restrictions
+    privileges: []
+  - role: migration_runner
+    table: app_tenant_permission_restrictions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: community_permission_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: community_permission_grants
+    privileges: []
+  - role: svc_ingest
+    table: community_permission_grants
+    privileges: []
+  - role: svc_process
+    table: community_permission_grants
+    privileges: []
+  - role: svc_action
+    table: community_permission_grants
+    privileges: []
+  - role: svc_streaming
+    table: community_permission_grants
+    privileges: []
+  - role: webui
+    table: community_permission_grants
+    privileges: []
+  - role: migration_runner
+    table: community_permission_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: app_permission_grant_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_permission_grant_versions
+    privileges: []
+  - role: svc_ingest
+    table: app_permission_grant_versions
+    privileges: []
+  - role: svc_process
+    table: app_permission_grant_versions
+    privileges: []
+  - role: svc_action
+    table: app_permission_grant_versions
+    privileges: []
+  - role: svc_streaming
+    table: app_permission_grant_versions
+    privileges: []
+  - role: webui
+    table: app_permission_grant_versions
+    privileges: []
+  - role: migration_runner
+    table: app_permission_grant_versions
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: bundle_reputation_adjustments
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: svc_ingest
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: svc_process
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: svc_action
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: svc_streaming
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: webui
+    table: bundle_reputation_adjustments
+    privileges: []
+  - role: migration_runner
+    table: bundle_reputation_adjustments
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # guild-pairing + role-sync schema (migration
+  # 0034). hub_api is the sole writer -- these
+  # are hub-api-owned control-plane tables; no data-plane service reads
+  # them directly yet.
+  #
+  # tenant_platform_credentials is, as of 0035_connection_model_layers,
+  # a compatibility VIEW over the renamed tenant_platform_apps table (see
+  # that migration's docstring) -- same grants apply to a view as a table.
+  - role: hub_api
+    table: tenant_platform_credentials
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: tenant_platform_credentials
+    privileges: []
+  - role: svc_ingest
+    table: tenant_platform_credentials
+    privileges: []
+  - role: svc_process
+    table: tenant_platform_credentials
+    privileges: []
+  - role: svc_action
+    table: tenant_platform_credentials
+    privileges: []
+  - role: svc_streaming
+    table: tenant_platform_credentials
+    privileges: []
+  - role: webui
+    table: tenant_platform_credentials
+    privileges: []
+  - role: migration_runner
+    table: tenant_platform_credentials
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: guild_tenant_pairings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: guild_tenant_pairings
+    privileges: []
+  - role: svc_ingest
+    table: guild_tenant_pairings
+    privileges: []
+  - role: svc_process
+    table: guild_tenant_pairings
+    privileges: []
+  - role: svc_action
+    table: guild_tenant_pairings
+    privileges: []
+  - role: svc_streaming
+    table: guild_tenant_pairings
+    privileges: []
+  - role: webui
+    table: guild_tenant_pairings
+    privileges: []
+  - role: migration_runner
+    table: guild_tenant_pairings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: community_role_sync_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: community_role_sync_bindings
+    privileges: []
+  - role: svc_ingest
+    table: community_role_sync_bindings
+    privileges: []
+  - role: svc_process
+    table: community_role_sync_bindings
+    privileges: []
+  - role: svc_action
+    table: community_role_sync_bindings
+    privileges: []
+  - role: svc_streaming
+    table: community_role_sync_bindings
+    privileges: []
+  - role: webui
+    table: community_role_sync_bindings
+    privileges: []
+  - role: migration_runner
+    table: community_role_sync_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # Discord event-sync push engine (migration 0039_event_sync_enabled).
+  # hub_api is the sole writer -- same control-plane convention as 0034's
+  # three tables above; no data-plane service reads this directly.
+  - role: hub_api
+    table: calendar_event_discord_syncs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: svc_ingest
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: svc_process
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: svc_action
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: svc_streaming
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: webui
+    table: calendar_event_discord_syncs
+    privileges: []
+  - role: migration_runner
+    table: calendar_event_discord_syncs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # hub_api is the sole writer: a guild's single owning tenant (0137); claims are INSERT/DELETE only.
+  - role: hub_api
+    table: discord_guild_tenants
+    privileges: [SELECT, INSERT, DELETE]
+  - role: waddles_publisher
+    table: discord_guild_tenants
+    privileges: []
+  - role: svc_ingest
+    table: discord_guild_tenants
+    privileges: []
+  - role: svc_process
+    table: discord_guild_tenants
+    privileges: []
+  - role: svc_action
+    table: discord_guild_tenants
+    privileges: []
+  - role: svc_streaming
+    table: discord_guild_tenants
+    privileges: []
+  - role: webui
+    table: discord_guild_tenants
+    privileges: []
+  - role: migration_runner
+    table: discord_guild_tenants
+    privileges: [SELECT, INSERT, DELETE]
+
+  # Three-layer platform-connection model (migration
+  # 0035_connection_model_layers). hub_api is the sole writer -- same
+  # control-plane convention as the guild-pairing tables above.
+  - role: hub_api
+    table: tenant_platform_apps
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: tenant_platform_apps
+    privileges: []
+  - role: svc_ingest
+    table: tenant_platform_apps
+    privileges: []
+  - role: svc_process
+    table: tenant_platform_apps
+    privileges: []
+  - role: svc_action
+    table: tenant_platform_apps
+    privileges: []
+  - role: svc_streaming
+    table: tenant_platform_apps
+    privileges: []
+  - role: webui
+    table: tenant_platform_apps
+    privileges: []
+  - role: migration_runner
+    table: tenant_platform_apps
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: platform_connections
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: platform_connections
+    privileges: []
+  - role: svc_ingest
+    table: platform_connections
+    privileges: []
+  - role: svc_process
+    table: platform_connections
+    privileges: []
+  - role: svc_action
+    table: platform_connections
+    privileges: []
+  - role: svc_streaming
+    table: platform_connections
+    privileges: []
+  - role: webui
+    table: platform_connections
+    privileges: []
+  - role: migration_runner
+    table: platform_connections
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: community_connection_access
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: community_connection_access
+    privileges: []
+  - role: svc_ingest
+    table: community_connection_access
+    privileges: []
+  - role: svc_process
+    table: community_connection_access
+    privileges: []
+  - role: svc_action
+    table: community_connection_access
+    privileges: []
+  - role: svc_streaming
+    table: community_connection_access
+    privileges: []
+  - role: webui
+    table: community_connection_access
+    privileges: []
+  - role: migration_runner
+    table: community_connection_access
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # Per-tenant envelope encryption key store + Enterprise BYOK config (migration
+  # 0054_tenant_external_kms; design 2026-09-28-tenant-envelope-encryption Sec4/Sec6).
+  # hub_api is the sole reader/writer. Every data-plane role gets an explicit
+  # empty row: a compromised svc_* credential must not read even a *wrapped* DEK.
+  # keystore.tenant_encryption_keys: SELECT/INSERT/UPDATE only -- keys are retired,
+  # never hard-deleted by application code.
+  - role: hub_api
+    table: keystore.tenant_encryption_keys
+    privileges: [SELECT, INSERT, UPDATE]
+  - role: waddles_publisher
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: svc_ingest
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: svc_process
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: svc_action
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: svc_streaming
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: webui
+    table: keystore.tenant_encryption_keys
+    privileges: []
+  - role: migration_runner
+    table: keystore.tenant_encryption_keys
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: tenant_kms_configs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: tenant_kms_configs
+    privileges: []
+  - role: svc_ingest
+    table: tenant_kms_configs
+    privileges: []
+  - role: svc_process
+    table: tenant_kms_configs
+    privileges: []
+  - role: svc_action
+    table: tenant_kms_configs
+    privileges: []
+  - role: svc_streaming
+    table: tenant_kms_configs
+    privileges: []
+  - role: webui
+    table: tenant_kms_configs
+    privileges: []
+  - role: migration_runner
+    table: tenant_kms_configs
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0049_sso_connections: hub-api-owned control-plane tables for enterprise SSO.
+  # sso_identities.subject may be an email (SAML NameID) -- PII, hub_api only;
+  # every other role gets an explicit empty row (spec D28).
+  - role: hub_api
+    table: sso_connections
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: sso_connections
+    privileges: []
+  - role: svc_ingest
+    table: sso_connections
+    privileges: []
+  - role: svc_process
+    table: sso_connections
+    privileges: []
+  - role: svc_action
+    table: sso_connections
+    privileges: []
+  - role: svc_streaming
+    table: sso_connections
+    privileges: []
+  - role: webui
+    table: sso_connections
+    privileges: []
+  - role: migration_runner
+    table: sso_connections
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  - role: hub_api
+    table: sso_identities
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: sso_identities
+    privileges: []
+  - role: svc_ingest
+    table: sso_identities
+    privileges: []
+  - role: svc_process
+    table: sso_identities
+    privileges: []
+  - role: svc_action
+    table: sso_identities
+    privileges: []
+  - role: svc_streaming
+    table: sso_identities
+    privileges: []
+  - role: webui
+    table: sso_identities
+    privileges: []
+  - role: migration_runner
+    table: sso_identities
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0059_suppression_records: ban-evasion suppression (per-tenant keyed one-way codes).
+  # The HMAC key never leaves hub-api, so no other role can compute or test a code --
+  # explicit empty rows keep the live-grants equality check honest (no unexamined gap).
+  - role: hub_api
+    table: suppression_records
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: suppression_records
+    privileges: []
+  - role: svc_ingest
+    table: suppression_records
+    privileges: []
+  - role: svc_process
+    table: suppression_records
+    privileges: []
+  - role: svc_action
+    table: suppression_records
+    privileges: []
+  - role: svc_streaming
+    table: suppression_records
+    privileges: []
+  - role: webui
+    table: suppression_records
+    privileges: []
+  - role: migration_runner
+    table: suppression_records
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0062_app_commands_registry: slash-command registry. Hub-api is the ONLY writer (Phase 1);
+  # explicit empty rows for every other role keep the equality check honest. Phase 2 widens
+  # svc_ingest to SELECT.
+  - role: hub_api
+    table: app_commands
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: app_commands
+    privileges: []
+  - role: svc_ingest
+    table: app_commands
+    privileges: []
+  - role: svc_process
+    table: app_commands
+    privileges: []
+  - role: svc_action
+    table: app_commands
+    privileges: []
+  - role: svc_streaming
+    table: app_commands
+    privileges: []
+  - role: webui
+    table: app_commands
+    privileges: []
+  - role: migration_runner
+    table: app_commands
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0084_user_active_context: per-user active community for slash routing. Hub-api only;
+  # explicit empty rows for every other role keep the equality check honest.
+  - role: hub_api
+    table: user_active_context
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: user_active_context
+    privileges: []
+  - role: svc_ingest
+    table: user_active_context
+    privileges: []
+  - role: svc_process
+    table: user_active_context
+    privileges: []
+  - role: svc_action
+    table: user_active_context
+    privileges: []
+  - role: svc_streaming
+    table: user_active_context
+    privileges: []
+  - role: webui
+    table: user_active_context
+    privileges: []
+  - role: migration_runner
+    table: user_active_context
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0104_role_sync_priv_harden: role-sync grant ledgers. Hub-api only.
+  - role: hub_api
+    table: role_sync_community_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: role_sync_community_grants
+    privileges: []
+  - role: svc_ingest
+    table: role_sync_community_grants
+    privileges: []
+  - role: svc_process
+    table: role_sync_community_grants
+    privileges: []
+  - role: svc_action
+    table: role_sync_community_grants
+    privileges: []
+  - role: svc_streaming
+    table: role_sync_community_grants
+    privileges: []
+  - role: webui
+    table: role_sync_community_grants
+    privileges: []
+  - role: migration_runner
+    table: role_sync_community_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: hub_api
+    table: role_sync_discord_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: role_sync_discord_grants
+    privileges: []
+  - role: svc_ingest
+    table: role_sync_discord_grants
+    privileges: []
+  - role: svc_process
+    table: role_sync_discord_grants
+    privileges: []
+  - role: svc_action
+    table: role_sync_discord_grants
+    privileges: []
+  - role: svc_streaming
+    table: role_sync_discord_grants
+    privileges: []
+  - role: webui
+    table: role_sync_discord_grants
+    privileges: []
+  - role: migration_runner
+    table: role_sync_discord_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: hub_api
+    table: role_sync_purged_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: svc_ingest
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: svc_process
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: svc_action
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: svc_streaming
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: webui
+    table: role_sync_purged_bindings
+    privileges: []
+  - role: migration_runner
+    table: role_sync_purged_bindings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: hub_api
+    table: role_sync_remediation_queue
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: svc_ingest
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: svc_process
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: svc_action
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: svc_streaming
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: webui
+    table: role_sync_remediation_queue
+    privileges: []
+  - role: migration_runner
+    table: role_sync_remediation_queue
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0099_discord_role_mirror: cross-guild Discord role mirror mappings + grant ledger. Hub-api only.
+  - role: hub_api
+    table: discord_role_mirror_mappings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: svc_ingest
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: svc_process
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: svc_action
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: svc_streaming
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: webui
+    table: discord_role_mirror_mappings
+    privileges: []
+  - role: migration_runner
+    table: discord_role_mirror_mappings
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: hub_api
+    table: discord_role_mirror_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: svc_ingest
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: svc_process
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: svc_action
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: svc_streaming
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: webui
+    table: discord_role_mirror_grants
+    privileges: []
+  - role: migration_runner
+    table: discord_role_mirror_grants
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0100_stream_dek_issuances: append-only GetStreamDek audit trail. hub-api reads + appends only;
+  # no UPDATE/DELETE so the application can never rewrite an issuance row.
+  - role: hub_api
+    table: keystore.stream_dek_issuances
+    privileges: [SELECT, INSERT]
+  - role: waddles_publisher
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: svc_ingest
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: svc_process
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: svc_action
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: svc_streaming
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: webui
+    table: keystore.stream_dek_issuances
+    privileges: []
+  - role: migration_runner
+    table: keystore.stream_dek_issuances
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+
+  # 0108_bundle_precompile_requests: AOT precompile queue. Hub-api only (enqueue, claim, ack).
+  - role: hub_api
+    table: bundle_precompile_requests
+    privileges: [SELECT, INSERT, UPDATE, DELETE]
+  - role: waddles_publisher
+    table: bundle_precompile_requests
+    privileges: []
+  - role: svc_ingest
+    table: bundle_precompile_requests
+    privileges: []
+  - role: svc_process
+    table: bundle_precompile_requests
+    privileges: []
+  - role: svc_action
+    table: bundle_precompile_requests
+    privileges: []
+  - role: svc_streaming
+    table: bundle_precompile_requests
+    privileges: []
+  - role: webui
+    table: bundle_precompile_requests
+    privileges: []
+  - role: migration_runner
+    table: bundle_precompile_requests
+    privileges: [SELECT, INSERT, UPDATE, DELETE]

@@ -62,32 +62,7 @@ run_test() {
 run_test "Branding Smoke Test" \
     "cd '$SCRIPT_DIR' && bash smoke-branding.sh"
 
-# Flutter configuration integrity
-run_test "Flutter Config Integrity" \
-    "cd '$SCRIPT_DIR' && bash smoke-flutter-config.sh"
-
-# === Phase 2: Build tests (toolchain required) ===
-
-# Android build smoke test (if Flutter is available)
-if command -v flutter &> /dev/null; then
-    run_test "Android Build Smoke Test" \
-        "cd '$SCRIPT_DIR' && bash android-smoke.sh"
-
-    run_test "iOS Build Smoke Test" \
-        "cd '$SCRIPT_DIR' && bash ios-smoke.sh"
-else
-    echo -e "${YELLOW}⊘ Skipping Android/iOS smoke tests (Flutter not installed)${NC}"
-fi
-
-# Desktop Go build smoke test (if Go is available)
-if command -v go &> /dev/null; then
-    run_test "Desktop Go Build Smoke Test" \
-        "cd '$SCRIPT_DIR' && bash desktop-smoke.sh"
-else
-    echo -e "${YELLOW}⊘ Skipping Desktop smoke test (Go not installed)${NC}"
-fi
-
-# === Phase 3: Service-dependent tests ===
+# === Phase 2: Service-dependent tests ===
 
 # Run tests based on environment
 if [ "$ENV" = "local" ]; then
@@ -96,7 +71,7 @@ if [ "$ENV" = "local" ]; then
         "cd '$PROJECT_ROOT' && bash tests/alpha-smoke-test.sh"
 
     run_test "API Smoke Test (Comprehensive)" \
-        "cd '$SCRIPT_DIR' && bash smoke-api-comprehensive.sh http://localhost:8060"
+        "cd '$SCRIPT_DIR' && bash smoke-api-comprehensive.sh http://localhost:8204"
 
     # Install playwright if needed
     if [ ! -d "$SCRIPT_DIR/node_modules" ]; then

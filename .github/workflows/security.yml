@@ -1,14 +1,23 @@
 name: Security & Code Quality
 
 on:
+  # Short-lived branches (feature/fix/chore/docs/refactor/hotfix) are covered by
+  # the pull_request trigger below; listing them here too ran every scan twice
+  # per PR commit (push + pull_request, different concurrency keys). KEEP main,
+  # v*, release/** so direct pushes to long-lived branches still scan.
   push:
-    branches: [main, 'v*', 'release/**', 'feature/**', 'fix/**', 'chore/**', 'hotfix/**', 'docs/**', 'refactor/**']
+    branches: [main, 'v*', 'release/**']
   pull_request:
     branches: [main, 'v*', 'release/**', 'feature/**', 'fix/**', 'chore/**', 'hotfix/**', 'docs/**', 'refactor/**']
   merge_group:
     types: [checks_requested]
-    branches: [main, 'v*', 'release/**', 'feature/**', 'fix/**', 'chore/**', 'hotfix/**', 'docs/**', 'refactor/**']
+    branches: ['release/**']
   workflow_dispatch:
+  # Path-scoped jobs skip when their language did not change, so a new advisory
+  # against an untouched dependency would otherwise go unnoticed until the next
+  # PR that touches it. A scheduled run has no diff base -> every area runs.
+  schedule:
+    - cron: '17 6 * * *'
 
 permissions:
   contents: read
@@ -16,12 +25,50 @@ permissions:
   security-events: write
   actions: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Cheap (~5s, no build deps) change classifier. Heavy jobs below depend on it
+  # and skip themselves when nothing applicable changed. Jobs that are NOT
+  # path-scoped deliberately do NOT depend on it, so they still start at t=0
+  # in parallel. Fails open: see scripts/ci/changed-paths.sh.
+  changes:
+    name: Detect changed areas
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      python: ${{ steps.paths.outputs.python }}
+      node: ${{ steps.paths.outputs.node }}
+      go: ${{ steps.paths.outputs.go }}
+      helm: ${{ steps.paths.outputs.helm }}
+      docker: ${{ steps.paths.outputs.docker }}
+      any_code: ${{ steps.paths.outputs.any_code }}
+    steps:
+      - name: Checkout (change classifier only)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/ci
+            .github/actions
+      - name: Classify changed paths
+        id: paths
+        uses: ./.github/actions/changed-paths
+
   # Fast checks (~2-3 min): Trivy fs + Dependency Review.
   # Python (pip-audit, bandit) and Node audits run as their own jobs below.
   # This is the check that matters for day-to-day development velocity.
   security-fast:
     name: Security & Code Quality
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.any_code == 'true') }}
+    # egress allowlist pending admin CNP update
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -32,6 +79,7 @@ jobs:
       - name: Run Trivy vulnerability scanner (filesystem)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
+          version: v0.69.3
           scan-type: 'fs'
           scan-ref: '.'
           format: 'sarif'
@@ -54,17 +102,16 @@ jobs:
 
   node-audit:
     name: Node audit (${{ matrix.name }})
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.node == 'true') }}
+    # bare dal2-alpha-ci image has no cc/cmake/libatomic and sudo is blocked (no-new-privileges): C-toolchain / node jobs stay on hosted ubuntu-latest until a custom runner image bakes them in
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Hub backend
-            path: admin/hub_module/backend
           - name: Hub frontend
             path: admin/hub_module/frontend
-          - name: Marketplace
-            path: admin/marketplace_module/backend
           - name: Website
             path: website
           - name: API tests
@@ -102,7 +149,9 @@ jobs:
 
   python-audit:
     name: Python security checks
-    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
@@ -115,8 +164,12 @@ jobs:
         with:
           python-version: '3.13'
 
+      # Pinned + hash-verified per critical-rules.md Dependency Pinning -- see
+      # .github/scripts/security-tools-requirements.in for the source pins.
       - name: Install audit tooling
-        run: python -m pip install --disable-pip-version-check pip-audit bandit
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes \
+            -r .github/scripts/security-tools-requirements.txt
 
       # Two scopes, deliberately. Hash-pinned lockfiles are what the images
       # actually install and they gate this job. The remaining requirement
@@ -133,7 +186,18 @@ jobs:
           # flagged forever. Only the yanked 1.8.5 carried the malicious
           # payload, and our pins are hash-verified against the audited
           # artifact. Drop this once upstream publishes a fixed range.
-          IGNORES="--ignore-vuln PYSEC-2022-252"
+          #
+          # GHSA-g75f-g53v-794x is a CPU-exhaustion DoS in bleach's
+          # `linkify(..., parse_email=True)` email-scanning regex (bleach
+          # 6.3.0+, no fixed version published). Every service in this repo
+          # only calls `bleach.clean()` for HTML sanitization
+          # (flask_core/sanitization.py) -- `linkify`/`parse_email` is never
+          # invoked anywhere in the codebase (verified via repo-wide grep for
+          # "linkify"), so the vulnerable code path is unreachable here.
+          # Review by 2026-12-31: re-grep for `linkify` before renewing, and
+          # drop this once upstream publishes a fix or bleach is replaced.
+          #
+          IGNORES="--ignore-vuln PYSEC-2022-252 --ignore-vuln GHSA-g75f-g53v-794x"
 
           gated=0; ungated=0; gated_bad=0; ungated_bad=0
           for f in $(find . -name requirements.txt \
@@ -142,13 +206,17 @@ jobs:
             if grep -q -- '--hash=sha256' "$f"; then
               gated=$((gated + 1))
               echo "::group::[gated] $f"
-              pip-audit -r "$f" --no-deps --progress-spinner off $IGNORES \
+              # --disable-pip: a fully hash-pinned lockfile already lists every package at its
+              # exact version, so pip-audit reads the pins directly instead of dry-run
+              # installing them. That install step failed on sdist-only pins (flask-principal
+              # 0.4.0 ships no wheel) and built nothing the audit needs.
+              pip-audit -r "$f" --no-deps --disable-pip --progress-spinner off $IGNORES \
                 || gated_bad=$((gated_bad + 1))
               echo "::endgroup::"
             else
               ungated=$((ungated + 1))
               echo "::group::[report-only] $f"
-              pip-audit -r "$f" --no-deps --progress-spinner off $IGNORES \
+              PIP_ONLY_BINARY=:all: pip-audit -r "$f" --no-deps --progress-spinner off $IGNORES \
                 || ungated_bad=$((ungated_bad + 1))
               echo "::endgroup::"
             fi
@@ -170,14 +238,19 @@ jobs:
         run: |
           set -euo pipefail
           bandit -r . -lll -iii \
-            --exclude ./node_modules,./.worktrees,./tests,./.venv,./mobile
+            --exclude ./node_modules,./.worktrees,./tests,./.venv
 
-  # Slow static analysis (~17-21 min): CodeQL on go/javascript/python.
+  # Slow static analysis (~17-21 min): CodeQL on javascript/python.
   # Runs in parallel with builds -- does NOT gate container builds or any other jobs.
   # Pre-existing OS-level CVEs in bookworm base images cause false positives;
   # continue-on-error prevents them from blocking the pipeline.
   codeql:
     name: CodeQL Analysis
+    needs: changes
+    # CodeQL here analyzes javascript and python only.
+    # Main-only tier: skipped on PRs into release/** (see scripts/ci/ci-gate-tier.py)
+    if: (github.event_name != 'pull_request' || github.base_ref == 'main') && (needs.changes.outputs.python == 'true' || needs.changes.outputs.node == 'true' || needs.changes.outputs.go == 'true')
+    # egress allowlist pending admin CNP update
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -186,10 +259,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The dal2-alpha-ci runners ship no Node.js; CodeQL's JavaScript/TypeScript extractor needs
+      # `node` on PATH ("Could not start Node.js. It is required for TypeScript extraction").
+      - name: Set up Node.js (CodeQL TypeScript extraction)
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@95e58e9a2cdfd71adc6e0353d5c52f41a045d225  # v4
         with:
-          languages: go, javascript, python
+          languages: javascript, python
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@95e58e9a2cdfd71adc6e0353d5c52f41a045d225  # v4

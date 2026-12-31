@@ -39,7 +39,15 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from services.errors import bad_request, forbidden, not_found
+from services.errors import ApiError, bad_request, forbidden, not_found
+from services.free_tier_caps import add_tenant_admin_capped
+from services.global_identity import SYSTEM_TENANT_SLUG
+from services.tenant_access_policy import (
+    KEY_REGISTRATION_MODE,
+    KEY_SIGNUP_ALLOWED_DOMAINS,
+    RESERVED_POLICY_KEYS,
+    RegistrationMode,
+)
 
 VALID_TENANT_ADMIN_ROLES = ("tenant-admin", "tenant-owner")
 
@@ -86,12 +94,77 @@ async def update_tenant(
     await async_dal.update_async(dal.tenants.id == tenant_id, **update_fields)
 
 
+#: `tenant_settings` keys the generic key/value routes neither list nor write: each has a
+#: dedicated route with its own per-action scope and validation (the signup allowlist and
+#: tenant access policy -- `services/tenant_access_policy.py` and `services/email_verification.py`).
+RESERVED_SETTING_KEYS: frozenset[str] = RESERVED_POLICY_KEYS
+
+
+async def _upsert_tenant_setting_row(
+    async_dal: Any, dal: Any, *, tenant_id: int, key: str, value: str, now: datetime
+) -> None:
+    """Portable select-then-update/insert for one `tenant_settings` row."""
+    where = (dal.tenant_settings.tenant_id == tenant_id) & (dal.tenant_settings.key == key)
+    if await async_dal.select_async(dal(where)):
+        await async_dal.update_async(where, value=value, updated_at=now)
+    else:
+        await async_dal.insert_async(
+            dal.tenant_settings,
+            tenant_id=tenant_id,
+            key=key,
+            value=value,
+            created_at=now,
+            updated_at=now,
+        )
+
+
+async def set_tenant_signup_domains(
+    async_dal: Any, dal: Any, *, tenant_id: int, domains: list[str]
+) -> None:
+    """Write the tenant's validated signup allowlist and keep registration mode in sync."""
+    now = datetime.now(UTC)
+    await _upsert_tenant_setting_row(
+        async_dal,
+        dal,
+        tenant_id=tenant_id,
+        key=KEY_SIGNUP_ALLOWED_DOMAINS,
+        value=",".join(domains),
+        now=now,
+    )
+    mode_rows = await async_dal.select_async(
+        dal(
+            (dal.tenant_settings.tenant_id == tenant_id)
+            & (dal.tenant_settings.key == KEY_REGISTRATION_MODE)
+        )
+    )
+    raw_mode = str(mode_rows.first().value or "").strip() if mode_rows else ""
+    if domains and raw_mode in ("", str(int(RegistrationMode.ALLOW_ALL))):
+        await _upsert_tenant_setting_row(
+            async_dal,
+            dal,
+            tenant_id=tenant_id,
+            key=KEY_REGISTRATION_MODE,
+            value=str(int(RegistrationMode.EMAIL_DOMAINS)),
+            now=now,
+        )
+    elif not domains and raw_mode == str(int(RegistrationMode.EMAIL_DOMAINS)):
+        await _upsert_tenant_setting_row(
+            async_dal,
+            dal,
+            tenant_id=tenant_id,
+            key=KEY_REGISTRATION_MODE,
+            value=str(int(RegistrationMode.ALLOW_ALL)),
+            now=now,
+        )
+
+
 async def get_tenant_settings(async_dal: Any, dal: Any, *, tenant_id: int) -> list[Any]:
     """List all settings for a tenant, ordered by key."""
     rows = await async_dal.select_async(
         dal(dal.tenant_settings.tenant_id == tenant_id), orderby=dal.tenant_settings.key
     )
-    return list(rows)
+    # Reserved keys have dedicated, separately-scoped endpoints; they never round-trip here.
+    return [r for r in rows if r.key not in RESERVED_SETTING_KEYS]
 
 
 async def update_tenant_settings(
@@ -112,6 +185,8 @@ async def update_tenant_settings(
     for key, value in settings:
         if not key or not key.strip():
             raise bad_request("Each setting must have a valid string key")
+        if key.strip() in RESERVED_SETTING_KEYS:
+            raise bad_request(f"'{key.strip()}' is managed by its own endpoint")
 
         existing = await async_dal.select_async(
             dal((dal.tenant_settings.tenant_id == tenant_id) & (dal.tenant_settings.key == key))
@@ -141,7 +216,8 @@ async def get_tenant_communities(
     limit = min(100, max(1, limit))
     offset = (page - 1) * limit
 
-    query = dal.communities.tenant_id == tenant_id
+    # `id > 0` excludes the tenant-wide sentinel community (id 0, seed_core_bundles.py).
+    query = (dal.communities.tenant_id == tenant_id) & (dal.communities.id > 0)
     total = await async_dal.count_async(query)
     rows = await async_dal.select_async(
         dal(query),
@@ -150,49 +226,6 @@ async def get_tenant_communities(
     )
     total_pages = math.ceil(total / limit) if limit else 0
     return list(rows), total, total_pages
-
-
-async def get_tenant_modules(async_dal: Any, dal: Any, *, tenant_id: int) -> tuple[bool, list[Any]]:
-    """Return `(all_modules_allowed, modules)` for a tenant.
-
-    `allowed_module_ids IS NULL` means every published module is allowed
-    (matches Node's `tenant.allowed_module_ids === null` branch); an empty
-    list means none are; a non-empty list scopes to exactly those ids.
-    """
-    tenant = await get_tenant(async_dal, dal, tenant_id=tenant_id)
-    allowed_ids = tenant.allowed_module_ids
-
-    if allowed_ids is None:
-        rows = await async_dal.select_async(
-            dal(dal.hub_modules.is_published == True),  # noqa: E712 - pydal Field comparison
-            orderby=dal.hub_modules.category | dal.hub_modules.display_name,
-        )
-        return True, list(rows)
-
-    if len(allowed_ids) == 0:
-        return False, []
-
-    rows = await async_dal.select_async(
-        dal(dal.hub_modules.id.belongs(allowed_ids)),
-        orderby=dal.hub_modules.category | dal.hub_modules.display_name,
-    )
-    return False, list(rows)
-
-
-async def update_tenant_modules(
-    async_dal: Any, dal: Any, *, tenant_id: int, allowed_module_ids: list[int] | None
-) -> None:
-    """Set the allowed module id list (or `None` for "all modules"). Raises 400 on invalid ids."""
-    if allowed_module_ids is not None:
-        for module_id in allowed_module_ids:
-            if module_id <= 0:
-                raise bad_request("Each allowedModuleId must be a positive integer")
-
-    await async_dal.update_async(
-        dal.tenants.id == tenant_id,
-        allowed_module_ids=allowed_module_ids,
-        updated_at=datetime.now(UTC),
-    )
 
 
 async def get_tenant_admins(async_dal: Any, dal: Any, *, tenant_id: int) -> list[Any]:
@@ -211,6 +244,7 @@ async def get_tenant_admins(async_dal: Any, dal: Any, *, tenant_id: int) -> list
         dal.tenant_admins.user_id,
         dal.tenant_admins.role,
         dal.tenant_admins.created_at,
+        dal.hub_users.uuid,
         dal.hub_users.username,
         dal.hub_users.display_name,
         dal.hub_users.email,
@@ -219,10 +253,36 @@ async def get_tenant_admins(async_dal: Any, dal: Any, *, tenant_id: int) -> list
     return list(rows)
 
 
+#: Typed error code for the reserved-tenant refusal (clients can branch on it).
+SYSTEM_TENANT_ADMIN_CODE = "SYSTEM_TENANT_ADMIN_VIA_SUPERADMIN_ONLY"
+
+
+def refuse_system_tenant_admin_change(tenant_slug: str) -> None:
+    """Raise 403 when `tenant_slug` is the reserved `system` tenant.
+
+    A `system` tenant admin IS a global admin, so granting/revoking it through the tenant routes
+    would bypass the superadmin path's DB re-check, last-admin guard, session revocation and
+    audit. All system-admin changes go through
+    `POST /api/v1/superadmin/users/<id>/super-admin-role` only.
+    """
+    if tenant_slug == SYSTEM_TENANT_SLUG:
+        raise ApiError(
+            "System tenant admins are global admins; use "
+            "POST /api/v1/superadmin/users/<id>/super-admin-role",
+            403,
+            SYSTEM_TENANT_ADMIN_CODE,
+        )
+
+
 async def add_tenant_admin(
-    async_dal: Any, dal: Any, *, tenant_id: int, user_id: int, role: str
+    async_dal: Any, dal: Any, *, tenant_id: int, user_id: int, role: str, tenant_slug: str
 ) -> None:
-    """Grant (or update) a tenant admin role for a user. Raises 400/404 as Node does."""
+    """Grant (or update) a tenant admin role for a user. Raises 400/404 as Node does.
+
+    ``tenant_slug`` is the TARGET tenant (the one receiving the admin): the free-tier
+    admin cap's tier and count are both resolved against it, never the caller's tenant.
+    """
+    refuse_system_tenant_admin_change(tenant_slug)
     if role not in VALID_TENANT_ADMIN_ROLES:
         raise bad_request(f"role must be one of: {', '.join(VALID_TENANT_ADMIN_ROLES)}")
 
@@ -239,17 +299,25 @@ async def add_tenant_admin(
             role=role,
         )
     else:
-        await async_dal.insert_async(
-            dal.tenant_admins,
+        await add_tenant_admin_capped(
+            async_dal,
+            dal,
+            target_tenant_slug=tenant_slug,
             tenant_id=tenant_id,
-            user_id=user_id,
-            role=role,
-            created_at=datetime.now(UTC),
+            values={
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "role": role,
+                "created_at": datetime.now(UTC),
+            },
         )
 
 
-async def remove_tenant_admin(async_dal: Any, dal: Any, *, tenant_id: int, user_id: int) -> None:
-    """Revoke a tenant admin role. Raises 404 if no such admin row exists."""
+async def remove_tenant_admin(
+    async_dal: Any, dal: Any, *, tenant_id: int, user_id: int, tenant_slug: str
+) -> None:
+    """Revoke a tenant admin role. Raises 403 for `system`, 404 if no such admin row exists."""
+    refuse_system_tenant_admin_change(tenant_slug)
     deleted = await async_dal.delete_async(
         (dal.tenant_admins.tenant_id == tenant_id) & (dal.tenant_admins.user_id == user_id)
     )
@@ -275,11 +343,11 @@ __all__ = [
     "get_tenant",
     "get_tenant_admins",
     "get_tenant_communities",
-    "get_tenant_modules",
     "get_tenant_settings",
+    "SYSTEM_TENANT_ADMIN_CODE",
+    "refuse_system_tenant_admin_change",
     "remove_tenant_admin",
     "require_matching_tenant",
     "update_tenant",
-    "update_tenant_modules",
     "update_tenant_settings",
 ]

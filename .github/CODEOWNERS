@@ -1,9 +1,6 @@
-# Code owners for penguintechinc/waddlebot
+# CODEOWNERS
 #
-# The org default-branch ruleset sets require_code_owner_review, so every PR
-# into the default branch needs an approving review from someone listed here.
-#
-# Owner is @Chromeninja. PenguinzTech authors PRs here, so a different owner
-# is what makes the review requirement satisfiable.
-
-*   @Chromeninja
+# Owners confirmed by the repo owner. Both are listed on the catch-all so that
+# when @penguinztech authors a PR, @Chromeninja is the non-author code owner
+# who can approve it (branch protection blocks self-approval).
+*   @Chromeninja @penguinztech

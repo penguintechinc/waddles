@@ -1,0 +1,274 @@
+// Normative copy. Source of truth: `waddle:bundle/stage@1.0.0`, spec
+// `docs/superpowers/specs/2026-09-14-rust-data-plane-design.md` SS6.5.
+//
+// Every consumer (bundle-compiler's import-allowlist validator, the
+// executor, and all three Tier-1 SDKs) references this exact file by path
+// `wit/waddle-bundle/stage.wit` and never inlines a copy. On any conflict
+// between this file and the spec prose, the spec wins -- open a PR here to
+// reconcile, never silently diverge.
+package waddle:bundle@1.0.0;
+
+/// Values that cross the host boundary. WIT has no dynamic JSON value, so
+/// every open-ended structure is carried as canonical UTF-8 JSON text and
+/// validated on both sides.
+interface types {
+  record platform-event {
+    platform: string,
+    event-type: string,
+    actor: option<string>,
+    /// Canonical JSON object text. Never a scalar or array.
+    payload-json: string,
+    /// RFC 3339 UTC, millisecond precision.
+    occurred-at: string,
+  }
+
+  record stage-envelope {
+    tenant: string,
+    community: option<string>,
+    app-id: string,
+    stage: string,
+    event: platform-event,
+    ts: string,
+    target-app-id: option<string>,
+    /// W3C traceparent, when the stage had one.
+    trace-context: option<string>,
+  }
+
+  record transport-result {
+    ok: bool,
+    status: option<u16>,
+    detail: option<string>,
+    provider-message-id: option<string>,
+  }
+
+  record transport-error {
+    /// The single field the action stage branches on.
+    retryable: bool,
+    code: string,
+    message: string,
+    retry-after-ms: option<u32>,
+  }
+
+  /// Returned by a stage export the bundle does not implement.
+  record unsupported-stage {
+    stage: string,
+  }
+}
+
+/// Immutable, per-call scope. Capability: always granted.
+interface context {
+  record bundle-context {
+    tenant: string,
+    community: option<string>,
+    app-id: string,
+    feature: string,
+    version: string,
+    /// The Valkey stream entry id of the event being processed. Stable and
+    /// unique per delivery target; the de-duplication key a bundle records
+    /// to stay idempotent under at-least-once redelivery (spec SS5.4).
+    message-id: string,
+    /// Resolved 3-tier config (activation > tenant availability > bundle default),
+    /// as canonical JSON object text.
+    config-json: string,
+  }
+
+  get-context: func() -> bundle-context;
+}
+
+/// Guarded outbound HTTP. Capability: granted only when `egress` is non-empty.
+interface http {
+  record header { name: string, value: string }
+
+  record request {
+    method: string,
+    url: string,
+    headers: list<header>,
+    body: option<list<u8>>,
+    /// Header name -> secret reference name. The stage resolves the reference
+    /// and injects the header; the secret value never enters the component.
+    secret-refs: list<tuple<string, string>>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    body: list<u8>,
+    truncated: bool,
+  }
+
+  variant error {
+    denied(string),
+    timeout,
+    too-large(u64),
+    rate-limited(u32),
+    transport(string),
+  }
+
+  send: func(req: request) -> result<response, error>;
+}
+
+/// Bundle-scoped key/value, stored under the bundle's own `...:state` key.
+/// Capability: always granted.
+interface kv {
+  variant error { too-large(u64), backend(string) }
+
+  get: func(key: string) -> result<option<list<u8>>, error>;
+  /// ttl-seconds = 0 means "no expiry"; the host clamps to KV_MAX_TTL_S.
+  set: func(key: string, value: list<u8>, ttl-seconds: u32) -> result<_, error>;
+  delete: func(key: string) -> result<_, error>;
+  increment: func(key: string, delta: s64, ttl-seconds: u32) -> result<s64, error>;
+}
+
+/// Structured table ops against the bundle's OWN single table in the
+/// shared Postgres instance (`app_core`/`app_community` schema), enforced
+/// host-side by `core/bundle_host_db` under the least-privilege
+/// `waddles_bundle_runtime` role: every row is scoped server-side to the
+/// invocation's authenticated (tenant, community, app_id) -- a bundle never
+/// supplies a schema/table/column name or a tenant/community argument;
+/// every op implicitly targets this app's own provisioned table.
+/// Capability: granted only when `data.tables` is non-empty (manifest
+/// permission `storage.tables`).
+///
+/// **No raw SQL crosses this boundary, ever** (design doc SS1 round-1
+/// CRITICAL finding) -- this interface replaces the earlier
+/// `execute(statement, params)` raw-SQL shape; see
+/// `core/bundle_host_db`'s own crate doc for the full design rationale.
+interface db {
+  variant value {
+    null-value,
+    bool-value(bool),
+    int-value(s64),
+    float-value(f64),
+    text-value(string),
+    bytes-value(list<u8>),
+  }
+
+  /// One `(column, value)` pair -- WIT has no map type, so `insert`/
+  /// `update`'s column-values are carried as a list of these.
+  record column-value {
+    column: string,
+    value: value,
+  }
+
+  /// `query`'s row ordering. `column` sorts by a declared column or a
+  /// fixed sortable platform column (`row-id`/`version`/`created-at`/
+  /// `updated-at`), validated host-side; `random` is `ORDER BY random()`,
+  /// typically paired with `limit: 1` for a uniformly-random single row
+  /// (e.g. a quote/8-ball-style bundle). Omitted (the `query` func's
+  /// `order-by` param is `option<order-by>`) defaults to stable
+  /// `row-id` ascending.
+  record order-column {
+    name: string,
+    descending: bool,
+  }
+  variant order-by {
+    column(order-column),
+    random,
+  }
+
+  /// One row as returned to the guest: `row-id`/`version` are the
+  /// platform-owned identity/optimistic-concurrency columns; `columns`
+  /// echoes back exactly the declared-column values, never a platform
+  /// column.
+  record row {
+    row-id: string,
+    version: u64,
+    columns: list<column-value>,
+  }
+
+  variant error {
+    denied(string),
+    invalid-column(string),
+    invalid-value(string),
+    not-found,
+    conflict(string),
+    quota-exceeded(string),
+    timeout,
+    backend(string),
+  }
+
+  /// Inserts one row; returns the platform-assigned `row-id`/`version`
+  /// alongside the stored columns.
+  insert: func(column-values: list<column-value>) -> result<row, error>;
+  /// Fetches one row by its platform `row-id`.
+  get: func(row-id: string) -> result<row, error>;
+  /// Bounded, orderable list of this app's own rows. `limit` is clamped
+  /// host-side regardless of what is requested; `order-by` defaults to
+  /// `row-id` ascending when absent.
+  query: func(limit: u32, offset: u32, order-by: option<order-by>) -> result<list<row>, error>;
+  /// Updates one row, gated on `expected-version` (optimistic concurrency)
+  /// -- a mismatch or missing row returns `conflict`/`not-found`.
+  update: func(row-id: string, expected-version: u64, column-values: list<column-value>)
+    -> result<row, error>;
+  /// Deletes one row, gated on `expected-version` the same way as `update`.
+  delete: func(row-id: string, expected-version: u64) -> result<_, error>;
+}
+
+/// Push onto a provider-scoped outbound relay queue owned by svc-ingest.
+/// Capability: granted only to action-stage bundles.
+interface relay {
+  variant error { denied(string), backend(string) }
+
+  push: func(provider: string, message-json: string) -> result<_, error>;
+}
+
+/// PostHog flag + license entitlement, two-gate, cached, fail-open to the
+/// supplied default. Capability: always granted.
+///
+/// Named `%flags` because `flags` is a reserved WIT keyword (the `flags`
+/// bitset type); `%` is WIT's standard identifier-escape and does not
+/// change the interface's actual name -- it resolves to
+/// `waddle:bundle/flags@1.0.0`, matching the spec and wire protocol
+/// verbatim.
+interface %flags {
+  enabled: func(key: string, default-value: bool) -> bool;
+  /// "free" | "professional" | "enterprise"
+  tier: func() -> string;
+}
+
+/// Sanitized, levelled logging into the stage's OTel pipeline.
+/// Capability: always granted.
+interface log {
+  enum level { error, warn, info, debug }
+  /// `fields-json` is a canonical JSON object; the host sanitizes it with the
+  /// penguin logging SENSITIVE_KEYS rule before emission.
+  write: func(lvl: level, message: string, fields-json: string);
+}
+
+/// Capability: always granted.
+interface clock {
+  /// Milliseconds since the Unix epoch, as the stage sees it.
+  now-millis: func() -> u64;
+  /// RFC 3339 UTC, millisecond precision.
+  now-rfc3339: func() -> string;
+  /// Monotonic nanoseconds, for in-bundle duration measurement only.
+  monotonic-nanos: func() -> u64;
+}
+
+interface process-stage {
+  use types.{platform-event, unsupported-stage};
+  /// `none` means "no reply"; the event is dropped, exactly as v1's
+  /// `transform() -> PlatformEvent | None`.
+  transform: func(event: platform-event) -> result<option<platform-event>, unsupported-stage>;
+}
+
+interface action-stage {
+  use types.{stage-envelope, transport-result, transport-error};
+  /// `config` is canonical JSON object text (the resolved 3-tier config).
+  dispatch: func(envelope: stage-envelope, config: string)
+    -> result<transport-result, transport-error>;
+}
+
+world stage {
+  import context;
+  import http;
+  import kv;
+  import db;
+  import relay;
+  import %flags;
+  import log;
+  import clock;
+
+  export process-stage;
+  export action-stage;
+}

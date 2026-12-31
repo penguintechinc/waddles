@@ -24,8 +24,11 @@ takes the lazy path.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from flask_core.app_binding import detect_conflict, resolve_apps
@@ -37,8 +40,13 @@ from flask_core.app_installations_db import (
 )
 from flask_core.app_manifest import AppManifest, ManifestError, parse_manifest
 from flask_core.app_registry import AppRegistry, RegistryError, get_registry
+from penguin_dal import AsyncDB
 
+from services import bundle_approval_service, bundle_audit
+from services import bundle_permission_service as perm_svc
 from services.errors import ApiError, conflict, not_found
+
+logger = logging.getLogger(__name__)
 
 #: Statuses that still count as "installed" for downstream tier writes --
 #: a `yanked`/`deprecated` app_id remains a valid app_catalog FK target (its
@@ -51,6 +59,119 @@ _ACTIVE_STATUS = "active"
 def _from_tier_error(exc: AppTierError) -> ApiError:
     """Convert a `flask_core` `AppTierError` (subset-invariant violation) into a 409 `ApiError`."""
     return conflict(exc.detail)
+
+
+async def _guard_community_reconsent(
+    install_dal: AsyncDB | None,
+    *,
+    tenant_id: int,
+    community_id: int,
+    app_id: str,
+    new_version: str,
+) -> None:
+    """Block a silent permission-widening (re-)activation for one community.
+
+    Wires `bundle_permission_service.check_upgrade_reconsent()` (spec
+    Sec3.4, Gemini condition 6) into the real activation path -- prior to
+    this, that function had zero production callers. No-op when
+    `install_dal` is not supplied (legacy call sites/tests that predate
+    the Android-style permission catalog) or when the community has no
+    EXISTING `community_permission_grants` row for `app_id` yet -- a
+    first-ever grant goes through `bundle_permission_service.
+    grant_community_permissions()`'s own mandatory full-consent gate
+    instead, so there is nothing to reconsent to here. Otherwise, an
+    add/broadened permission set for `new_version` blocks the
+    (re-)activation outright: the community's existing grant is left
+    untouched (it stays on its current permission set) and the block is
+    both audit-logged (admin-visible) and raised as a 409 to the caller.
+    """
+    if install_dal is None:
+        return
+    current_granted = await perm_svc.get_community_granted_ids(
+        install_dal, community_id=community_id, app_id=app_id
+    )
+    if not current_granted:
+        return
+    may_auto_upgrade = await perm_svc.check_upgrade_reconsent(
+        install_dal,
+        tenant_id=tenant_id,
+        community_id=community_id,
+        app_id=app_id,
+        # This pipeline (`app_catalog`) does not pin a per-activation
+        # version -- `check_upgrade_reconsent()` never reads `old_version`
+        # itself, only `new_version` (compared against the community's
+        # CURRENT granted set, version-agnostic).
+        old_version="",
+        new_version=new_version,
+    )
+    if may_auto_upgrade:
+        return
+    await bundle_audit.record(
+        install_dal,
+        actor_id=None,
+        action="bundle_upgrade_pending_reconsent",
+        target_type="community_permission_grants",
+        target_id=f"{app_id}@{new_version}",
+        details={"tenant_id": tenant_id, "community_id": community_id},
+    )
+    logger.warning(
+        "bundle upgrade blocked: widened permission set requires community re-consent",
+        extra={"app_id": app_id, "community_id": community_id, "new_version": new_version},
+    )
+    raise conflict(
+        f"{app_id!r} at {new_version!r} widens permissions beyond the community's current "
+        "grant -- re-consent is required before it can be (re-)activated"
+    )
+
+
+async def _guard_tenant_reconsent_before_available(
+    async_dal: Any,
+    dal: Any,
+    install_dal: AsyncDB | None,
+    *,
+    tenant_id: int,
+    app_id: str,
+    new_version: str,
+) -> None:
+    """Refuse to (re-)affirm tenant-wide availability while a community is pending re-consent.
+
+    Sweeps every currently-ENABLED `app_activations` row under
+    `tenant_id` for `app_id` and re-runs the same
+    `_guard_community_reconsent()` gate `activate_bundle()` uses -- a
+    tenant admin re-`make_available()`-ing an app whose catalog version
+    has moved must not silently carry every already-activated community
+    forward onto a widened permission set. Every pending community is
+    collected (not just the first) so the caller/admin sees the full set
+    that needs to re-consent.
+    """
+    if install_dal is None:
+        return
+    rows = await async_dal.select_async(
+        dal(
+            (dal.app_activations.tenant_id == tenant_id)
+            & (dal.app_activations.app_id == app_id)
+            & (dal.app_activations.enabled == True)  # noqa: E712
+        ),
+        dal.app_activations.community_id,
+    )
+    pending: list[int] = []
+    for row in rows:
+        community_id = int(row.community_id)
+        try:
+            await _guard_community_reconsent(
+                install_dal,
+                tenant_id=tenant_id,
+                community_id=community_id,
+                app_id=app_id,
+                new_version=new_version,
+            )
+        except ApiError:
+            pending.append(community_id)
+    if pending:
+        raise conflict(
+            f"{app_id!r} cannot be made available at {new_version!r}: "
+            f"communities pending re-consent: {sorted(pending)}"
+        )
 
 
 def _manifest_dict_from_row(row: Any) -> dict[str, Any]:
@@ -81,6 +202,14 @@ def _manifest_dict_from_row(row: Any) -> dict[str, Any]:
             "min_version": platform_compat.get("min_version"),
             "max_version": platform_compat.get("max_version"),
         },
+        "author": row.author,
+        "license": row.license,
+        "source_url": row.source_url,
+        "alternative_to": list(row.alternative_to or []),
+        "homepage_url": row.homepage_url,
+        "notice": row.notice,
+        "category": row.category,
+        "collection": row.collection,
     }
 
 
@@ -162,6 +291,16 @@ async def install_bundle(
         },
         status=_ACTIVE_STATUS,
         installed_at=datetime.now(UTC),
+        author=manifest.author,
+        license=manifest.license,
+        license_review_required=manifest.license_requires_review,
+        source_url=manifest.source_url,
+        alternative_to=list(manifest.alternative_to),
+        homepage_url=manifest.homepage_url,
+        notice=manifest.notice,
+        category=manifest.category,
+        collection=manifest.collection,
+        kind=manifest.kind,
     )
     dal.commit()
     row = dal(dal.app_catalog.app_id == manifest.app_id).select().first()
@@ -186,10 +325,18 @@ async def list_installed(
     feature: str | None,
     provider: str | None,
     status: str | None,
+    category: str | None = None,
+    collection: str | None = None,
     page: int,
     limit: int,
 ) -> tuple[list[Any], int, int]:
-    """List `app_catalog` rows with optional filters + pagination."""
+    """List `app_catalog` rows with optional filters + pagination.
+
+    `category` (migration 0026, e.g. `alternatives`) is the marketplace
+    listing category -- lets a browsing tenant filter down to bundles
+    positioned as an alternative to a feature/product they don't want to
+    self-host, paired with each row's own `alternative_to` list.
+    """
     # `app_catalog` has no surrogate `id` column (`primarykey=["app_id"]`,
     # see `services/schema.py::bind_lifecycle_tables`) -- the usual
     # `dal.<table>.id > 0` always-true base query (see `platform_service.py`)
@@ -204,6 +351,10 @@ async def list_installed(
         query &= dal.app_catalog.provider == provider
     if status:
         query &= dal.app_catalog.status == status
+    if category:
+        query &= dal.app_catalog.category == category
+    if collection:
+        query &= dal.app_catalog.collection == collection
 
     total = dal(query).count()
     page = max(1, page)
@@ -214,9 +365,66 @@ async def list_installed(
     return list(rows), total, total_pages
 
 
+def list_collections(dal: Any) -> list[tuple[str, int]]:
+    """Distinct non-null `app_catalog.collection` values with bundle counts, sorted by name.
+
+    Modeled on `marketplace_catalog_service.get_categories`; collection slugs are not tenant
+    sensitive, so this is a global aggregate.
+    """
+    rows = dal(dal.app_catalog.collection != None).select(  # noqa: E711
+        dal.app_catalog.collection
+    )
+    counts: dict[str, int] = {}
+    for row in rows:
+        counts[row.collection] = counts.get(row.collection, 0) + 1
+    return sorted(counts.items())
+
+
 # ---------------------------------------------------------------------------
 # TENANT tier: app_tenant_availability (make-available / make-unavailable / list)
 # ---------------------------------------------------------------------------
+
+
+def _guarded_upsert_availability_sync(
+    dal: Any, *, tenant_id: int, app_id: str, config_defaults: dict[str, Any]
+) -> Any:
+    """The atomic make-available unit -- see `make_available()`'s own docstring for why this shape.
+
+    UPDATE-first, INSERT-if-missing, then a re-read, all inside ONE
+    executor job (no `await` anywhere in this function) submitted as a
+    single `loop.run_in_executor()` call -- the fix for the same class of
+    bug `services/token_billing_service.py`'s module docstring documents
+    in detail: the old `async with async_dal.transaction_async(): await
+    async_dal.update_async(...)` / `await async_dal.insert_async(...)`
+    shape used SEPARATE executor submissions with `await` points between
+    them, so `transaction_async()`'s commit/rollback (acting on `dal`'s
+    single ambient, connection-scoped transaction, not one scoped to this
+    call's own writes) could be interleaved with -- and have its write
+    wiped by -- a concurrently in-flight sibling call's rollback. Bundling
+    the whole read-modify-write + commit into one non-preemptible executor
+    job removes that window entirely for this process's own concurrent
+    callers.
+    """
+    updated = dal(
+        (dal.app_tenant_availability.tenant_id == tenant_id)
+        & (dal.app_tenant_availability.app_id == app_id)
+    ).update(available=True, config_defaults=config_defaults)
+    if not updated:
+        dal.app_tenant_availability.insert(
+            tenant_id=tenant_id,
+            app_id=app_id,
+            available=True,
+            config_defaults=config_defaults,
+        )
+    dal.commit()
+    return (
+        dal(
+            (dal.app_tenant_availability.tenant_id == tenant_id)
+            & (dal.app_tenant_availability.app_id == app_id)
+        )
+        .select()
+        .first()
+    )
 
 
 async def make_available(
@@ -226,6 +434,7 @@ async def make_available(
     tenant_id: int,
     app_id: str,
     config_defaults: dict[str, Any] | None,
+    install_dal: AsyncDB | None = None,
 ) -> Any:
     """Make an installed bundle available to `tenant_id`. Upserts on `(tenant_id, app_id)`.
 
@@ -235,6 +444,12 @@ async def make_available(
     (a `yanked`/`deprecated` app_id still satisfies "exists in app_catalog"
     -- see this module's own docstring on `_ACTIVE_STATUS`) -- 409 if the
     bundle was uninstalled.
+
+    `install_dal` (optional, penguin-dal `AsyncDB`) additionally gates a
+    tenant-wide widened-permission re-consent check
+    (`_guard_tenant_reconsent_before_available`) -- omitted only by
+    legacy/test call sites that predate the Android-style permission
+    catalog.
     """
     try:
         await check_availability_insert_allowed(dal, app_id)
@@ -245,47 +460,46 @@ async def make_available(
     if catalog_row is None or catalog_row.status != _ACTIVE_STATUS:
         raise conflict(f"Bundle {app_id!r} is not currently installed/active")
 
-    existing = await async_dal.select_async(
-        dal(
-            (dal.app_tenant_availability.tenant_id == tenant_id)
-            & (dal.app_tenant_availability.app_id == app_id)
-        )
+    await _guard_tenant_reconsent_before_available(
+        async_dal,
+        dal,
+        install_dal,
+        tenant_id=tenant_id,
+        app_id=app_id,
+        new_version=str(catalog_row.manifest_version),
     )
+
     defaults = config_defaults if config_defaults is not None else {}
-    # `async with async_dal.transaction_async()` -- `insert_async`/`update_async`
-    # never call `.commit()` on their own (hub_api/PORTING.md Gotcha #2's
-    # third point); pydal's own THREAD_LOCAL connection pooling means the
-    # executor thread's uncommitted write is invisible to any OTHER
-    # thread's connection on the SAME `dal` object (a later sync `dal(...)`
-    # check, or even a later `async_dal.*_async()` call whose executor
-    # task happens to run on a different pool thread) until this commits.
-    async with async_dal.transaction_async():
-        if existing:
-            # `update_async` self-wraps (`self.dal(query)` internally,
-            # hub_api/PORTING.md Gotcha #1) -- a bare Query here, NOT
-            # `dal(...)` (a Set); double-wrapping raises pydal's own
-            # `RuntimeError: No table selected`.
-            await async_dal.update_async(
-                (dal.app_tenant_availability.tenant_id == tenant_id)
-                & (dal.app_tenant_availability.app_id == app_id),
-                available=True,
-                config_defaults=defaults,
-            )
-        else:
-            await async_dal.insert_async(
-                dal.app_tenant_availability,
-                tenant_id=tenant_id,
-                app_id=app_id,
-                available=True,
-                config_defaults=defaults,
-            )
-    row = await async_dal.select_async(
-        dal(
-            (dal.app_tenant_availability.tenant_id == tenant_id)
-            & (dal.app_tenant_availability.app_id == app_id)
-        )
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        async_dal.executor,
+        partial(
+            _guarded_upsert_availability_sync,
+            dal,
+            tenant_id=tenant_id,
+            app_id=app_id,
+            config_defaults=defaults,
+        ),
     )
-    return row.first()
+
+
+def _guarded_set_unavailable_sync(dal: Any, *, tenant_id: int, app_id: str) -> int:
+    """The atomic make-unavailable unit -- write + commit in ONE executor job.
+
+    Same rationale as `_guarded_upsert_availability_sync` above: even a
+    single `update_async()` call wrapped in `async with
+    async_dal.transaction_async(): ...` was still 3 SEPARATE executor
+    submissions (the context manager's own begin no-op, the update, and
+    its commit) with `await` points between them -- interleaving-vulnerable
+    the same way, just with a smaller window. Bundling the update and its
+    commit into one non-preemptible callable closes it.
+    """
+    updated = dal(
+        (dal.app_tenant_availability.tenant_id == tenant_id)
+        & (dal.app_tenant_availability.app_id == app_id)
+    ).update(available=False)
+    dal.commit()
+    return int(updated)
 
 
 async def make_unavailable(async_dal: Any, dal: Any, *, tenant_id: int, app_id: str) -> None:
@@ -302,8 +516,11 @@ async def make_unavailable(async_dal: Any, dal: Any, *, tenant_id: int, app_id: 
     existing = await async_dal.count_async(existing_query)
     if existing == 0:
         raise not_found(f"Bundle {app_id!r} is not available for this tenant")
-    async with async_dal.transaction_async():
-        await async_dal.update_async(existing_query, available=False)
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(
+        async_dal.executor,
+        partial(_guarded_set_unavailable_sync, dal, tenant_id=tenant_id, app_id=app_id),
+    )
 
 
 async def list_available(
@@ -352,6 +569,46 @@ async def list_available(
 # ---------------------------------------------------------------------------
 
 
+def _guarded_upsert_activation_sync(
+    dal: Any,
+    *,
+    community_id: int,
+    tenant_id: int,
+    app_id: str,
+    config: dict[str, Any],
+    activated_by: int,
+) -> Any:
+    """The atomic activate unit -- see `_guarded_upsert_availability_sync`'s docstring for why.
+
+    Same UPDATE-first/INSERT-if-missing + commit, all inside ONE executor
+    job -- `activated_by` is intentionally only set on the INSERT branch,
+    matching the pre-fix code's own behavior (a re-activation of an
+    already-known `(community_id, app_id)` pair does not change who
+    originally activated it).
+    """
+    updated = dal(
+        (dal.app_activations.community_id == community_id) & (dal.app_activations.app_id == app_id)
+    ).update(enabled=True, config=config, updated_at=datetime.now(UTC))
+    if not updated:
+        dal.app_activations.insert(
+            community_id=community_id,
+            tenant_id=tenant_id,
+            app_id=app_id,
+            enabled=True,
+            config=config,
+            activated_by=activated_by,
+        )
+    dal.commit()
+    return (
+        dal(
+            (dal.app_activations.community_id == community_id)
+            & (dal.app_activations.app_id == app_id)
+        )
+        .select()
+        .first()
+    )
+
+
 async def activate_bundle(
     async_dal: Any,
     dal: Any,
@@ -362,6 +619,7 @@ async def activate_bundle(
     config: dict[str, Any] | None,
     activated_by: int,
     registry: AppRegistry | None = None,
+    install_dal: AsyncDB | None = None,
 ) -> Any:
     """Activate `app_id` for `community_id`. Upserts on `(community_id, app_id)`.
 
@@ -370,7 +628,12 @@ async def activate_bundle(
     (`flask_core.app_binding.detect_conflict`, design doc Sec7.3) against
     every OTHER currently-enabled activation for this community -- 409
     naming the conflicting `app_id` if `candidate` cannot coexist with an
-    already-active App.
+    already-active App. `install_dal` (optional, penguin-dal `AsyncDB`)
+    additionally gates `_guard_community_reconsent()` -- a widened
+    permission set for `candidate.version` blocks a RE-activation of an
+    app this community already has an existing grant for (omitted only by
+    legacy/test call sites that predate the Android-style permission
+    catalog).
     """
     try:
         await check_activation_insert_allowed(dal, tenant_id, app_id)
@@ -378,6 +641,19 @@ async def activate_bundle(
         raise _from_tier_error(exc) from exc
 
     candidate = await ensure_registered(dal, app_id, registry=registry)
+
+    if install_dal is not None:
+        await bundle_approval_service.validate_current_install_activation(
+            install_dal, tenant_id=tenant_id, app_id=app_id, activated_by=activated_by
+        )
+
+    await _guard_community_reconsent(
+        install_dal,
+        tenant_id=tenant_id,
+        community_id=community_id,
+        app_id=app_id,
+        new_version=candidate.version,
+    )
 
     active_rows = await async_dal.select_async(
         dal(
@@ -394,46 +670,39 @@ async def activate_bundle(
     if conflicting is not None:
         raise conflict(f"Bundle {app_id!r} conflicts with already-active bundle {conflicting!r}")
 
-    existing = await async_dal.select_async(
-        dal(
-            (dal.app_activations.community_id == community_id)
-            & (dal.app_activations.app_id == app_id)
-        )
-    )
     payload = config if config is not None else {}
-    async with async_dal.transaction_async():
-        if existing:
-            await async_dal.update_async(
-                (dal.app_activations.community_id == community_id)
-                & (dal.app_activations.app_id == app_id),
-                enabled=True,
-                config=payload,
-                updated_at=datetime.now(UTC),
-            )
-        else:
-            await async_dal.insert_async(
-                dal.app_activations,
-                community_id=community_id,
-                tenant_id=tenant_id,
-                app_id=app_id,
-                enabled=True,
-                config=payload,
-                activated_by=activated_by,
-            )
-    row = await async_dal.select_async(
-        dal(
-            (dal.app_activations.community_id == community_id)
-            & (dal.app_activations.app_id == app_id)
-        )
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        async_dal.executor,
+        partial(
+            _guarded_upsert_activation_sync,
+            dal,
+            community_id=community_id,
+            tenant_id=tenant_id,
+            app_id=app_id,
+            config=payload,
+            activated_by=activated_by,
+        ),
     )
-    return row.first()
+
+
+def _guarded_set_deactivated_sync(dal: Any, *, community_id: int, app_id: str) -> int:
+    """The atomic deactivate unit -- write + commit in ONE executor job.
+
+    Same rationale as `_guarded_set_unavailable_sync` above.
+    """
+    updated = dal(
+        (dal.app_activations.community_id == community_id) & (dal.app_activations.app_id == app_id)
+    ).update(enabled=False, updated_at=datetime.now(UTC))
+    dal.commit()
+    return int(updated)
 
 
 async def deactivate_bundle(async_dal: Any, dal: Any, *, community_id: int, app_id: str) -> None:
     """Soft-disable: set `app_activations.enabled = False`. Raises 404 if no such row.
 
-    Same `async_dal.count_async`/`transaction_async` rationale as
-    `make_unavailable()`'s own comment.
+    Same `async_dal.count_async` rationale as `make_unavailable()`'s own
+    comment.
     """
     existing_query = (dal.app_activations.community_id == community_id) & (
         dal.app_activations.app_id == app_id
@@ -441,8 +710,11 @@ async def deactivate_bundle(async_dal: Any, dal: Any, *, community_id: int, app_
     existing = await async_dal.count_async(existing_query)
     if existing == 0:
         raise not_found(f"Bundle {app_id!r} is not activated for this community")
-    async with async_dal.transaction_async():
-        await async_dal.update_async(existing_query, enabled=False, updated_at=datetime.now(UTC))
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(
+        async_dal.executor,
+        partial(_guarded_set_deactivated_sync, dal, community_id=community_id, app_id=app_id),
+    )
 
 
 async def list_activated(

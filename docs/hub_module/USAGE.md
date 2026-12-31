@@ -38,16 +38,26 @@ The Waddles Hub Module is the central web interface for managing communities, co
    - Live streams
    - Login button
 
-### Default Admin Credentials
+### Initial Admin Credentials
 
-On first installation, a default super admin account is created:
+No default admin account is ever created (CWE-798). On first boot, an
+initial super-admin is created **only** if both `INITIAL_ADMIN_EMAIL` and
+`INITIAL_ADMIN_PASSWORD` are set (see `config/postgres/migrations/081_seed_default_hub_admin.sql`);
+if they're unset, no admin account exists until one is created via the
+signup flow or `scripts/seed-admin.sh --email ... --password ...`.
 
-```
-Email: admin@localhost
-Password: admin123
-```
+**The initial admin is a platform account, not a person.** It is marked
+`hub_users.is_bootstrap` and exists as the operator's break-glass identity. Do not tie it to a
+real person's e-mail or identity, and do not use it day to day: create **named global admins**
+for each operator (`POST /api/v1/superadmin/users` with `type: global_admin`). The platform
+account cannot be deleted, deactivated, demoted from `system` admin or erased (typed 403
+`PLATFORM_ACCOUNT_PROTECTED`, audited); the Users page shows it with a "Platform account" badge.
+See `docs/GLOBAL_IDENTITY.md` and `docs/PRIVACY.md`.
 
-**IMPORTANT:** Change these credentials immediately after first login in production environments.
+Local dev (`docker-compose.yml` / `scripts/rebuild-cluster.sh`) sets a
+dev-only default via these env vars -- override them in `.env` to change
+the local login. **Production/beta must set them explicitly; there is no
+built-in fallback.**
 
 ---
 
@@ -1069,45 +1079,6 @@ Features:
 - **Allow Public Signup:** Enable/disable user registration
 - **Require Email Verification:** Force email verification
 - **SMTP Configuration:** Email server settings
-
-### Kong Gateway Management
-
-**URL:** `/superadmin/kong`
-
-**Purpose:** Manage API gateway for internal services
-
-**Tabs:**
-
-#### Services
-- List of registered services (identity-core, analytics-core, etc.)
-- Add new service
-- Edit service (host, port, path)
-- Delete service
-
-#### Routes
-- List of routes per service
-- Create route (paths, methods, protocols)
-- Edit route
-- Delete route
-
-#### Plugins
-- Rate limiting
-- Authentication
-- Logging
-- Transformation
-- Enable/disable plugins per route or service
-
-#### Certificates
-- List SSL/TLS certificates
-- Generate self-signed certificate
-- Generate Let's Encrypt certificate (via Certbot)
-- Renew certificate
-- Associate certificate with SNI
-
-#### Consumers
-- API consumers
-- Create consumer
-- Add credentials (API key, JWT, OAuth)
 
 ---
 

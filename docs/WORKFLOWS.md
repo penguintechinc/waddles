@@ -25,7 +25,7 @@ Complete technical reference for Waddles's GitHub Actions CI/CD workflows, cover
 Waddles uses a sophisticated multi-workflow CI/CD pipeline that automates:
 
 - **Container builds** for 24+ microservices modules
-- **Multi-language security scanning** (Python, JavaScript, Go, Kotlin)
+- **Multi-language security scanning** (Python, JavaScript, Go)
 - **Version management** via `.version` file monitoring
 - **Multi-platform builds** (linux/amd64, linux/arm64)
 - **Automated deployments** to Kubernetes clusters
@@ -36,7 +36,6 @@ Waddles uses a sophisticated multi-workflow CI/CD pipeline that automates:
 **Total Workflow Files**: 35+
 - 1 main CI/CD pipeline
 - 24+ individual module builds
-- 5 desktop/mobile builds
 - 5+ infrastructure workflows
 
 ---
@@ -73,13 +72,15 @@ Waddles uses a sophisticated multi-workflow CI/CD pipeline that automates:
 ├── build-alias-interaction.yml
 ├── build-shoutout-interaction.yml
 ├── build-inventory-interaction.yml
-├── build-calendar-interaction.yml
 ├── build-memories-interaction.yml
 ├── build-youtube-music-interaction.yml
 ├── build-spotify-interaction.yml
 ├── build-loyalty-interaction.yml
 │
-├── android.yml                        # Android validation
+├── build-svc-ingest.yml               # Rust data-plane (3 files, `-rust` images)
+├── build-svc-process.yml
+├── build-svc-action.yml
+│
 └── pr-validation.yml                  # Pull request and merge-queue tests
 ```
 
@@ -141,16 +142,7 @@ The comprehensive pipeline that runs security checks, builds containers, and dep
      - Run container security scans
    ```
 
-3. **Android App Build** (parallel with containers)
-   ```yaml
-   android:
-     - Setup JDK 17 and Android SDK
-     - Run tests and lint
-     - Build debug and release APKs
-     - Upload artifacts
-   ```
-
-4. **Pull Request Validation**
+3. **Pull Request Validation**
    ```yaml
    pr-validation:
      - Python unit tests
@@ -261,6 +253,16 @@ inputs:
 - Build arguments (MODULE_NAME, MODULE_PORT)
 - Automatic tagging based on version and branch
 
+**PR/merge_group path (`build-pr` job)**: `pull_request` and `merge_group`
+events never run `build-platform` (needs `packages: write` to push) --
+instead a dedicated `build-pr` job runs with `permissions: contents: read`
+only, no registry login, single amd64 build (`push: false`, `load: true`),
+followed by a gated Trivy scan (`exit-code: 1`, HIGH/CRITICAL) against the
+locally loaded image. This means a broken build context (e.g. a Dockerfile
+`COPY` of a path that doesn't exist under the declared context -- the bug
+gh-475 fixed for `svc-process`/`svc-action`) now fails the PR outright
+instead of only surfacing on a push to a release branch.
+
 **Example Output**:
 ```
 Image: ghcr.io/owner/waddlebot/router
@@ -344,7 +346,7 @@ detect-changes:
 
 **Module Categories**:
 
-1. **Core Modules**: router, marketplace, portal, kong-admin
+1. **Core Modules**: router, marketplace, identity, labels, security, credentials
 2. **Collector Modules**: twitch, discord, slack
 3. **Interaction Modules**: ai, inventory, labels, alias, shoutout
 
@@ -390,6 +392,20 @@ security-scan:
   - Run Trivy scanner on each image
   - Upload SARIF results to GitHub Security
 ```
+This `security-scan` job is gating at the job level (no `continue-on-error`):
+a scanner, registry-pull or SARIF-upload failure fails the run. Trivy itself
+still reports findings without failing (action default `exit-code: 0`), so CVE
+findings stay advisory here. It needs `merge-manifests`, which is skipped on `pull_request`/`merge_group`
+-- so it never runs on a PR. The actual PR gate is a separate step inside
+`build-platform` itself ("Trivy vulnerability scan (gated, local image)"),
+conditioned on `matrix.platform == 'linux/amd64'` and the PR/merge_group
+events, scanning the image that step's own `load: true` build just produced
+(`exit-code: 1`, HIGH/CRITICAL, `ignore-unfixed: true`). Known limitation:
+because it shares `build-platform` with the push path, the job's token
+still nominally carries `packages: write` during a PR run even though the
+login step is skipped and nothing is pushed -- unlike `build-container.yml`
+and the `build-svc-*.yml` files, which route PR/merge_group to a fully
+separate `contents: read`-only job.
 
 ---
 
@@ -460,11 +476,115 @@ jobs:
 - `build-alias-interaction.yml` - Command aliases (port 8006)
 - `build-shoutout-interaction.yml` - User shoutouts (port 8007)
 - `build-inventory-interaction.yml` - Inventory management (port 8008)
-- `build-calendar-interaction.yml` - Event scheduling (port 8009)
 - `build-memories-interaction.yml` - Memories/quotes (port 8014)
 - `build-youtube-music-interaction.yml` - YouTube Music (port 8015)
 - `build-spotify-interaction.yml` - Spotify integration (port 8016)
 - `build-loyalty-interaction.yml` - Loyalty points (port 8017)
+
+**Rust Data-Plane Modules** (3) — `-rust`-suffixed images published alongside
+the still-deployed Python alpha builds; see `core/<module>/Dockerfile.rust`.
+Self-contained (don't call `build-container.yml`) but share its PR-gate
+pattern: push-path `build-platform` builds/pushes multi-arch, PR/merge_group
+route to a separate `build-pr` job (`permissions: contents: read`, no
+login, single amd64 build, gated Trivy scan on the local image):
+- `build-svc-ingest.yml` - `svc-ingest-rust` (port 8200)
+- `build-svc-process.yml` - `svc-process-rust` (port 8201, context `core/`)
+- `build-svc-action.yml` - `svc-action-rust` (port 8202, context `core/`)
+
+---
+
+## ci-gate Tiers (merge bar by target branch)
+
+`ci-gate` runs on PRs into `release/**` and into `main` and picks its tier from the base branch
+(`scripts/ci/ci-gate-tier.py`; unknown base = full tier, fail closed).
+
+| Check group | PR into `release/**` (fast tier + coverage) | PR into `main` (release -> main) |
+|---|---|---|
+| build-all (every core crate), fmt/lint/clippy, unit tests + coverage for touched crates/services | required | required |
+| check-no-stubs, gate integrity | required | required |
+| secrets scan + advisories (cargo deny, pip-audit, npm audit) | required | required |
+| alembic single-head + chain on real Postgres, helm lint/render, openapi drift | required | required |
+| Container image builds + Trivy, supply-chain, notify | not examined (also skipped by `if:`) | required |
+| CodeQL | skipped on release PRs, not examined | required |
+| connector-e2e / tool-invoke-e2e (real-media/real-path) | skipped on release PRs | required |
+| svc-bundles-executor `flag_on_command_e2e` (docker + componentize-py; `e2e-main-tier` feature, `rust-bundle-executor-e2e.yml`) | not run (coverage job excludes it; unit coverage >=90% still required) | required (always runs, no path filter) |
+| kind install/upgrade, upgrade-path | main only (push to main) | required |
+
+- The release -> `main` PR runs EVERYTHING; it is always user-approved, never auto-merged.
+- Main-only workflows still run on push to `main`/`release/**` where they already did.
+- Zero checks examined, a failed required check, or a missing always-reporting check (listed in
+  `FAST_REQUIRED_PRESENT`) fails the gate. Self-test: `scripts/ci/tests/test_ci_gate_tier.py`
+  (snapshot: main drops nothing; release drops exactly the main-only set).
+- Known limit: the full Python suite is still area-scoped (`changes` job), not split by tier.
+
+## Release-PR Path Gating (one shared detector)
+
+On **PRs into `release/**`** (and merge-queue groups for it) every check runs only if the diff
+touches its target. **PRs into `main`, pushes, dispatch and schedule are NEVER gated** -- the
+detector short-circuits to "everything affected" for any base that is not `release/**` (empty,
+unknown, `main`), even for an empty or docs-only diff.
+
+Mechanism: `scripts/ci/changed-paths.sh` via `.github/actions/changed-paths` (inputs `area`,
+`globs`; outputs the areas plus `match`). Each gated workflow has a `changes` job named
+**`Detect changed areas`** and puts a job-level `if:` on its jobs:
+
+```yaml
+needs: changes
+if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.match == 'true') }}
+```
+
+Job-level `if:` (not workflow `paths:`) because a path-filtered workflow reports no status and
+ci-gate could not tell "not affected" from "missing"; a skipped job still reports `skipped`.
+
+| Always-on (closure) trigger | Effect |
+|---|---|
+| `.github/workflows/**`, `.github/actions/**`, `.github/scripts/**`, `scripts/ci/**` (incl. the detector) | every area + every `match` on |
+| `Cargo.lock`, `rust-toolchain*`, `.cargo/`, `deny.toml` | every `area: rust` workflow runs |
+| `requirements*`, `constraints*`, `pyproject.toml`, lockfiles | every `area: python` workflow runs |
+| `package.json` / `package-lock.json` | every `area: node` workflow runs |
+| diff cannot be computed / detector errors / empty change set | everything runs (fail closed) |
+
+Per-workflow dependency closure = the `globs:` list (the former `pull_request.paths`, which includes
+path-dependency crates, e.g. `core/hub_client/**`, `proto/**`). Add a path dependency -> add its glob.
+
+| Workflow | Gate |
+|---|---|
+| `rust-*.yml` per crate, `core-bundles-reproducible`, `data-plane-parity`, `python-waddle-sdk`, `node-waddle-sdk-js`, `helm-chart-e2e`, `builtin-handler-inventory`, `bundle-hygiene` | own `changes` job + `globs` |
+| `rust-build-all`, `security`, `pr-validation` | shared area outputs (`rust/python/node/go/helm/docker/any_code`) |
+| `gate-integrity`, `ci-gate` | always run (gate self-tests / the gate) |
+| `build-*.yml`, `containers.yml` image builds | NOT changed here: main-tier only (not examined on release PRs) and already path-filtered by their own `detect-changes` |
+
+ci-gate (`scripts/ci/ci-gate-tier.py skips`): on the release tier a `skipped` job is satisfied
+("not affected") only while a successful `Detect changed areas` is on the head; a missing/failed/
+cancelled required job still fails, and zero checks examined or zero that actually ran fails.
+The main tier is unchanged: every check is examined. Self-tests: `scripts/ci/tests/test_changed_paths.sh`
+(table of release/main/Cargo.lock/workflow/fail-open cases) and `scripts/ci/tests/test_ci_gate_tier.py`.
+
+## Merging a PR into a Release Branch
+
+`make release-merge PR=<n> SHA=<full-head-sha> [MAX=<minutes>] [DRY=1]` (wraps `scripts/release-merge.sh <pr> <full-head-sha> [max_minutes] [--dry-run]`)
+waits for the PR's whole check set, then merges feature/fix/chore PRs into `release/v*.X`. No admin, no `--auto`.
+
+- Refuses (exit 4) unless the PR base is `release/*` (never `main`); aborts (exit 4) if the PR is no longer OPEN
+- TOCTOU-safe: every poll takes ONE `gh pr view --json baseRefName,headRefOid,state,statusCheckRollup` snapshot and re-checks base (`release/*` and unchanged since start; a retarget even to another `release/*` aborts, exit 4), state OPEN and head; a fresh snapshot is re-verified immediately before `gh pr merge`
+- After merging it confirms via the GitHub API (`compare <base>...<mergeCommit>`) that the merge commit is on the expected base; otherwise prints `POST-MERGE CHECK FAILED` (exit 5)
+- The release ruleset has no required status checks, so `gh pr merge --auto` would merge at once; the script itself polls (default 90 polls, `POLL_SECONDS`=60) until `ci-gate` passes with zero pending and zero failed checks
+- The merge is `gh pr merge --merge --match-head-commit <sha>`; if the PR head moves from the pinned sha it aborts (exit 2). Sha omitted: the head is read once at start and pinned
+- The external `submit-queue` status is ignored (as `ci-gate.yml` does); override with `IGNORE_CHECKS`, required check with `REQUIRED_CHECK`, repo with `REPO` (default `gh repo view`)
+- Check buckets come from `gh pr view --json statusCheckRollup`; gh calls are retried (`GH_RETRIES`, `GH_RETRY_SLEEP`) for api.github.com timeouts
+- Exit codes: 0 merged, 1 a check failed, 2 head moved, 3 timeout, 4 bad usage / non-release base / base retargeted / PR not OPEN, 5 post-merge check failed
+- `DRY=1` / `--dry-run` does one poll, prints pass/pending/fail counts and what it would do, never merges; release -> `main` is never done with this tool
+- Self-test: `make test-scripts` (also part of `make test`; fake `gh` on PATH)
+
+### Auto-merge watcher
+
+`make release-auto-merge PRS="1038@<full-sha> 1037 ..." [DRY=1]` (`PR@SHA` pins the reviewed head; a moved head is skipped, never merged) (wraps `scripts/release-auto-merge.sh`) polls an
+ordered PR list every 60s (`--interval`, stops after `--max-hours`, default 6) and calls `release-merge.sh` on each PR whose `ci-gate` is SUCCESS on its current head.
+
+- Reruns failed jobs whose log contains `timed out after 10 minutes` (apt-mirror flake), max 2 per run id; reruns `ci-gate` if it failed only because it ran before reruns finished
+- DIRTY or real failures are logged once and skipped; conflicts are never resolved; non-`release/*` bases are refused
+- A PR based on an earlier listed PR's branch waits for it; after any merge the tick restarts
+- `DRY=1` prints actions only (one tick); state lives in a private 0700 dir `${XDG_STATE_HOME:-~/.local/state}/release-auto-merge/<repo>/` (symlink/foreign-owner refused); flakes are classified per failed job
 
 ---
 
@@ -635,7 +755,6 @@ npm run lint
 ```yaml
 - name: Run Go vet
   run: go vet ./...
-  working-directory: Premium/Desktop
 
 - name: Run Go fmt check
   run: |
@@ -653,28 +772,6 @@ gosec ./...
 
 # golangci-lint
 golangci-lint run
-```
-
-### Kotlin Security
-
-**Tools**:
-- ktlint: Kotlin linter
-- detekt: Code quality and security
-
-**CI/CD Integration**:
-```yaml
-- name: Run Android lint
-  run: ./gradlew lint
-  working-directory: Premium/Android
-```
-
-**Local Execution**:
-```bash
-# Kotlin linting via ktlint
-ktlint src/
-
-# Detekt for code quality
-detekt -i src/
 ```
 
 ### Container Security
@@ -761,6 +858,51 @@ detekt -i src/
     username: ${{ github.actor }}
     password: ${{ secrets.GITHUB_TOKEN }}
 ```
+
+### Docker Hub credentials
+
+**Why**: every build pulls upstream base images (`python`, `rust`, `debian`,
+`node`) from Docker Hub, and `helm-chart-e2e.yml` additionally pulls the
+`kindest/node` image and the `bitnami/kubectl` images the chart's hook Jobs
+run. Unauthenticated pulls share Docker Hub's per-IP anonymous rate limit
+across every GitHub-hosted runner, so CI intermittently fails with
+`429 Too Many Requests` under load. Authenticating raises the limit to the
+per-account tier.
+
+**Credentials** (repo-level, set once by a human — never by Claude):
+- Repo variable `DOCKERHUB_USERNAME`
+- Repo secret `DOCKERHUB_TOKEN` — a **read-only** Docker Hub personal access
+  token (Docker Hub → Account Settings → Personal Access Tokens → generate
+  with **Read-only** permissions). Never grant Read/Write/Delete: nothing in
+  this repo's CI pushes to Docker Hub.
+
+**Setup** (run by a human, not committed anywhere):
+```bash
+# Paste the token when prompted, or pipe it in -- never as a CLI arg:
+tr -d '\r\n' < dockerhub-token.txt | gh secret set DOCKERHUB_TOKEN
+gh variable set DOCKERHUB_USERNAME --body "your-dockerhub-username"
+```
+
+**Rotation**: regenerate the PAT in Docker Hub, then re-run the `gh secret
+set` command above with the new value. The old token can be revoked
+immediately afterward; nothing else references it.
+
+**Fork-PR fallback**: `secrets.DOCKERHUB_TOKEN` is empty for pull requests
+from forks (and for any repo that hasn't configured the secret yet). Every
+Docker Hub login step is gated on a `DOCKERHUB_LOGIN_ENABLED` env flag
+(`${{ secrets.DOCKERHUB_TOKEN != '' }}` — `if:` conditions can't read
+`secrets` directly, so it's routed through `env`), so those runs simply fall
+back to anonymous, rate-limited pulls instead of failing.
+
+**Where it's used**: `build-container.yml` (the reusable workflow behind
+27 module builds), `build-svc-action.yml`/`build-svc-ingest.yml`/
+`build-svc-process.yml`, `containers.yml`, and `helm-chart-e2e.yml`. The
+login is pull-only in every case — it is never followed by a push to
+`docker.io`. In `helm-chart-e2e.yml`, kind's node containerd is a separate
+runtime from the runner's docker daemon, so external images
+(`kindest/node`, `bitnami/kubectl`) are pulled authenticated on the runner
+and `kind load docker-image`d into the cluster instead — the token never
+touches the kind node's disk.
 
 ### Image Naming Convention
 
@@ -899,14 +1041,14 @@ cache-to: type=gha,mode=max,scope=router
      --wait
    ```
 
-6. **Verify Rollout**
+6. **Verify Rollout** (gating -- a deployment that never becomes ready fails the job)
    ```bash
    kubectl rollout status deployment -n waddlebot --timeout=10m
    kubectl get pods -n waddlebot
    kubectl get deployments -n waddlebot
    ```
 
-7. **Run Smoke Tests**
+7. **Run Smoke Tests** (gating -- `set -euo pipefail`, no `|| echo` / `continue-on-error`)
    ```bash
    # Test router health
    kubectl run curl-test --image=curlimages/curl:latest --rm -i --restart=Never \
@@ -934,17 +1076,9 @@ identity-core-xxxxx          2/2     Running   0          2m
 
 ### Desktop and Mobile Builds
 
-**Android Build** (`android.yml`):
-```yaml
-- Setup JDK 17 and Android SDK
-- Cache Gradle packages
-- Run tests: ./gradlew test
-- Run lint: ./gradlew lint
-- Build APKs: ./gradlew assembleDebug assembleRelease
-- Upload artifacts
-```
-
-Legacy desktop workflows were removed when their source projects were retired.
+Mobile and desktop client code no longer lives in this repository: mobile apps
+are owned by `penguinm`, the desktop client by `penguind`. Waddles builds only
+server-side artifacts.
 
 ---
 
@@ -1050,7 +1184,7 @@ jobs:
     # Waits for security to complete
 
   deploy:
-    needs: [containers, android, desktop-bridge]
+    needs: [containers]
     # Waits for all builds to complete
 ```
 
@@ -1113,14 +1247,14 @@ jobs:
 - name: Upload artifacts
   uses: actions/upload-artifact@v3
   with:
-    name: android-apks
-    path: Premium/Android/app/build/outputs/apk/
+    name: build-artifacts
+    path: dist/
 
 # Download in job 2
 - name: Download artifacts
   uses: actions/download-artifact@v3
   with:
-    name: android-apks
+    name: build-artifacts
 ```
 
 ---
@@ -1408,3 +1542,25 @@ gh run view <run-id> --log
 **Module Build Workflows**: 24+
 **Container Platforms**: 2 (amd64, arm64)
 **Security Scanners**: 6 (Trivy, CodeQL, pip-audit, npm audit, gosec, bandit)
+
+## Gate Integrity (Lint / Security Scripts)
+
+`make lint` (`scripts/lint.sh`) and `make test-security` (`scripts/security-scan.sh`)
+share `scripts/lib/checks.sh`. Rules, enforced by
+`scripts/ci/tests/test_checks_gate_integrity.sh` (`make test-gate-integrity`, CI job
+`gate-integrity`):
+
+- A scanner that exits with a code outside its documented "ran to completion" set
+  (`tool_capture`) is a **FAIL**, never "0 findings".
+- A counter that exits non-zero or prints a non-integer is a **FAIL**.
+- Finding counts are compared against the ceilings in `.checks-baseline`; a new
+  finding fails, ceilings only move down, and a run under its ceiling prints a
+  `RATCHET` line to lower it in the same PR.
+- Zero applicable checks, or a missing tool for files that exist, fails the suite.
+- Python unit suites (`hub_api`, `libs/*`, `core/svc_presentation`, `core/svc_streaming`) each carry a `.coveragerc` (`fail_under = 90`, tests omitted)
+  and `addopts = --cov ...` in `pytest.ini`, so `make test-unit` / CI fail below 90%
+  line coverage. Use `pytest --no-cov <file>` when iterating on a single test file.
+  `core/svc_action` and `core/svc_process` are not yet wired: touching their directory triggers the Rust
+  workflows, which currently fail `cargo deny` on RUSTSEC-2024-0449 (transitive `unsafe-libyaml` via
+  `penguin-bundle-host`) -- tracked as follow-up.
+  Rust crates gate via `cargo llvm-cov --fail-under-lines 90` (`rust-crate-ci.yml`).

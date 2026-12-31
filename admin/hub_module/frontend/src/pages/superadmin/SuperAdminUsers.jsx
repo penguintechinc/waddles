@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   MagnifyingGlassIcon,
   PlusIcon,
@@ -9,9 +9,32 @@ import {
   CheckBadgeIcon,
   ChartBarIcon,
 } from '@heroicons/react/24/outline';
-import api, { superAdminApi } from '../../services/api';
-import { FormModalBuilder } from '@penguintechinc/react-libs';
+import api, { superAdminApi, superadminTenantApi } from '../../services/api';
+import { FormModalBuilder } from '../../components/FormModal';
 import { WADDLES_GOLD_COLORS } from '../../theme/waddlebotTheme';
+
+/** Ignore closes fired this soon after a modal opened (stray backdrop mousedown from the opening gesture). */
+const OPEN_CLOSE_GUARD_MS = 400;
+
+/**
+ * Guarded modal-close handler: FormModalBuilder closes on any backdrop mousedown, and a stray
+ * one right after the opening click made the Create User form vanish immediately. Closes that
+ * arrive within OPEN_CLOSE_GUARD_MS of opening are dropped; deliberate Cancel/backdrop clicks
+ * after that still close the modal.
+ */
+function useGuardedClose(isOpen, close) {
+  const openedAt = useRef(0);
+  useEffect(() => {
+    if (isOpen) openedAt.current = Date.now();
+  }, [isOpen]);
+  return useCallback(() => {
+    if (Date.now() - openedAt.current < OPEN_CLOSE_GUARD_MS) {
+      console.debug('[SuperAdminUsers] Ignored close right after open');
+      return;
+    }
+    close();
+  }, [close]);
+}
 
 function SuperAdminUsers() {
   const [users, setUsers] = useState([]);
@@ -33,6 +56,7 @@ function SuperAdminUsers() {
   const [showRoleModal, setShowRoleModal] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
   const [roleName, setRoleName] = useState('');
+  const [tenants, setTenants] = useState([]);
 
   // Form states (kept for role modal only)
   const [roleFormData, setRoleFormData] = useState({
@@ -44,6 +68,9 @@ function SuperAdminUsers() {
     email: '',
     isActive: true,
   });
+
+  const closeCreateModal = useGuardedClose(showCreateModal, () => setShowCreateModal(false));
+  const closeEditModal = useGuardedClose(showEditModal, () => setShowEditModal(false));
 
   // Fetch users
   useEffect(() => {
@@ -72,9 +99,20 @@ function SuperAdminUsers() {
     }
   };
 
+  // Tenant picker options for the Create User modal (thin: the API owns the list + validation).
+  useEffect(() => {
+    if (!showCreateModal) return;
+    superadminTenantApi
+      .list({ page: 1, limit: 100 })
+      .then((res) => setTenants(res.data?.tenants || []))
+      .catch(() => setTenants([]));
+  }, [showCreateModal]);
+
   const handleCreateUser = async (formData) => {
     try {
-      await superAdminApi.createUser(formData);
+      const { tenant, ...rest } = formData;
+      const payload = formData.type === 'tenant_admin' ? { ...rest, tenant } : rest;
+      await superAdminApi.createUser(payload);
       await loadUsers();
     } catch (err) {
       const errorMsg = err.response?.data?.error?.message ||
@@ -206,7 +244,30 @@ function SuperAdminUsers() {
       required: true,
       defaultValue: '',
     },
-  ], []);
+    {
+      name: 'type',
+      type: 'select',
+      label: 'User type',
+      required: true,
+      defaultValue: 'tenant_admin',
+      options: [
+        { value: 'tenant_admin', label: 'Tenant admin (administers one tenant)' },
+        { value: 'global_admin', label: 'Global admin (super admin, system tenant)' },
+      ],
+    },
+    {
+      name: 'tenant',
+      type: 'select',
+      label: 'Tenant (tenant admin only)',
+      defaultValue: '',
+      options: [
+        { value: '', label: 'Select a tenant...' },
+        ...tenants
+          .filter((t) => t.publicId)
+          .map((t) => ({ value: t.publicId, label: t.displayName || t.slug })),
+      ],
+    },
+  ], [tenants]);
 
   const editUserFields = useMemo(() => [
     {
@@ -251,6 +312,7 @@ function SuperAdminUsers() {
         <div className="flex items-center space-x-2 bg-navy-900 rounded px-3 py-2 border border-navy-700">
           <MagnifyingGlassIcon className="w-5 h-5 text-navy-400" />
           <input
+            aria-label="Search by email or username"
             type="text"
             placeholder="Search by email or username..."
             value={searchTerm}
@@ -258,14 +320,15 @@ function SuperAdminUsers() {
               setSearchTerm(e.target.value);
               setPage(1);
             }}
-            className="bg-transparent outline-none text-sky-100 flex-1"
+            className="bg-transparent text-sky-100 flex-1"
           />
         </div>
 
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-navy-300 mb-2">Role</label>
+            <label htmlFor="super-admin-users-role" className="block text-sm font-medium text-navy-300 mb-2">Role</label>
             <select
+              id="super-admin-users-role"
               value={roleFilter}
               onChange={(e) => {
                 setRoleFilter(e.target.value);
@@ -281,8 +344,9 @@ function SuperAdminUsers() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-navy-300 mb-2">Status</label>
+            <label htmlFor="super-admin-users-status" className="block text-sm font-medium text-navy-300 mb-2">Status</label>
             <select
+              id="super-admin-users-status"
               value={activeFilter}
               onChange={(e) => {
                 setActiveFilter(e.target.value);
@@ -353,6 +417,14 @@ function SuperAdminUsers() {
                     </span>
                   </td>
                   <td className="px-6 py-4 text-sm space-y-1">
+                    {user.isPlatformAccount && (
+                      <div
+                        className="inline-block mr-2 px-2 py-1 bg-violet-500/20 text-violet-300 rounded text-xs border border-violet-500/30"
+                        title="Non-person bootstrap account: cannot be deleted, deactivated, demoted or erased"
+                      >
+                        Platform account
+                      </div>
+                    )}
                     {user.isSuperAdmin && (
                       <div className="inline-block mr-2 px-2 py-1 bg-gold-500/20 text-gold-300 rounded text-xs border border-gold-500/30">
                         Super Admin
@@ -382,13 +454,18 @@ function SuperAdminUsers() {
                     </button>
                     <button
                       onClick={() => openRoleModal(user, 'super_admin')}
+                      disabled={user.isPlatformAccount}
                       className={`inline-flex items-center px-2 py-1 rounded transition-colors ${
                         user.isSuperAdmin
                           ? 'text-gold-400 hover:text-gold-300 hover:bg-navy-700'
                           : 'text-navy-400 hover:text-navy-300 hover:bg-navy-700'
                       }`}
                       title={
-                        user.isSuperAdmin ? 'Revoke super admin' : 'Grant super admin'
+                        user.isPlatformAccount
+                          ? 'Platform account cannot be demoted'
+                          : user.isSuperAdmin
+                            ? 'Revoke super admin'
+                            : 'Grant super admin'
                       }
                     >
                       <ShieldCheckIcon className="w-4 h-4" />
@@ -428,8 +505,13 @@ function SuperAdminUsers() {
                     </button>
                     <button
                       onClick={() => openDeleteModal(user)}
-                      className="inline-flex items-center px-2 py-1 text-red-400 hover:text-red-300 hover:bg-navy-700 rounded transition-colors"
-                      title="Delete user"
+                      disabled={user.isPlatformAccount}
+                      className="inline-flex items-center px-2 py-1 text-red-400 hover:text-red-300 hover:bg-navy-700 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                      title={
+                        user.isPlatformAccount
+                          ? 'Platform account cannot be deleted'
+                          : 'Delete user'
+                      }
                     >
                       <TrashIcon className="w-4 h-4" />
                     </button>
@@ -469,7 +551,7 @@ function SuperAdminUsers() {
         title="Create New User"
         fields={createUserFields}
         isOpen={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
+        onClose={closeCreateModal}
         onSubmit={handleCreateUser}
         submitButtonText="Create"
         cancelButtonText="Cancel"
@@ -482,7 +564,7 @@ function SuperAdminUsers() {
         title="Edit User"
         fields={editUserFields}
         isOpen={showEditModal && selectedUser !== null}
-        onClose={() => setShowEditModal(false)}
+        onClose={closeEditModal}
         onSubmit={handleEditUser}
         submitButtonText="Update"
         cancelButtonText="Cancel"
@@ -493,8 +575,8 @@ function SuperAdminUsers() {
       {/* Role Assignment Modal */}
       {showRoleModal && selectedUser && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
-            <h2 className="text-xl font-bold text-gold-400 mb-4">
+          <div role="dialog" aria-modal="true" aria-labelledby="super-admin-users-dialog-1-title" className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
+            <h2 id="super-admin-users-dialog-1-title" className="text-xl font-bold text-gold-400 mb-4">
               {roleName === 'super_admin'
                 ? 'Super Admin Role'
                 : roleName === 'vendor'
@@ -532,8 +614,8 @@ function SuperAdminUsers() {
       {/* Verify Email Modal */}
       {showVerifyModal && selectedUser && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
-            <h2 className="text-xl font-bold text-gold-400 mb-4">Email Verification</h2>
+          <div role="dialog" aria-modal="true" aria-labelledby="super-admin-users-dialog-2-title" className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
+            <h2 id="super-admin-users-dialog-2-title" className="text-xl font-bold text-gold-400 mb-4">Email Verification</h2>
             <p className="text-navy-300 mb-4">
               {selectedUser.emailVerified
                 ? <>Remove email verification from <span className="font-medium text-sky-100">{selectedUser.username}</span>?</>
@@ -560,8 +642,8 @@ function SuperAdminUsers() {
       {/* Delete User Modal */}
       {showDeleteModal && selectedUser && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
-            <h2 className="text-xl font-bold text-red-400 mb-4">Delete User</h2>
+          <div role="dialog" aria-modal="true" aria-labelledby="super-admin-users-dialog-3-title" className="bg-navy-900 border border-navy-700 rounded-lg p-6 w-full max-w-md">
+            <h2 id="super-admin-users-dialog-3-title" className="text-xl font-bold text-red-400 mb-4">Delete User</h2>
             <p className="text-navy-300 mb-4">
               Are you sure you want to delete{' '}
               <span className="font-medium text-sky-100">{selectedUser.username}</span>?

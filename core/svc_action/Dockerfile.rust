@@ -1,0 +1,132 @@
+# syntax=docker/dockerfile:1.7
+# svc-action (Rust) -- Waddles ACTION pipeline stage-runner.
+#
+# Named `Dockerfile.rust` (not `Dockerfile`) while the Python alpha at this
+# same path (`Dockerfile`, `app.py`, `runner.py`, ...) is still the deployed
+# build -- mirrors `core/svc_streaming`'s coexistence pattern. This becomes
+# `Dockerfile` once the Python build is retired (M6 cutover).
+#
+# Build (context = core/, the PARENT of this directory -- NOT this directory
+# alone. svc-action's Cargo.toml declares same-repo path dependencies on
+# the sibling crates `bundle-active-set` (`bundle-active-set = { path =
+# "../bundle_active_set" }`, the DB-driven active-bundle loader's shared
+# query/diff logic), `bundle-host-kv` (`bundle-host-kv = { path =
+# "../bundle_host_kv" }`, the `kv` host capability's shared key-derivation/
+# isolation/quota logic), `bundle-host-db` (`bundle-host-db = { path =
+# "../bundle_host_db" }`, the `db` host capability's shared insert/get/
+# update/delete logic), `bundle-host-http` (the bundle `http` host
+# capability's shared, SSRF-hardened egress guard), and
+# `bundle-capability-gate` (the standard install-time permission gate every
+# host capability arm calls first, PR #433). `bundle-host-http` itself now
+# has a same-repo path dependency on `egress-assertion` (the signed
+# allowlist-assertion verifier), so the build context must include
+# core/bundle_active_set, core/bundle_host_kv, core/bundle_host_db,
+# core/bundle_host_http, core/bundle_capability_gate, AND
+# core/egress_assertion, or `cargo build` fails closed with "unable to
+# update /bundle_active_set" (or the equivalent path for any of the other
+# five) (no such file) -- same failure class as gh-425/gh-498. Run from
+# core/:
+#   docker build -f svc_action/Dockerfile.rust -t localhost:32000/waddlebot/svc-action:alpha-<epoch> .
+
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS builder
+
+# cmake + a C/C++ compiler are required to build aws-lc-sys -- this crate's
+# `jsonwebtoken` dependency (`crate::service_jwt`, the distribution-poll
+# service-JWT minter) pulls in the `aws_lc_rs` crypto backend, same as
+# `core/svc_streaming`'s Cargo.toml (see that crate's Dockerfile.rust
+# comment for the RUSTSEC-2023-0071 rationale). rustls itself still
+# resolves to `ring` here (unaffected), but `aws-lc-sys` now needs `cmake`
+# regardless.
+# protobuf-compiler (protoc) is required by `hub_client`'s build.rs
+# (tonic-prost-build, compiling `proto/waddles/hub/internal/v1/*.proto`) --
+# `platform_user` (host-tool user resolution) uses `hub_client`.
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        cmake=3.25.1-1 build-essential=12.9 ca-certificates=20250419~deb12u2 \
+        protobuf-compiler=3.21.12-3+deb12u1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /build
+COPY svc_action/Cargo.toml svc_action/Cargo.lock ./svc_action/
+COPY svc_action/src ./svc_action/src
+COPY bundle_active_set ./bundle_active_set
+COPY bundle_host_kv ./bundle_host_kv
+COPY bundle_host_crypto ./bundle_host_crypto
+COPY bundle_host_db ./bundle_host_db
+COPY bundle_host_http ./bundle_host_http
+COPY bundle_host_credentials ./bundle_host_credentials
+COPY connection_resolver ./connection_resolver
+COPY bundle_capability_gate ./bundle_capability_gate
+COPY bundle_tool_call ./bundle_tool_call
+COPY circuit_breaker ./circuit_breaker
+COPY command_latency ./command_latency
+COPY discord_mentions ./discord_mentions
+COPY egress_assertion ./egress_assertion
+COPY hub_client ./hub_client
+# Surface gRPC stubs + delivery host (`crate::surface`); its build.rs reads `/proto` like hub_client's.
+COPY bundle_host_surface ./bundle_host_surface
+# Live bundle-config DB reader (issue #1306): path dependency of this crate.
+COPY bundle_config_db ./bundle_config_db
+COPY service_auth ./service_auth
+# `hub_client`'s build.rs resolves protos at `CARGO_MANIFEST_DIR/../../
+# proto` -- for `/build/hub_client`, that's `/proto` (image root, NOT
+# under `/build`). The repo-root `proto/` tree is a sibling of `core/`
+# (this Dockerfile's build context), so it's supplied as the separately
+# named `proto` build context (see build-svc-action.yml's `build-contexts`)
+# rather than COPY'd from `.`.
+COPY --from=proto . /proto
+WORKDIR /build/svc_action
+# Bump CACHE_EPOCH (workflow build-arg, repo variable ALPHA_CACHE_EPOCH) to abandon every cache mount id
+# below and force a clean rebuild; the value is also part of the RUN layer cache key.
+ARG CACHE_EPOCH=1
+# BuildKit cache mounts (bounded, explicit ids; none of this reaches the image layers):
+#  - cargo registry/git: downloaded crates, PRIVATE to this image (id carries the image name, sharing=locked).
+#    Never share these between images: cargo's package-cache lock lives outside the mounted dirs, so two
+#    concurrent builds on one shared git db corrupt it ("revision ... not found", deploy run 43637937508).
+#    Content is checksum-verified against Cargo.lock, so it cannot change build output.
+#  - target dir: ONE per image (id waddles-target-<image>) so a source change recompiles only
+#    the changed first-party crates, not every third-party dependency. Lives in the BuildKit
+#    pod's local store, which the pod's GC policy caps (exec.cachemount kept 6h, 40GB total).
+#    The binary is copied out inside the same RUN because cache mounts are not in the layer.
+# `--locked` stays: a stale/poisoned cache can never change the resolved dependency set, and cargo
+# re-verifies every registry crate against the checksum in Cargo.lock. Trust boundary: only the
+# deploy-set runners (release pushes) can reach the BuildKit pod -- docs/ALPHA_CHANGED_ONLY_BUILDS.md.
+RUN --mount=type=cache,id=waddles-cargo-registry-svc-action-v${CACHE_EPOCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=waddles-cargo-git-svc-action-v${CACHE_EPOCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=waddles-target-svc-action-v${CACHE_EPOCH},target=/build/svc_action/target,sharing=locked \
+    cargo build --release --locked \
+    && install -D -m 0755 target/release/svc-action /out/svc-action
+
+FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+
+# `ca-certificates` for rustls (webpki/native roots) on outbound TLS
+# (reqwest healthcheck client, sea-orm's runtime-tokio-rustls, OTLP).
+# Full apt-get upgrade (not just libpcre2-8-0) clears every fixable
+# HIGH/CRITICAL OS-package CVE the pinned debian:bookworm-slim digest
+# still ships (perl/perl-base, libcap, libgnutls, libpcre2-8-0, ...).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install --no-install-recommends -y \
+        ca-certificates=20250419~deb12u2 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --home-dir /nonexistent \
+       --shell /usr/sbin/nologin appuser
+
+COPY --from=builder --chown=appuser:appuser /out/svc-action /app/svc-action
+
+WORKDIR /app
+USER appuser
+
+ENV MODULE_PORT=8202 \
+    METRICS_PORT=9090
+
+# Native Rust healthcheck subcommand -- never curl (rules/client.md,
+# rules/general.md anti-patterns table).
+HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
+    CMD ["/app/svc-action", "--healthcheck"]
+
+EXPOSE 8202 9090
+
+ENTRYPOINT ["/app/svc-action"]

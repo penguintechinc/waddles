@@ -1,0 +1,163 @@
+name: Rust svc-ingest (lint + test)
+
+on:
+  push:
+    branches: [main, 'release/**']
+    paths:
+      - 'core/svc_ingest/**'
+      - 'core/discord_mentions/**'
+      - 'core/hub_client/**'
+      - 'core/command_latency/**'
+      - 'core/egress_detokenizer/**'
+      - 'proto/**'
+      - '.github/workflows/rust-svc-ingest.yml'
+      - '.github/workflows/rust-crate-ci.yml'
+      - 'hub_api/tests/live/**'
+      - 'hub_api/blueprints/**'
+      - 'hub_api/services/community_public_id.py'
+      - 'scripts/ci/twitch-sessions-live.sh'
+  pull_request:
+    branches: [main, 'release/**']
+  # Nightly: path filters never fire without a PR, so regressions/flakes in ingest
+  # went unnoticed. Schedule runs main's copy of this file against main's code;
+  # run manually against release with workflow_dispatch ref=release/v3.0.X.
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch to test'
+        required: false
+        default: 'main'
+        type: choice
+        options:
+          - main
+          - release/v3.0.X
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Path gate (release PRs only): shared detector, fails closed. A job skipped
+  # here means "not affected"; main PRs / pushes / dispatch run everything.
+  changes:
+    name: Detect changed areas
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      match: ${{ steps.paths.outputs.match }}
+    steps:
+      - name: Validate ref input (main or release/* only)
+        working-directory: ${{ runner.temp }}
+        env:
+          REF_INPUT: ${{ inputs.ref }}
+        run: |
+          if [ -n "$REF_INPUT" ] && ! printf '%s' "$REF_INPUT" | grep -Eq '^(main|release/[A-Za-z0-9._-]+)$'; then
+            echo "::error::ref must be main or release/<name>; got a disallowed value"; exit 1
+          fi
+
+      - name: Checkout (change classifier only)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/ci
+            .github/actions
+      - name: Classify changed paths
+        id: paths
+        uses: ./.github/actions/changed-paths
+        with:
+          area: rust
+          globs: |
+            core/svc_ingest/**
+            core/discord_mentions/**
+            core/hub_client/**
+            core/command_latency/**
+            core/egress_detokenizer/**
+            proto/**
+            hub_api/tests/live/**
+            hub_api/blueprints/**
+            hub_api/services/community_public_id.py
+            scripts/ci/twitch-sessions-live.sh
+
+  lint-test:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.match == 'true') }}
+    name: fmt + clippy + deny + coverage
+    uses: ./.github/workflows/rust-crate-ci.yml
+    with:
+      ref: ${{ inputs.ref }}
+      crate_name: svc-ingest
+      working_directory: core/svc_ingest
+      # The lease + real-socket + live-hub tests fail loudly without a real Valkey.
+      valkey: true
+      # Egress display-name resolver tests run against a real Postgres (fail loudly without it).
+      postgres: true
+      # protoc is needed by hub_client's build.rs (tonic-prost-build), a path dependency
+      # for the Discord platform-user detokenizer.
+      extra_apt_packages: protobuf-compiler
+      extra_apt_reason: 'for hub_client (protoc)'
+
+  # Per-community Twitch sessions against a REAL hub-api + Postgres + Valkey + IRC test server
+  # (scripts/ci/twitch-sessions-live.sh -- fails on zero tests run / zero telemetry).
+  twitch-live:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.match == 'true') }}
+    name: twitch sessions live e2e (real hub-api)
+    # Starts Docker containers: GitHub-hosted only (no Docker socket / node creds on the ARC runner).
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Validate ref input (main or release/* only)
+        working-directory: ${{ runner.temp }}
+        env:
+          REF_INPUT: ${{ inputs.ref }}
+        run: |
+          if [ -n "$REF_INPUT" ] && ! printf '%s' "$REF_INPUT" | grep -Eq '^(main|release/[A-Za-z0-9._-]+)$'; then
+            echo "::error::ref must be main or release/<name>; got a disallowed value"; exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Install hub-api + flask_core deps (hash-verified)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hub-venv"
+          "$RUNNER_TEMP/hub-venv/bin/pip" install --require-hashes -r hub_api/requirements-dev.txt
+          # requirements-dev.txt predates the OTel ASGI/SQLAlchemy instrumentation deps; the runtime lock carries them
+          "$RUNNER_TEMP/hub-venv/bin/pip" install --require-hashes -r hub_api/requirements.txt
+          "$RUNNER_TEMP/hub-venv/bin/pip" install --require-hashes -r libs/flask_core/requirements.txt
+
+      - name: Install Rust 1.97.1
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87  # stable branch snapshot
+        with:
+          toolchain: "1.97.1"
+
+      - name: Setup build deps (C toolchain, cmake, protoc)
+        uses: ./.github/actions/setup-build-deps
+        with:
+          packages: 'cmake build-essential protobuf-compiler'
+      - name: Live e2e (starts its own Valkey + Postgres containers)
+        env:
+          HUB_PYTHON: ${{ runner.temp }}/hub-venv/bin/python
+        run: |
+          set -euo pipefail
+          helm version --short
+          make test-svc-ingest-twitch-live

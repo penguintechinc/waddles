@@ -1,0 +1,49 @@
+schema_version: 2
+app_id: penguintechinc.waddles.csping
+name: Ping Example Bundle (C#)
+# 1.0.0 retired -- fix/csping-version-bump, see this bundle's hub-manifest.yaml for why.
+version: 1.0.4
+feature: penguintechinc.waddles
+module: core
+provider: builtin
+author: github:penguintechinc
+language: csharp
+artifact: component
+execution_model: wasi-component
+is_default: false
+stages:
+  process:
+    entry: "waddle:bundle/process-stage#transform"
+    consumes:
+      - platform: twitch
+        event_types: ["chat.message"]
+        filters:
+          command_prefix: ["!csping"]
+      - platform: discord
+        event_types: ["chat.message"]
+        filters:
+          command_prefix: ["!csping"]
+    produces: []
+    config: {}
+    spec:
+      required_config: []
+  action:
+    entry: "waddle:bundle/action-stage#dispatch"
+    config: {}
+    spec:
+      required_config: []
+egress: []
+data:
+  tables: []
+limits:
+  timeout_ms: 2000
+  memory_mb: 64
+  egress_rps: 10
+permissions: []
+config_schema: {}
+compatible_with: []
+incompatible_with: []
+platform_compatibility:
+  tested_with: "1.0.1"
+  min_version: "1.0.1"
+  max_version: null

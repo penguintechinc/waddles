@@ -1,6 +1,6 @@
 # Kick Module Documentation
 
-This directory contains comprehensive documentation for the Kick streaming platform integration module (`trigger/receiver/kick_module_flask/`). The Kick Module provides webhook event reception and real-time chat integration via Pusher WebSocket.
+This directory contains comprehensive documentation for the Kick streaming platform integration module (trigger/receiver/kick_module_flask). The Kick Module provides webhook event reception and real-time chat integration via Pusher WebSocket.
 
 ## Quick Navigation
 
@@ -223,11 +223,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md#performance-characteristics) for detailed 
 
 ## Development Workflow
 
-1. **Make changes** in `trigger/receiver/kick_module_flask/`
+1. **Make changes** in trigger/receiver/kick_module_flask
 2. **Run tests**: `pytest tests/ -v`
 3. **Check linting**: `flake8 src/`
-4. **Build Docker image**: `docker build -t kick-module:test .`
-5. **Test locally**: `docker-compose -f docker-compose.test.yml up`
+4. **Build Docker image**: `docker build -f trigger/receiver/kick_module_flask/Dockerfile -t kick-module:test .`
+5. **Test locally**: `docker-compose up trigger-kick` (repo's `docker-compose.yml` — there is no separate test compose file)
 6. **Submit PR** with test results
 
 See [TESTING.md](TESTING.md) for full testing guide.
@@ -286,7 +286,7 @@ Before deploying to production:
 - **Language**: Python 3.12
 - **Framework**: Quart (async)
 - **Port**: 8007 (configurable)
-- **Path**: `trigger/receiver/kick_module_flask/`
+- **Path**: trigger/receiver/kick_module_flask
 - **Version**: v1.0.0
 - **License**: Limited AGPL-3.0 (see LICENSE.md in repo root)
 - **Maintainer**: Penguin Tech Inc

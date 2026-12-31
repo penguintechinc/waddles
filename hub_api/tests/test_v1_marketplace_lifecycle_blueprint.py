@@ -40,32 +40,42 @@ from quart_schema import QuartSchema
 from blueprints.v1.marketplace_lifecycle import marketplace_lifecycle_bp
 from services.errors import ApiError
 from services.marketplace_lifecycle_service import ensure_registered
+from tests.community_ids import install_community_ids, public_id
 from tests.conftest import (
     LIFECYCLE_COMMUNITY_ID,
     LIFECYCLE_OTHER_COMMUNITY_ID,
     OTHER_TENANT_SLUG,
     TENANT_SLUG,
     make_user_token,
+    role_kind_fields,
 )
 
-APP_ID_A = "waddles.bot.shoutout.custom-a"
-APP_ID_B = "waddles.bot.shoutout.custom-b"
+APP_ID_A = "acme.widgets.custom-a"
+APP_ID_B = "acme.widgets.custom-b"
 
 
-def _manifest(app_id: str, *, incompatible_with: list[str] | None = None) -> dict[str, Any]:
-    return {
+def _manifest(
+    app_id: str,
+    *,
+    incompatible_with: list[str] | None = None,
+    provider: str = "builtin",
+    **attribution: Any,
+) -> dict[str, Any]:
+    manifest: dict[str, Any] = {
         "appId": app_id,
         "name": "Custom Shoutout",
         "version": "1.0.0",
         "feature": "waddles.bot.shoutout",
         "module": "bot",
-        "provider": "builtin",
+        "provider": provider,
         "executionModel": "native",
         "isDefault": False,
         "compatibleWith": [],
         "incompatibleWith": incompatible_with or [],
         "platformCompatibility": {"testedWith": "release/v3.0.X"},
     }
+    manifest.update(attribution)
+    return manifest
 
 
 @pytest.fixture(autouse=True)
@@ -87,15 +97,21 @@ def _clear_registry() -> Any:
 def app(lifecycle_db: Any) -> Quart:
     quart_app = Quart(__name__)
     QuartSchema(quart_app)
-    quart_app.register_blueprint(marketplace_lifecycle_bp)
     quart_app.config["dal"] = lifecycle_db.dal
     quart_app.config["async_dal"] = lifecycle_db
+    install_community_ids(quart_app, lifecycle_db.dal)
+    quart_app.register_blueprint(marketplace_lifecycle_bp)
     return quart_app
 
 
 @pytest.fixture
 def client(app: Quart) -> Any:
     return app.test_client()
+
+
+def _cuuid(client: Any, community_id: int = LIFECYCLE_COMMUNITY_ID) -> str:
+    """The public UUID for a seeded community (community routes take it, not the numeric id)."""
+    return public_id(client.app.config["dal"], community_id)
 
 
 def _platform_admin_headers() -> dict[str, str]:
@@ -122,6 +138,200 @@ async def _install(client: Any, app_id: str = APP_ID_A, **kw: Any) -> Any:
     )
 
 
+class TestAttributionMetadata:
+    """`author`/`license`/`source_url`/`alternative_to`/`homepage_url`/`notice`/`category`.
+
+    Round-trips the migration-0026 attribution block through
+    `POST /bundles` -> `app_catalog` -> `GET /bundles`'s `BundleDTO`, and
+    exercises the SPDX-allowlist + https-only-URL shape rules
+    `flask_core.app_manifest.parse_manifest` enforces on whichever fields
+    ARE present. `author`/`license` are never REQUIRED at this endpoint --
+    it is `platform:admin`-gated (not `vendor:onboard`), so it is not the
+    vendor-onboarding path; that mandatory-for-vendors gate is exercised in
+    `hub_api/tests/test_bundle_manifest_v2.py` instead, against the schema
+    the real vendor-upload endpoint (`bundle_version_service.create_version`)
+    actually validates against.
+    """
+
+    async def test_builtin_without_attribution_still_installs(self, client: Any) -> None:
+        """A first-party `builtin` bundle never has to declare the block at all."""
+        response = await _install(client)
+        assert response.status_code == 201
+
+    async def test_thirdparty_provider_without_attribution_still_installs(
+        self, client: Any
+    ) -> None:
+        """`provider: thirdparty` alone (admin-installed) needs no attribution here."""
+        response = await _install(client, provider="thirdparty")
+        assert response.status_code == 201
+
+    async def test_unknown_spdx_license_is_400(self, client: Any) -> None:
+        response = await _install(
+            client, provider="thirdparty", author="Acme Corp", license="Not-A-Real-License"
+        )
+        assert response.status_code == 400
+        body = await response.get_json()
+        assert "unknown_spdx_license" in body["error"]["message"]
+
+    async def test_http_source_url_is_400(self, client: Any) -> None:
+        response = await _install(
+            client,
+            provider="thirdparty",
+            author="Acme Corp",
+            license="MIT",
+            sourceUrl="http://example.com/repo",
+        )
+        assert response.status_code == 400
+        body = await response.get_json()
+        assert "invalid_source_url" in body["error"]["message"]
+
+    async def test_invalid_category_is_400(self, client: Any) -> None:
+        response = await _install(client, category="not-a-real-category")
+        assert response.status_code == 400
+        body = await response.get_json()
+        assert "invalid_category" in body["error"]["message"]
+
+    async def test_vendor_attribution_round_trips_to_catalog_listing(self, client: Any) -> None:
+        response = await _install(
+            client,
+            provider="thirdparty",
+            author="Acme Corp",
+            license="MIT",
+            sourceUrl="https://github.com/acme/waddles-bundle",
+            homepageUrl="https://acme.example.com",
+            alternativeTo=["penguintechinc.waddles.bot-shoutout-builtin"],
+            notice="Portions (c) Acme Corp, under MIT.",
+            category="alternatives",
+        )
+        assert response.status_code == 201
+
+        listing = await client.get(
+            "/api/v1/marketplace/bundles?category=alternatives", headers=_tenant_admin_headers()
+        )
+        assert listing.status_code == 200
+        body = await listing.get_json()
+        bundle = body["bundles"][0]
+        assert bundle["appId"] == APP_ID_A
+        assert bundle["author"] == {
+            "display": "Acme Corp",
+            "githubHandle": None,
+            "profileUrl": None,
+        }
+        assert bundle["license"] == "MIT"
+        assert bundle["licenseReviewRequired"] is False
+        assert bundle["sourceUrl"] == "https://github.com/acme/waddles-bundle"
+        assert bundle["homepageUrl"] == "https://acme.example.com"
+        assert bundle["alternativeTo"] == ["penguintechinc.waddles.bot-shoutout-builtin"]
+        assert bundle["notice"] == "Portions (c) Acme Corp, under MIT."
+        assert bundle["category"] == "alternatives"
+
+    async def test_copyleft_license_flags_review_required_but_installs(self, client: Any) -> None:
+        response = await _install(
+            client,
+            provider="thirdparty",
+            author="Acme Corp",
+            license="GPL-3.0-only",
+        )
+        assert response.status_code == 201
+
+        listing = await client.get("/api/v1/marketplace/bundles", headers=_tenant_admin_headers())
+        body = await listing.get_json()
+        assert body["bundles"][0]["licenseReviewRequired"] is True
+
+    async def test_category_filter_excludes_non_matching_bundles(self, client: Any) -> None:
+        await _install(client, app_id=APP_ID_A, category="alternatives")
+        await _install(client, app_id=APP_ID_B)
+
+        listing = await client.get(
+            "/api/v1/marketplace/bundles?category=alternatives", headers=_tenant_admin_headers()
+        )
+        body = await listing.get_json()
+        assert [b["appId"] for b in body["bundles"]] == [APP_ID_A]
+
+    async def test_github_author_is_returned_with_profile_link(self, client: Any) -> None:
+        for raw in ("@octo-cat", "https://github.com/octo-cat/", "github:octo-cat"):
+            await _install(client, app_id=APP_ID_A, author=raw)
+            listing = await client.get(
+                "/api/v1/marketplace/bundles", headers=_tenant_admin_headers()
+            )
+            bundle = (await listing.get_json())["bundles"][0]
+            assert bundle["author"] == {
+                "display": "octo-cat",
+                "githubHandle": "octo-cat",
+                "profileUrl": "https://github.com/octo-cat",
+            }
+            await client.delete(
+                f"/api/v1/marketplace/bundles/{APP_ID_A}", headers=_platform_admin_headers()
+            )
+
+    @pytest.mark.parametrize(
+        ("author", "code"),
+        [
+            ("<b>x</b>", "author_markup_rejected"),
+            ("https://evil.example/x", "author_invalid_url"),
+            ("github:-bad", "author_invalid_github_handle"),
+            ("emoji \U0001f600", "author_invalid_name"),
+        ],
+    )
+    async def test_invalid_author_is_400_with_code(
+        self, client: Any, author: str, code: str
+    ) -> None:
+        response = await _install(client, author=author)
+        assert response.status_code == 400
+        assert code in (await response.get_json())["error"]["message"]
+
+    async def test_collection_is_listed_filtered_and_counted(self, client: Any) -> None:
+        await _install(
+            client,
+            app_id=APP_ID_A,
+            provider="thirdparty",
+            author="github:Psychoboy",
+            license="MIT",
+            notice="Ported from X under MIT.",
+            collection="superpenguintv",
+        )
+        await _install(client, app_id=APP_ID_B)
+
+        listing = await client.get(
+            "/api/v1/marketplace/bundles?collection=superpenguintv", headers=_tenant_admin_headers()
+        )
+        bundles = (await listing.get_json())["bundles"]
+        assert [b["appId"] for b in bundles] == [APP_ID_A]
+        assert bundles[0]["collection"] == "superpenguintv"
+
+        everything = await client.get(
+            "/api/v1/marketplace/bundles", headers=_tenant_admin_headers()
+        )
+        by_id = {b["appId"]: b["collection"] for b in (await everything.get_json())["bundles"]}
+        assert by_id == {APP_ID_A: "superpenguintv", APP_ID_B: None}
+
+        collections = await client.get(
+            "/api/v1/marketplace/bundles/collections", headers=_tenant_admin_headers()
+        )
+        assert collections.status_code == 200
+        assert (await collections.get_json())["collections"] == [
+            {"collection": "superpenguintv", "count": 1}
+        ]
+
+    @pytest.mark.parametrize(
+        "extra",
+        [{}, {"license": "Apache-2.0", "notice": "n"}, {"license": "MIT"}],
+    )
+    async def test_superpenguintv_collection_requires_mit_and_notice(
+        self, client: Any, extra: dict[str, str]
+    ) -> None:
+        response = await _install(
+            client, provider="thirdparty", collection="superpenguintv", **extra
+        )
+        assert response.status_code == 400
+        assert "collection_attribution_required" in (await response.get_json())["error"]["message"]
+
+    async def test_invalid_collection_slug_is_400(self, client: Any) -> None:
+        response = await _install(client, collection="Not A Slug")
+        assert response.status_code == 400
+        assert "invalid_collection" in (await response.get_json())["error"]["message"]
+
+
 async def _make_available(client: Any, app_id: str = APP_ID_A) -> Any:
     return await client.post(
         f"/api/v1/marketplace/tenant/{TENANT_SLUG}/bundles",
@@ -134,7 +344,7 @@ async def _activate(
     client: Any, app_id: str = APP_ID_A, community_id: int = LIFECYCLE_COMMUNITY_ID
 ) -> Any:
     return await client.post(
-        f"/api/v1/marketplace/community/{community_id}/bundles",
+        f"/api/v1/marketplace/community/{_cuuid(client, community_id)}/bundles",
         headers=_community_admin_headers(),
         json={"appId": app_id},
     )
@@ -192,7 +402,7 @@ class TestInstallUninstall:
 
     async def test_uninstall_unknown_is_404(self, client: Any) -> None:
         response = await client.delete(
-            "/api/v1/marketplace/bundles/waddles.bot.shoutout.nope",
+            "/api/v1/marketplace/bundles/penguintechinc.waddles.bot-shoutout-nope",
             headers=_platform_admin_headers(),
         )
         assert response.status_code == 404
@@ -268,7 +478,7 @@ class TestActivateDeactivate:
         await _make_available(client)
         token = make_user_token(user_id=999, scope="", tenant=TENANT_SLUG)
         response = await client.post(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles",
             headers={"Authorization": f"Bearer {token}"},
             json={"appId": APP_ID_A},
         )
@@ -295,11 +505,11 @@ class TestActivateDeactivate:
             community_id=LIFECYCLE_OTHER_COMMUNITY_ID,
             name="admin",
             base_claims={"scopes": ["community:manage_members"]},
+            **role_kind_fields("admin"),
         )
         dal.community_members.insert(
             community_id=LIFECYCLE_OTHER_COMMUNITY_ID,
             user_id="1",
-            role="admin",
             community_role_id=role_id,
             is_active=True,
         )
@@ -317,7 +527,7 @@ class TestActivateDeactivate:
         assert response.status_code == 201
 
         listing = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles",
             headers=_community_admin_headers(),
         )
         body = await listing.get_json()
@@ -339,13 +549,13 @@ class TestActivateDeactivate:
         await _make_available(client)
         await _activate(client)
         response = await client.delete(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles/{APP_ID_A}",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles/{APP_ID_A}",
             headers=_community_admin_headers(),
         )
         assert response.status_code == 200
 
         listing = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles?enabled=true",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles?enabled=true",
             headers=_community_admin_headers(),
         )
         body = await listing.get_json()
@@ -353,7 +563,7 @@ class TestActivateDeactivate:
 
     async def test_deactivate_unknown_is_404(self, client: Any) -> None:
         response = await client.delete(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles/{APP_ID_A}",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles/{APP_ID_A}",
             headers=_community_admin_headers(),
         )
         assert response.status_code == 404
@@ -414,7 +624,7 @@ class TestListingFiltersAndPagination:
     async def test_list_activated_no_membership_is_403(self, client: Any) -> None:
         token = make_user_token(user_id=999, scope="", tenant=TENANT_SLUG)
         response = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 403
@@ -424,13 +634,13 @@ class TestListingFiltersAndPagination:
         await _make_available(client)
         await _activate(client)
         hit = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles"
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles"
             "?module=bot&feature=waddles.bot.shoutout",
             headers=_community_admin_headers(),
         )
         assert len((await hit.get_json())["bundles"]) == 1
         miss = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles?module=social",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles?module=social",
             headers=_community_admin_headers(),
         )
         assert (await miss.get_json())["bundles"] == []
@@ -469,14 +679,14 @@ class TestUpsertAndRegistryEdgeCases:
         await _make_available(client)
         await _activate(client)
         await client.delete(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles/{APP_ID_A}",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles/{APP_ID_A}",
             headers=_community_admin_headers(),
         )
         response = await _activate(client)
         assert response.status_code == 201
 
         listing = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/bundles",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/bundles",
             headers=_community_admin_headers(),
         )
         body = await listing.get_json()
@@ -531,7 +741,7 @@ class TestEnsureRegisteredDirect:
 
     async def test_unknown_app_id_raises_not_found(self, lifecycle_db: Any) -> None:
         with pytest.raises(ApiError) as exc_info:
-            await ensure_registered(lifecycle_db.dal, "waddles.bot.shoutout.nope")
+            await ensure_registered(lifecycle_db.dal, "penguintechinc.waddles.bot-shoutout-nope")
         assert exc_info.value.status_code == 404
 
 
@@ -553,7 +763,7 @@ class TestResolvedBundlesNoBinding:
             headers=_tenant_admin_headers(),
         )
         response = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/resolved",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/resolved",
             headers=_community_admin_headers(),
         )
         assert response.status_code == 200
@@ -566,7 +776,7 @@ class TestResolvedBundles:
     async def test_resolved_no_membership_is_403(self, client: Any) -> None:
         token = make_user_token(user_id=999, scope="", tenant=TENANT_SLUG)
         response = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/resolved",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/resolved",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 403
@@ -576,7 +786,7 @@ class TestResolvedBundles:
         await _make_available(client)
         await _activate(client)
         response = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/resolved",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/resolved",
             headers=_community_admin_headers(),
         )
         assert response.status_code == 200
@@ -603,7 +813,7 @@ class TestResolvedBundles:
         await _activate(client, APP_ID_A)
 
         response = await client.get(
-            f"/api/v1/marketplace/community/{LIFECYCLE_COMMUNITY_ID}/resolved",
+            f"/api/v1/marketplace/community/{_cuuid(client)}/resolved",
             headers=_community_admin_headers(),
         )
         assert response.status_code == 200
@@ -626,3 +836,7 @@ class TestCrossTenantIsolation:
         assert response.status_code == 200
         body = await response.get_json()
         assert body["bundles"] == []
+
+
+#: Every JSON response read here must carry community ids as UUID strings (conftest guard).
+UUID_COMMUNITY_RESPONSES = True

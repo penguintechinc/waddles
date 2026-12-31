@@ -1,0 +1,16 @@
+# Production overrides (HA sizing, stricter preloaded model posture when PVC is seeded).
+libretranslate:
+  updateModels: false
+  loadOnly: "en,es,fr,de,it,pt,ja,ko,zh,ru,ar,hi,nl,pl,tr,uk,vi"
+  threads: 6
+
+resources:
+  requests:
+    cpu: "1"
+    memory: 2Gi
+  limits:
+    cpu: "4"
+    memory: 6Gi
+
+persistence:
+  size: 15Gi

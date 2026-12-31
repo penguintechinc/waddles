@@ -23,9 +23,22 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from services import community_reputation_service as reputation_svc
+from services import session_service
+from services.audit_events import AuditAction, AuditCategory
+from services.community_authz import community_owner_member
 from services.errors import bad_request, not_found
+from services.platform_account import guard_platform_account
 
-_VALID_ROLES: tuple[str | None, ...] = ("platform-admin", "support", None)
+#: Roles assignable through `PUT /platform/users/{id}/role`. Clearing a role is NOT a role value:
+#: removal is `DELETE /platform/users/{id}` (deactivate), so a null/empty role is never valid.
+VALID_ROLES: tuple[str, ...] = ("platform-admin", "support")
+
+
+async def _require_hub_user(async_dal: Any, dal: Any, user_id: int) -> None:
+    """Raise 404 unless `user_id` is an existing `hub_users` row (never a silent no-op)."""
+    if not await async_dal.count_async(dal.hub_users.id == user_id):
+        raise not_found("User not found")
 
 
 async def list_users(
@@ -85,12 +98,32 @@ async def get_user(async_dal: Any, dal: Any, *, user_id: int) -> dict[str, Any]:
         ),
         dal.community_members.ALL,
         dal.communities.ALL,
-        left=dal.communities.on(dal.community_members.community_id == dal.communities.id),
+        dal.community_roles.name,
+        left=[
+            dal.communities.on(dal.community_members.community_id == dal.communities.id),
+            dal.community_roles.on(
+                dal.community_members.community_role_id == dal.community_roles.id
+            ),
+        ],
     )
     if not memberships:
         raise not_found("User not found")
 
     first = memberships[0].community_members
+    reputation_svc._ensure_reputation_tables(dal)  # noqa: SLF001 - same-package binder
+    scores = dal.bundle_reputation_scores
+    uuids = [m.community_members.user_uuid for m in memberships if m.community_members.user_uuid]
+    score_rows = (
+        await async_dal.select_async(
+            dal(scores.user_uuid.belongs(uuids)),
+            scores.community_id,
+            scores.user_uuid,
+            scores.balance,
+        )
+        if uuids
+        else []
+    )
+    score_by_member = {(r.community_id, r.user_uuid): int(r.balance) for r in score_rows}
     admin_rows = await async_dal.select_async(
         dal(
             (dal.platform_admins.user_id == user_id) & (dal.platform_admins.is_active == True)  # noqa: E712
@@ -107,8 +140,11 @@ async def get_user(async_dal: Any, dal: Any, *, user_id: int) -> dict[str, Any]:
             {
                 "community_id": row.community_members.community_id,
                 "community_name": row.communities.name if row.communities else None,
-                "role": row.community_members.role,
-                "reputation_score": row.community_members.reputation or 0,
+                "role": row.community_roles.name,
+                "reputation_score": score_by_member.get(
+                    (row.community_members.community_id, row.community_members.user_uuid),
+                    reputation_svc.DEFAULT_SCORE,
+                ),
                 "joined_at": row.community_members.joined_at,
                 "last_activity": row.community_members.last_activity,
             }
@@ -117,18 +153,27 @@ async def get_user(async_dal: Any, dal: Any, *, user_id: int) -> dict[str, Any]:
     }
 
 
-async def update_user_role(async_dal: Any, dal: Any, *, user_id: int, role: str | None) -> None:
-    """Update (or clear) a user's platform-admin role -- upsert into `platform_admins`."""
-    if role not in _VALID_ROLES:
-        raise bad_request("Invalid role")
+async def update_user_role(
+    async_dal: Any, dal: Any, *, user_id: int, role: str | None, actor_id: int | None = None
+) -> None:
+    """Set a user's platform-admin role -- upsert into `platform_admins`.
 
-    if role is None:
-        await async_dal.update_async(
-            dal.platform_admins.user_id == user_id,
-            is_active=False,
-            deactivated_at=datetime.now(UTC),
-        )
-        return
+    `role` is required and must be one of `VALID_ROLES` (400 otherwise, never a no-op write); an
+    unknown `hub_users` id is 404; the bootstrap platform account is refused (typed 403) like every
+    other demotion path.
+    """
+    if role not in VALID_ROLES:
+        raise bad_request("Invalid role")
+    await _require_hub_user(async_dal, dal, user_id)
+    await guard_platform_account(
+        async_dal,
+        dal,
+        user_id=user_id,
+        actor_user_id=actor_id,
+        category=AuditCategory.USER,
+        action=AuditAction.USER_UPDATED,
+        operation="demote",
+    )
 
     existing = await async_dal.select_async(dal(dal.platform_admins.user_id == user_id))
     if existing:
@@ -152,7 +197,20 @@ async def update_user_role(async_dal: Any, dal: Any, *, user_id: int, role: str 
 async def deactivate_user(
     async_dal: Any, dal: Any, *, user_id: int, reason: str | None, actor_id: int
 ) -> None:
-    """Deactivate a user across every community + revoke sessions + platform-admin role."""
+    """Deactivate a user across every community + revoke sessions + platform-admin role.
+
+    404 for an unknown `hub_users` id; the bootstrap platform account is refused (typed 403).
+    """
+    await _require_hub_user(async_dal, dal, user_id)
+    await guard_platform_account(
+        async_dal,
+        dal,
+        user_id=user_id,
+        actor_user_id=actor_id,
+        category=AuditCategory.USER,
+        action=AuditAction.USER_UPDATED,
+        operation="deactivate",
+    )
     await async_dal.update_async(
         dal.community_members.user_id == str(user_id),
         is_active=False,
@@ -162,10 +220,8 @@ async def deactivate_user(
         is_active=False,
         deactivated_at=datetime.now(UTC),
     )
-    await async_dal.update_async(
-        dal.hub_sessions.user_id == user_id,
-        is_active=False,
-        revoked_at=datetime.now(UTC),
+    await session_service.revoke_user_sessions(
+        async_dal, dal, user_id=user_id, reason="user_deactivated"
     )
 
 
@@ -177,7 +233,8 @@ async def list_communities(
     limit = min(100, max(1, limit))
     offset = (page - 1) * limit
 
-    query = dal.communities.is_active == is_active
+    # `id > 0` excludes the tenant-wide sentinel community (id 0), incl. the is_active=False path.
+    query = (dal.communities.is_active == is_active) & (dal.communities.id > 0)
     if search:
         query &= dal.communities.name.like(
             f"%{search}%", case_sensitive=False
@@ -200,15 +257,7 @@ async def get_community(async_dal: Any, dal: Any, *, community_id: int) -> dict[
         raise not_found("Community not found")
     community = rows.first()
 
-    owner_rows = await async_dal.select_async(
-        dal(
-            (dal.community_members.community_id == community_id)
-            & (dal.community_members.role == "community-owner")
-            & (dal.community_members.is_active == True)  # noqa: E712
-        ),
-        limitby=(0, 1),
-    )
-    owner = owner_rows.first() if owner_rows else None
+    owner = await community_owner_member(async_dal, dal, community_id=community_id)
 
     module_count = await async_dal.count_async(
         dal.hub_module_installations.community_id == community_id
@@ -279,14 +328,6 @@ async def get_system_health(async_dal: Any, dal: Any) -> tuple[bool, bool]:
     except Exception:  # noqa: BLE001 - any DB failure means "unhealthy", not a 500
         database_ok = False
     return database_ok, database_ok
-
-
-async def get_module_registry(async_dal: Any, dal: Any) -> list[Any]:
-    """List every registered collector module."""
-    rows = await async_dal.select_async(
-        dal(dal.collector_modules.id > 0), orderby=dal.collector_modules.module_name
-    )
-    return list(rows)
 
 
 async def get_audit_log(

@@ -8,11 +8,9 @@ handler forwards a GET request to the standalone `analytics-core` service
 axios wrapper, then relays (or lightly reshapes -- see
 `services/analytics_service.py::platform_overview`) its JSON response
 back. This module is the 1:1 async port of `admin/hub_module/backend/src/
-services/analyticsService.js`, following the same shape as
-`services/event_calendar_proxy.py`'s `EventCalendarProxyClient` (the
-Event module's own proxy-to-a-standalone-service port).
+services/analyticsService.js`, an opaque
+proxy-to-a-standalone-service client.
 
-Unlike `EventCalendarProxyClient` (one opaque `X-User-Context` JSON blob),
 `analytics-core` expects two flat headers per its own `blueprints/
 user_bp.py` module docstring ("Expects X-Caller-User-ID, X-Caller-Role,
 X-Service-Key headers from hub"), matching `analyticsService.js::
@@ -22,22 +20,27 @@ docstring ("Requires X-Service-Key header ... No PII in responses").
 
 Because there is no owned data model here (the response shape is
 whatever `analytics-core` returns, not a hub-api ORM row),
-`ProxyResult.body` is intentionally `Any` -- same rationale as
-`event_calendar_proxy.py`'s own module docstring: security.md's Output
+`ProxyResult.body` is intentionally `Any` -- security.md's Output
 Validation rule guards against over-serializing an OWNED row, not an
 opaque reverse-proxy body that was never hub-api's row to begin with.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from flask_core.internal_tls import InternalTlsPolicy, PooledClient
 
-#: Mirrors `config/index.js`'s `analyticsCore` -> `ANALYTICS_CORE_API_URL` env var + default.
-_DEFAULT_BASE_URL = "http://analytics-core:8040"
+logger = logging.getLogger(__name__)
+
+#: `ANALYTICS_CORE_API_URL` env var. No default: the legacy analytics-core service was deleted, so
+#: an unset URL fails LOUD with a typed 503 (`service_unavailable`) instead of dialing a dead host.
+_DEFAULT_BASE_URL = ""
+SERVICE_NAME = "analytics-core"
 #: Mirrors `analyticsService.js`'s axios client `timeout: 10000` (milliseconds).
 _DEFAULT_TIMEOUT_MS = 10000
 #: Mirrors `config/index.js`'s `serviceApiKey` -> `SERVICE_API_KEY` env var.
@@ -68,16 +71,17 @@ class ProxyResult:
     """Outcome of a proxied call -- either a relayed success or a masked failure.
 
     `ok=False` covers every downstream non-2xx response AND transport
-    failure (timeout/connection error) identically -- matching
-    `analyticsService.js`'s axios calls, which throw in both cases and let
-    `errorHandler.js` collapse them to the same envelope (see
-    `blueprints/v1/analytics.py`'s module docstring, "Known inherited
-    behavior").
+    failure (timeout/connection error). `transport_error` distinguishes the
+    latter (no HTTP response) so `analytics_service._upstream_error` can map
+    transport failures, upstream 5xx, and 401/403/other 4xx -> 502 while
+    re-wrapping client-meaningful 4xx {400,404,409,422,429} (gh-894).
     """
 
     ok: bool
     status_code: int
     body: Any
+    #: True when no HTTP response was received (connect error / timeout).
+    transport_error: bool = False
 
 
 class AnalyticsCoreProxyClient:
@@ -93,6 +97,9 @@ class AnalyticsCoreProxyClient:
     def __init__(self, config: AnalyticsProxyConfig | None = None) -> None:
         """Build the client; `config` defaults to `AnalyticsProxyConfig.from_env()`."""
         self._config = config or AnalyticsProxyConfig.from_env()
+        # One pooled HTTP/2 client per loop (TLS+CA per INTERNAL_* policy) -- never a
+        # per-request client, which would pay a TLS handshake on every call.
+        self._pool = PooledClient(timeout_s=self._config.timeout_seconds)
 
     async def get(
         self,
@@ -103,6 +110,15 @@ class AnalyticsCoreProxyClient:
         caller_role: str | None = None,
     ) -> ProxyResult:
         """Forward `GET path` to `analytics-core`, relaying its JSON response."""
+        if not self._config.base_url:
+            logger.error(
+                "analytics_proxy_service_unavailable service=%s path=%s", SERVICE_NAME, path
+            )
+            return ProxyResult(
+                ok=False,
+                status_code=503,
+                body={"error": "service_unavailable", "service": SERVICE_NAME},
+            )
         url = f"{self._config.base_url}{path}"
         headers = {
             "Content-Type": "application/json",
@@ -112,13 +128,18 @@ class AnalyticsCoreProxyClient:
             headers["X-Caller-User-ID"] = str(caller_user_id)
             headers["X-Caller-Role"] = caller_role or "user"
         try:
-            async with httpx.AsyncClient(timeout=self._config.timeout_seconds) as client:
-                response = await client.get(url, params=query, headers=headers)
-        except httpx.HTTPError:
+            InternalTlsPolicy.from_env().check_url(url)
+            response = await self._pool.get().get(url, params=query, headers=headers)
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "analytics_proxy_transport_error path=%s error_type=%s",
+                path,
+                type(exc).__name__,
+            )
             # Network failure / timeout -- axios's rejected-promise branch,
             # collapsed the same way errorHandler.js does (see module
             # docstring): no downstream status code to relay.
-            return ProxyResult(ok=False, status_code=502, body=None)
+            return ProxyResult(ok=False, status_code=502, body=None, transport_error=True)
 
         try:
             data: Any = response.json()

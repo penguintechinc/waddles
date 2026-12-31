@@ -22,7 +22,17 @@ from .platform_version import get_platform_version, platform_version_compatible
 # to release/v3.0.X).
 __version__ = get_platform_version()
 
-from .database import AsyncDAL, init_database
+from .database import AsyncDAL, db_operation, init_database, install_db_resilience
+from .db_errors import describe_db_error, is_db_driver_error, log_db_error
+from .bundle_runtime import (
+    BundleContext,
+    BundleRuntimeError,
+    bundle_context,
+    get_bundle_context,
+    get_bundle_dal,
+    reset_bundle_dal_for_tests,
+    set_bundle_dal,
+)
 from .auth import (
     setup_auth,
     OAuthProvider,
@@ -31,7 +41,6 @@ from .auth import (
     verify_service_key,
     setup_default_roles,
     DEFAULT_TENANT_SLUG,
-    TENANT_CLAIM_MIGRATION_CUTOFF,
     SCOPE_BUNDLES,
 )
 from .tenancy import (
@@ -46,6 +55,17 @@ from .authz import (
     require_scope,
     has_required_scopes,
 )
+from .community_access import (
+    CallerIdentityError,
+    CommunityAccessError,
+    DEFAULT_ADMIN_METHODS,
+    bind_shared_read_tables as bind_community_read_tables,
+    decode_caller_user_id,
+    install_community_scoped_auth,
+    require_admin as require_community_admin,
+    require_member as require_community_member,
+)
+from .reputation_tiers import REPUTATION_TIERS, reputation_tier
 from .datamodels import (
     CommandRequest,
     CommandResult,
@@ -55,6 +75,14 @@ from .datamodels import (
     ModuleResponse
 )
 from .logging_config import setup_aaa_logging, get_logger
+from .safe_logging import (
+    SafeExcInfo,
+    classify_exc,
+    describe_exc,
+    frames_only,
+    log_exc_safe,
+    url_host,
+)
 from .feature_flags import feature_enabled
 from .api_utils import (
     success_response,
@@ -67,8 +95,26 @@ from .api_utils import (
 )
 from .cache import CacheManager, create_cache_manager
 from .rate_limiter import RateLimiter, RateLimitExceeded, create_rate_limiter
+from .http_rate_limit import (
+    DEFAULT_EXEMPT_PATHS,
+    RATE_LIMITER_CONFIG_KEY,
+    install_rate_limiting,
+)
 from .message_queue import MessageQueue, Message, create_message_queue
-from .stream_pipeline import StreamPipeline, StreamEvent, create_stream_pipeline
+from .stream_pipeline import (
+    StreamPipeline,
+    StreamEvent,
+    create_stream_pipeline,
+    PlatformEvent,
+    StageEnvelope,
+    EnvelopeError,
+    PROCESS_TARGET_APP_ID_KEY,
+    Trace,
+    Binding,
+    ENVELOPE_SCHEMA_VERSION,
+    LEGACY_ENVELOPE_SCHEMA_VERSION,
+    TENANT_WIDE_COMMUNITY_ID,
+)
 from .circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerError,
@@ -85,12 +131,6 @@ from .read_replica import (
     ReplicaMetrics,
     ReplicaStatus,
     create_read_replica_manager
-)
-from .tracing import (
-    TracingManager,
-    create_tracing_manager,
-    init_tracing,
-    get_tracing_manager
 )
 from .correlation import (
     CorrelationIDManager,
@@ -129,6 +169,7 @@ from .validation import (
     validator,
     ValidationError
 )
+from .validation_errors import describe_validation_errors
 from .sanitization import (
     sanitize_html,
     sanitize_input,
@@ -159,6 +200,27 @@ from .workload_identity import (
     PeerNotAuthorized,
     EmptyTrustBundle,
     NoDefaultSvid,
+    is_production,
+)
+from .secrets import (
+    require_secret_key,
+    InsecureSecretError,
+    KNOWN_PLACEHOLDER_SECRETS,
+)
+from .grpc_tls import (
+    GrpcTlsConfigError,
+    server_credentials as grpc_server_credentials,
+    channel_credentials as grpc_channel_credentials,
+    bind_secure_port as grpc_bind_secure_port,
+    secure_channel as grpc_secure_channel,
+    default_server_options as grpc_default_server_options,
+    DEFAULT_MAX_MESSAGE_BYTES as GRPC_DEFAULT_MAX_MESSAGE_BYTES,
+)
+from .security_headers import (
+    install_security_headers,
+    SecurityHeadersConfig,
+    DEFAULT_CSP,
+    OVERLAY_CSP,
 )
 
 __all__ = [
@@ -167,7 +229,21 @@ __all__ = [
     "platform_version_compatible",
     # Database
     "AsyncDAL",
+    "db_operation",
     "init_database",
+    "install_db_resilience",
+    # Redaction-safe DB error logging (never logs driver messages / bound values)
+    "describe_db_error",
+    "is_db_driver_error",
+    "log_db_error",
+    # Bundle runtime (DAL + tenant/community context for stateful App Bundles)
+    "BundleContext",
+    "BundleRuntimeError",
+    "bundle_context",
+    "get_bundle_context",
+    "get_bundle_dal",
+    "reset_bundle_dal_for_tests",
+    "set_bundle_dal",
     # Auth
     "setup_auth",
     "OAuthProvider",
@@ -176,7 +252,6 @@ __all__ = [
     "verify_service_key",
     "setup_default_roles",
     "DEFAULT_TENANT_SLUG",
-    "TENANT_CLAIM_MIGRATION_CUTOFF",
     "SCOPE_BUNDLES",
     # Tenancy
     "TenantContext",
@@ -188,6 +263,17 @@ __all__ = [
     # Scope Enforcement (HTTP layer)
     "require_scope",
     "has_required_scopes",
+    # Community-scoped authorization (BOLA/IDOR fix for community_id)
+    "CallerIdentityError",
+    "CommunityAccessError",
+    "DEFAULT_ADMIN_METHODS",
+    "bind_community_read_tables",
+    "REPUTATION_TIERS",
+    "reputation_tier",
+    "decode_caller_user_id",
+    "install_community_scoped_auth",
+    "require_community_admin",
+    "require_community_member",
     # Datamodels
     "CommandRequest",
     "CommandResult",
@@ -198,6 +284,13 @@ __all__ = [
     # Logging
     "setup_aaa_logging",
     "get_logger",
+    # Redaction-safe exception logging (type + code + category, never the message)
+    "SafeExcInfo",
+    "classify_exc",
+    "describe_exc",
+    "frames_only",
+    "log_exc_safe",
+    "url_host",
     # Feature Flags
     "feature_enabled",
     # API Utils
@@ -216,6 +309,9 @@ __all__ = [
     "RateLimiter",
     "RateLimitExceeded",
     "create_rate_limiter",
+    "DEFAULT_EXEMPT_PATHS",
+    "RATE_LIMITER_CONFIG_KEY",
+    "install_rate_limiting",
     # Message Queue
     "MessageQueue",
     "Message",
@@ -224,6 +320,16 @@ __all__ = [
     "StreamPipeline",
     "StreamEvent",
     "create_stream_pipeline",
+    # Frozen typed stage-to-stage pipeline contract
+    "PlatformEvent",
+    "StageEnvelope",
+    "EnvelopeError",
+    "PROCESS_TARGET_APP_ID_KEY",
+    "Trace",
+    "Binding",
+    "ENVELOPE_SCHEMA_VERSION",
+    "LEGACY_ENVELOPE_SCHEMA_VERSION",
+    "TENANT_WIDE_COMMUNITY_ID",
     # Circuit Breaker & Resilience
     "CircuitBreaker",
     "CircuitBreakerError",
@@ -241,11 +347,7 @@ __all__ = [
     "ReplicaMetrics",
     "ReplicaStatus",
     "create_read_replica_manager",
-    # Tracing & Observability
-    "TracingManager",
-    "create_tracing_manager",
-    "init_tracing",
-    "get_tracing_manager",
+    # Observability (tracing is configured by each service from OTEL_* env; see hub_api/telemetry.py)
     # Correlation IDs
     "CorrelationIDManager",
     "CorrelationIDFilter",
@@ -266,6 +368,7 @@ __all__ = [
     "validate_query",
     "validate_form",
     "validate_data",
+    "describe_validation_errors",
     "PaginationParams",
     "CommunityIdRequired",
     "UsernameRequired",
@@ -309,4 +412,22 @@ __all__ = [
     "PeerNotAuthorized",
     "EmptyTrustBundle",
     "NoDefaultSvid",
+    "is_production",
+    # Fail-closed secret loading (C1)
+    "require_secret_key",
+    "InsecureSecretError",
+    "KNOWN_PLACEHOLDER_SECRETS",
+    # gRPC transport TLS (A02)
+    "GrpcTlsConfigError",
+    "grpc_server_credentials",
+    "grpc_channel_credentials",
+    "grpc_bind_secure_port",
+    "grpc_secure_channel",
+    "grpc_default_server_options",
+    "GRPC_DEFAULT_MAX_MESSAGE_BYTES",
+    # Security headers (A05 hardening)
+    "install_security_headers",
+    "SecurityHeadersConfig",
+    "DEFAULT_CSP",
+    "OVERLAY_CSP",
 ]

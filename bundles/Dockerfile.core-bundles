@@ -1,0 +1,599 @@
+# core-bundle-seeder -- builds the first-party penguintechinc.waddles.* example bundles to real WASI 0.2
+# components, then packages them + their hub-api manifests + bundles/core-bundles.yaml into the
+# hub-api runtime, with hub_api/cli/seed_core_bundles.py as the entrypoint.
+#
+# Multi-stage, rootless. Build (context = repo root; needs wit/, sdk/, bundles/, hub_api/):
+#   docker build -f bundles/Dockerfile.core-bundles -t localhost:32000/waddlebot/core-bundle-seeder:alpha-<epoch> .
+#
+# Toolchain versions match this repo's own proven CI recipe verbatim
+# (.github/workflows/rust-waddle-sdk-rs.yml's example-bundle-component job,
+# .github/workflows/python-waddle-sdk.yml) -- cargo-component 0.21.1, wasm-tools 1.259.0, Rust
+# 1.97.1, componentize-py==0.25.1. penguintechinc.waddles.csping's csharp-bundle-builder stage
+# mirrors bundles/csharp/csping/Dockerfile's own pinned toolchain (.NET SDK 10.0.401,
+# componentize-dotnet 0.8.0-preview00011, NativeAOT-LLVM 10.0.0-rc.1.26306.1).
+
+# ---------------------------------------------------------------------------
+# Stage 1a: rust-bundle-base -- toolchain + cargo-component + wasm-tools + wit/ + sdk + the
+# reproducible-build ENV pins, shared by every per-bundle stage below.
+#
+# Stage 1b (one `bundle-<name>` stage per Rust bundle, each FROM this base): a bundle's source
+# change rebuilds ONLY that bundle's stage plus the final assembly, instead of every bundle after
+# it in one serial chain. Toolchain/base/wit/sdk changes still rebuild all of them (correct).
+# Each stage keeps the original WORKDIR (/repo/bundles/rust/<name>), env, and
+# `cargo component build ... --locked`, so artifacts are built exactly as before.
+# ---------------------------------------------------------------------------
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS rust-bundle-base
+
+# build-essential -- required to build `ring` (rustls's crypto provider), same as
+# core/bundle_executor/Dockerfile.rust's own builder stage.
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        build-essential=12.9 ca-certificates=20250419~deb12u2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Both targets, matching bundles/rust/ping/rust-toolchain.toml's own `targets` list exactly --
+# if the toolchain file requests a target this explicit install doesn't already have, rustup's
+# proxy shim auto-installs it ON DEMAND the first time `cargo`/`cargo component` runs (observed
+# directly: `cargo component build` below failed reaching static.rust-lang.org for the
+# wasm32-wasip1 manifest when only wasm32-wasip2 was pre-installed here). An implicit,
+# unpinned, network-timed install is itself a nondeterminism/reliability source this Dockerfile
+# otherwise goes out of its way to eliminate -- pre-installing both closes it.
+RUN rustup toolchain install 1.97.1 --target wasm32-wasip2 --target wasm32-wasip1 --component rustfmt,clippy \
+    && rustup default 1.97.1
+
+# cargo-component/wasm-tools have no taiki-e/install-action binstall entry proven for this
+# toolchain (see the CI workflow's own comment) -- installed from source at the exact pinned
+# versions, --locked for full transitive-dependency pinning.
+RUN cargo install cargo-component --version 0.21.1 --locked \
+    && cargo install wasm-tools --version 1.259.0 --locked
+
+WORKDIR /repo
+COPY wit wit
+COPY sdk/waddle-sdk-rs sdk/waddle-sdk-rs
+
+# Reproducible-build pins -- proven byte-identical sha256 across two independent
+# `--no-cache` builds (scripts/verify-core-bundles-reproducible.sh / `make
+# verify-core-bundles-reproducible`, also run in CI on any change under this path -- see
+# .github/workflows/core-bundles-reproducible.yml). Every
+# knob below closes one specific nondeterminism source; `--locked` (already on the
+# `cargo install`/`cargo component build` invocations above/below) plus the pinned
+# `rust:1.97-slim-bookworm` digest and pinned cargo-component/wasm-tools versions handle
+# toolchain/dependency-resolution determinism -- these env vars handle CODEGEN
+# determinism, which `--locked` alone does not touch:
+#   - SOURCE_DATE_EPOCH: fixes any timestamp rustc/LLVM would otherwise embed (e.g. in
+#     debug info) to a constant instead of `date +%s` at build time.
+#   - CARGO_INCREMENTAL=0: the incremental compilation cache is itself a
+#     nondeterminism source (its on-disk layout is an optimization, not a spec) and
+#     must never influence a from-scratch release build.
+#   - RUSTFLAGS --remap-path-prefix (x2): erases this stage's absolute build path
+#     (`/repo`, otherwise baked into `panic!()`/`debug_assert!()` location strings
+#     even in a release cdylib) AND the crates.io registry source checkout path
+#     (`$CARGO_HOME/registry/src/<index-hash>/...` -- the `<index-hash>` segment is
+#     derived from the registry URL so it's already stable across hosts, but the
+#     leading `$CARGO_HOME` prefix is not guaranteed to match between build
+#     environments) so neither leaks into the component binary.
+#   - -C codegen-units=1: parallel codegen units are LLVM's own documented source of
+#     nondeterministic instruction/section ordering; forcing a single unit removes it.
+#   - -C strip=symbols: drops the debug/symbol tables `wasm-tools` would otherwise
+#     carry through verbatim (which can themselves embed compiler-version/path
+#     metadata beyond what remap-path-prefix reaches).
+#   - TZ/LC_ALL: defensive -- nothing in this build should read wall-clock time or
+#     locale-dependent formatting, but pinning both means a future dependency
+#     addition can't silently regress this without CI's reproducibility check catching it.
+ENV SOURCE_DATE_EPOCH=1704067200 \
+    CARGO_INCREMENTAL=0 \
+    RUSTFLAGS="--remap-path-prefix=/repo=/build --remap-path-prefix=${CARGO_HOME}/registry/src=/cargo/registry/src -C codegen-units=1 -C strip=symbols" \
+    TZ=UTC \
+    LC_ALL=C.UTF-8
+
+# --- ping
+# penguintechinc.waddles.ping (Rust) -> WASI 0.2 component; the reproducible-build pins in
+# rust-bundle-base are proven byte-identical for this artifact by core-bundles-reproducible.yml.
+FROM rust-bundle-base AS bundle-ping
+COPY bundles/rust/ping /repo/bundles/rust/ping
+WORKDIR /repo/bundles/rust/ping
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- reputation
+# penguintechinc.waddles.reputation (bundle-MCP-tools P5, `kind: service`, world stage-tools):
+# same toolchain and the SAME reproducible-build ENV pins as ping above (they are stage-level
+# ENV, inherited by this RUN). Its own manifest dir; ping's artifact above is unaffected.
+FROM rust-bundle-base AS bundle-reputation
+COPY bundles/rust/reputation /repo/bundles/rust/reputation
+WORKDIR /repo/bundles/rust/reputation
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- ai
+# AI service (catalog `ai`, `kind: service`, world stage-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-ai
+COPY bundles/rust/ai /repo/bundles/rust/ai
+WORKDIR /repo/bundles/rust/ai
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- economy
+# Community economy service uses the tool-provider world and the same pinned builder.
+FROM rust-bundle-base AS bundle-economy
+COPY bundles/rust/economy /repo/bundles/rust/economy
+WORKDIR /repo/bundles/rust/economy
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- dj
+# DJ app bundle (`stage-next-tools` world): same pinned builder.
+FROM rust-bundle-base AS bundle-dj
+COPY bundles/rust/dj /repo/bundles/rust/dj
+WORKDIR /repo/bundles/rust/dj
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- twitch-clips
+# Twitch clips APP bundle (world stage-next-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-twitch-clips
+COPY bundles/rust/twitch-clips /repo/bundles/rust/twitch-clips
+WORKDIR /repo/bundles/rust/twitch-clips
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- twitch
+# Twitch platform connector (P6b, `kind: service`, world connector-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-twitch
+COPY bundles/rust/twitch /repo/bundles/rust/twitch
+WORKDIR /repo/bundles/rust/twitch
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- music-soundcloud
+# SoundCloud music service (`kind: service`, world stage-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-music-soundcloud
+COPY bundles/rust/music-soundcloud /repo/bundles/rust/music-soundcloud
+WORKDIR /repo/bundles/rust/music-soundcloud
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- discord
+# Discord platform connector (P6b, `kind: service`, world connector-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-discord
+COPY bundles/rust/discord /repo/bundles/rust/discord
+WORKDIR /repo/bundles/rust/discord
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- youtube
+# Youtube platform connector (P6b, `kind: service`, world connector-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-youtube
+COPY bundles/rust/youtube /repo/bundles/rust/youtube
+WORKDIR /repo/bundles/rust/youtube
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- kick
+# Kick platform service bundle (`kind: service`, world connector-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-kick
+COPY bundles/rust/kick /repo/bundles/rust/kick
+WORKDIR /repo/bundles/rust/kick
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- stream-alerts
+# stream-alerts app (stage-next-tools world): same pinned builder.
+FROM rust-bundle-base AS bundle-stream-alerts
+COPY bundles/rust/stream-alerts /repo/bundles/rust/stream-alerts
+WORKDIR /repo/bundles/rust/stream-alerts
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- galactic-avatars
+# galactic-avatars app (stage-next-tools world): same pinned builder.
+FROM rust-bundle-base AS bundle-galactic-avatars
+COPY bundles/rust/galactic-avatars /repo/bundles/rust/galactic-avatars
+WORKDIR /repo/bundles/rust/galactic-avatars
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- live-now
+# live-now app (stage-next-tools world): same pinned builder.
+FROM rust-bundle-base AS bundle-live-now
+COPY bundles/rust/live-now /repo/bundles/rust/live-now
+WORKDIR /repo/bundles/rust/live-now
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- spectrum
+# RSI Spectrum platform connector (#486, `kind: service`, world connector, inbound-only): same pinned builder.
+FROM rust-bundle-base AS bundle-spectrum
+COPY bundles/rust/spectrum /repo/bundles/rust/spectrum
+WORKDIR /repo/bundles/rust/spectrum
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- wix
+# Wix webhook connector (`kind: service`, inbound-only, world connector-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-wix
+COPY bundles/rust/wix /repo/bundles/rust/wix
+WORKDIR /repo/bundles/rust/wix
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- webrtc
+# WebRTC service + rooms app: both build against wit/waddle-bundle (webrtc.wit adds the
+# `webrtc` capability + `stage-tools-webrtc` world); rooms needs `sdk/waddle-sdk-rs` only
+# transitively (webrtc), already copied above.
+FROM rust-bundle-base AS bundle-webrtc
+COPY bundles/rust/webrtc /repo/bundles/rust/webrtc
+WORKDIR /repo/bundles/rust/webrtc
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- translate-service
+# Translation service (`kind: service`, world stage-tools-translate): LibreTranslate +
+# GoogleTrans + paid Google Cloud Translate + opt-in TranslateGemma reconciliation.
+FROM rust-bundle-base AS bundle-translate-service
+COPY bundles/rust/translate-service /repo/bundles/rust/translate-service
+WORKDIR /repo/bundles/rust/translate-service
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- rooms
+FROM rust-bundle-base AS bundle-rooms
+# rooms compiles webrtc's access policy in place via `#[path = "../../webrtc/src/grants.rs"]`
+# (src/lib.rs); grants.rs's include_str! of contract/grants.json is #[cfg(test)]-only.
+# Gate: `make check-bundle-docker-context`.
+COPY bundles/rust/webrtc/src/grants.rs /repo/bundles/rust/webrtc/src/grants.rs
+COPY bundles/rust/rooms /repo/bundles/rust/rooms
+WORKDIR /repo/bundles/rust/rooms
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- music-youtube
+# Music YouTube service (`kind: service`, world stage-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-music-youtube
+COPY bundles/rust/music-youtube /repo/bundles/rust/music-youtube
+WORKDIR /repo/bundles/rust/music-youtube
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- music-requests
+# Music requests service (`kind: service`, world stage-tools): the per-community request queue.
+FROM rust-bundle-base AS bundle-music-requests
+COPY bundles/rust/music-requests /repo/bundles/rust/music-requests
+WORKDIR /repo/bundles/rust/music-requests
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- gameserver
+# Game-server tooling: `gameserver` SERVICE (world stage-tools) + `game-servers` APP (world stage-next-tools).
+FROM rust-bundle-base AS bundle-gameserver
+COPY bundles/rust/gameserver /repo/bundles/rust/gameserver
+WORKDIR /repo/bundles/rust/gameserver
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- game-servers
+FROM rust-bundle-base AS bundle-game-servers
+COPY bundles/rust/game-servers /repo/bundles/rust/game-servers
+WORKDIR /repo/bundles/rust/game-servers
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- ai-teammates
+# AI Teammates app bundle (`stage-next-tools` world): same pinned builder.
+FROM rust-bundle-base AS bundle-ai-teammates
+COPY bundles/rust/ai-teammates /repo/bundles/rust/ai-teammates
+WORKDIR /repo/bundles/rust/ai-teammates
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- calendar
+# Calendar app bundle (`kind: app`, world stage-next-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-calendar
+COPY bundles/rust/calendar /repo/bundles/rust/calendar
+WORKDIR /repo/bundles/rust/calendar
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- music-spotify
+# Spotify music service (`kind: service`, world stage-tools): same pinned builder.
+FROM rust-bundle-base AS bundle-music-spotify
+COPY bundles/rust/music-spotify /repo/bundles/rust/music-spotify
+WORKDIR /repo/bundles/rust/music-spotify
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- reputation-accrual
+# Reputation accrual app (`kind: app`, world stage-next-tools): same pinned builder. Absent
+# before, so the seeder hit FileNotFoundError on /core-bundles/reputation-accrual.manifest.yaml
+# (tests/test_core_bundles_image_inputs.py fails any catalog row with no image inputs).
+FROM rust-bundle-base AS bundle-reputation-accrual
+COPY bundles/rust/reputation-accrual /repo/bundles/rust/reputation-accrual
+WORKDIR /repo/bundles/rust/reputation-accrual
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# --- kms-cfssl, kms-aws, kms-azure, kms-gcp (#1565)
+FROM rust-bundle-base AS bundle-kms-cfssl
+COPY bundles/rust/kms-cfssl /repo/bundles/rust/kms-cfssl
+WORKDIR /repo/bundles/rust/kms-cfssl
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-aws
+COPY bundles/rust/kms-aws /repo/bundles/rust/kms-aws
+WORKDIR /repo/bundles/rust/kms-aws
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-azure
+COPY bundles/rust/kms-azure /repo/bundles/rust/kms-azure
+WORKDIR /repo/bundles/rust/kms-azure
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+FROM rust-bundle-base AS bundle-kms-gcp
+COPY bundles/rust/kms-gcp /repo/bundles/rust/kms-gcp
+WORKDIR /repo/bundles/rust/kms-gcp
+RUN cargo component build --release --target wasm32-wasip2 --locked
+
+# ---------------------------------------------------------------------------
+# Stage 2: every `language: python` entry in bundles/core-bundles.yaml -> WASI 0.2
+# components, driven ENTIRELY by the catalog (bundles/build_python_bundles.py).
+#
+# Replaces the former per-bundle `COPY bundles/python/<name>/src` + `RUN componentize-py`
+# stanzas (one pair per bundle, hand-added by every bundle PR -- the recurring conflict
+# surface this genericization removes). Adding a new first-party Python bundle now needs
+# ONLY a new bundles/core-bundles.yaml entry (with its own `source_dir`) plus the bundle's
+# own `bundles/python/<name>/` directory -- no Dockerfile edit, ever.
+#
+# `COPY bundles/python bundles/python` below is intentionally the WHOLE tree, not a
+# per-bundle path, so a brand-new `bundles/python/<name>/` directory is picked up with zero
+# Dockerfile changes; build_python_bundles.py then reads bundles/core-bundles.yaml itself to
+# decide which `<name>/src` + `<name>/hub-manifest.yaml` to actually componentize. Same base
+# image, componentize-py version, and reproducible-build env pins as the two stages this
+# replaces (python-bundle-builder for pyping, python-batch1-builder for the eightball/
+# roll/lurk/count/command batch) -- see their original per-variable rationale below,
+# unchanged; each bundle still gets its own `-p` source dir and its own `componentize-py
+# componentize` invocation (now issued by the script, not hand-written per bundle), so every
+# .wasm output is the same fully-independent artifact it always was.
+# ---------------------------------------------------------------------------
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python-bundles-builder
+
+COPY bundles/python-builder/requirements.txt /tmp/python-builder-requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r /tmp/python-builder-requirements.txt && \
+    rm -f /tmp/python-builder-requirements.txt
+
+WORKDIR /repo
+COPY wit wit
+COPY sdk/waddle-sdk/src sdk/waddle-sdk/src
+COPY bundles/python bundles/python
+COPY bundles/core-bundles.yaml bundles/core-bundles.yaml
+COPY bundles/build_python_bundles.py bundles/build_python_bundles.py
+# waddle_sdk._component_entry -- the shared SDK entry module every Python bundle points
+# componentize-py at (PR #382, fix/python-sdk-two-export-entry, merged into release/v3.0.X);
+# supersedes each bundle's own now-deleted _wit_app.py stand-in. Each bundle's own
+# src/_entry_wiring.py (added by that same merge) supplies the static bundle_transform/
+# bundle_dispatch wiring _component_entry.py expects from the bundle's own source directory.
+#
+# Reproducible-build pins (same proof requirement as the rust bundle stages above --
+# scripts/verify-core-bundles-reproducible.sh / `make verify-core-bundles-reproducible`;
+# penguintechinc.waddles.pyping and the batch bundles remain intentionally EXCLUDED from that
+# gate, see that script's own header comment). componentize-py wizens a real CPython
+# interpreter (imports every bundled module, then snapshots its post-import state into the
+# component's linear memory), so unlike a plain compiler invocation, ambient Python
+# hashing/locale/clock state is directly bakeable into the emitted component bytes:
+#   - PYTHONHASHSEED=0: str/bytes hashing is randomized per-process by default (PYTHONHASHSEED
+#     unset picks a random seed at interpreter start) -- that seed drives internal dict/set
+#     bucket layout, which the wizened snapshot's iteration order (module __dict__ enumeration,
+#     any set-backed structure componentize-py or CPython's own import machinery touches) can
+#     expose as differently-ordered bytes across two otherwise-identical runs.
+#   - PYTHONDONTWRITEBYTECODE=1: stops CPython writing __pycache__/*.pyc siblings during the
+#     import pass; componentize-py bundles compiled code objects directly (not .pyc files), but
+#     a stray .pyc header embeds its source mtime, so this only matters if a future change reads
+#     bytecode back from disk instead of recompiling in-memory -- defensive, zero cost either way.
+#   - SOURCE_DATE_EPOCH: same constant as the Rust stage -- fixes any wall-clock timestamp a
+#     dependency's import-time code might otherwise embed (e.g. a `datetime.now()` default
+#     baked into a class attribute at import).
+#   - TZ/LC_ALL: defensive, mirrors the Rust stage's own rationale -- nothing here should read
+#     wall-clock/locale state, but pinning both means a future dependency addition can't
+#     silently regress this without CI's reproducibility check catching it.
+ENV PYTHONHASHSEED=0 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    SOURCE_DATE_EPOCH=1704067200 \
+    TZ=UTC \
+    LC_ALL=C.UTF-8
+RUN python3 bundles/build_python_bundles.py
+
+# ---------------------------------------------------------------------------
+# Stage 3: penguintechinc.waddles.csping (C#) -> WASI 0.2 component
+#
+# Mirrors bundles/csharp/csping/Dockerfile verbatim (same pinned base, same WASI SDK pin,
+# same rootless builder user) -- that file is this bundle's own standalone build, documented
+# in full there; only the COPY sources differ (repo-root context here vs. that Dockerfile's
+# own COPY of wit/ + bundles/csharp/csping relative to repo root, already identical paths).
+#
+# Reproducibility: UNLIKE the rust bundle stages above, this stage is NOT covered by
+# scripts/verify-core-bundles-reproducible.sh's byte-identity gate. componentize-dotnet's
+# NativeAOT-LLVM pipeline (clang/LLVM codegen, not rustc) has not been proven byte-identical
+# across two independent --no-cache builds -- SOURCE_DATE_EPOCH/TZ/LC_ALL are pinned below
+# defensively (same rationale as the other two stages), but that alone does not establish
+# reproducibility for an AOT/LLVM toolchain (parallel codegen ordering, embedded build paths
+# in NativeAOT metadata, etc. are unverified here). Treat this stage the same as
+# python-bundles-builder: intentionally excluded from the gate, not silently passing it. If a
+# future change proves two independent builds byte-identical, add it to
+# scripts/verify-core-bundles-reproducible.sh's check_artifact calls and drop this comment.
+# ---------------------------------------------------------------------------
+FROM mcr.microsoft.com/dotnet/sdk:10.0.401-noble@sha256:35d40304542c8689331f8cab17c65926cdf48fe711e289321d71924b230a7d29 AS csharp-bundle-builder
+
+# Non-root build user (rules/devops-containers.md Rootless Containers -- no exception needed,
+# same rationale as bundles/csharp/csping/Dockerfile's own builder stage: no genuine root
+# requirement).
+RUN groupadd --gid 10001 builder \
+    && useradd --uid 10001 --gid builder --create-home --home-dir /home/builder \
+       --shell /usr/sbin/nologin builder
+
+ENV HOME=/home/builder \
+    DOTNET_CLI_HOME=/home/builder \
+    NUGET_PACKAGES=/home/builder/.nuget/packages \
+    DOTNET_NOLOGO=1 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1
+
+# Pinned, checksum-verified WASI SDK -- see bundles/csharp/csping/Dockerfile's own comment
+# block for why this is pre-seeded instead of left to NativeAOT-LLVM's on-demand fetch.
+ARG WASI_SDK_RELEASE=wasi-sdk-29
+ARG WASI_SDK_VERSION=29.0
+ARG WASI_SDK_SHA256=87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171
+# pipefail so a failed upstream stage of a piped RUN fails the build (DL4006)
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN curl -fsSL -o /tmp/wasi-sdk.tar.gz \
+      "https://github.com/WebAssembly/wasi-sdk/releases/download/${WASI_SDK_RELEASE}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz" \
+    && echo "${WASI_SDK_SHA256}  /tmp/wasi-sdk.tar.gz" | sha256sum -c - \
+    && mkdir -p "/home/builder/.wasi-sdk/wasi-sdk-${WASI_SDK_VERSION}" \
+    && tar -xzf /tmp/wasi-sdk.tar.gz --strip-components=1 \
+         -C "/home/builder/.wasi-sdk/wasi-sdk-${WASI_SDK_VERSION}" \
+    && rm /tmp/wasi-sdk.tar.gz \
+    && chown -R builder:builder /home/builder
+
+WORKDIR /repo
+COPY wit wit
+# fix/pii-tokenization-env-override -- csping.csproj's ProjectReference
+# (`../../../sdk/waddle-sdk-cs/waddle-sdk-cs.csproj`) needs this sibling
+# checked out too; missing it fails `dotnet build` with CS0246 (matches
+# bundles/csharp/csping/Dockerfile's own builder stage, which already copies
+# it -- this stage had drifted from that sibling).
+COPY sdk/waddle-sdk-cs sdk/waddle-sdk-cs
+COPY bundles/csharp/csping bundles/csharp/csping
+RUN chown -R builder:builder /repo
+WORKDIR /repo/bundles/csharp/csping
+
+# Reproducibility pins (defensive -- see this stage's own header comment on why these alone
+# do not establish a proven-reproducible build for this toolchain, unlike the Rust stage).
+ENV SOURCE_DATE_EPOCH=1704067200 \
+    TZ=UTC \
+    LC_ALL=C.UTF-8
+
+USER builder
+RUN dotnet build -c Release
+
+# ---------------------------------------------------------------------------
+# Stage 4: hub-api's own Python dependency set (+ wasm-tools CLI) -- mirrors
+# hub_api/Dockerfile's builder stage verbatim, same pinned base per
+# devops-containers.md ("never a second pinned digest for the same tag").
+# ---------------------------------------------------------------------------
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS hub-deps-builder
+WORKDIR /app
+
+COPY hub_api/requirements.txt .
+RUN pip install --no-cache-dir --require-hashes -r requirements.txt
+
+# flask_core's runtime deps are all in hub_api/requirements.txt (installed above with
+# --require-hashes), so it installs --no-deps / --no-build-isolation; setuptools comes from the
+# hash-locked build-tools lock and is removed again (same as hub_api/Dockerfile).
+COPY hub_api/build-tools/requirements.txt /tmp/build-tools-requirements.txt
+COPY libs/flask_core /app/libs/flask_core
+RUN pip install --no-cache-dir --require-hashes -r /tmp/build-tools-requirements.txt && \
+    pip install --no-cache-dir --no-deps --no-build-isolation /app/libs/flask_core && \
+    pip uninstall -y setuptools && \
+    rm -f /tmp/build-tools-requirements.txt
+
+# wasm-tools -- the seeder's own bundle_component_validator.validate_component() shells out to
+# this CLI (same WIT-conformance check hub-api's own onboarding endpoint uses); pinned +
+# checksum-verified identically to hub_api/Dockerfile's own install.
+ARG WASM_TOOLS_VERSION=1.259.0
+# pipefail so a failed upstream stage of a piped RUN fails the build (DL4006)
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) wt_arch=x86_64; wt_sha256=3e9b374b4c7715b771b69bf0d65a337990ed4546ec5e97e01c0ff587dfc52160 ;; \
+      arm64) wt_arch=aarch64; wt_sha256=9e1644f3841f2b783dd8af82de054667388e46689806fba4909ed45f3182800f ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-${wt_arch}-linux.tar.gz"; \
+    python3 -c "import urllib.request; urllib.request.urlretrieve('${url}', '/tmp/wasm-tools.tar.gz')"; \
+    echo "${wt_sha256}  /tmp/wasm-tools.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/wasm-tools.tar.gz -C /tmp; \
+    install -m 0755 "/tmp/wasm-tools-${WASM_TOOLS_VERSION}-${wt_arch}-linux/wasm-tools" /usr/local/bin/wasm-tools; \
+    rm -rf /tmp/wasm-tools.tar.gz "/tmp/wasm-tools-${WASM_TOOLS_VERSION}-${wt_arch}-linux"
+
+# ---------------------------------------------------------------------------
+# Final: hub-api runtime + the two built components + their manifests + the catalog.
+# ---------------------------------------------------------------------------
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+WORKDIR /app
+
+# OS-package CVE fix: exact pin of Debian bookworm security releases for libzstd1
+# (CVE-2026-124851) and zlib1g (CVE-2026-85091) (trivy HIGH gate). Drop once the
+# base digest is rebuilt upstream.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libzstd1=1.5.4+dfsg2-5+deb12u1 \
+    zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=hub-deps-builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
+COPY --from=hub-deps-builder /usr/local/bin /usr/local/bin
+
+COPY hub_api/config.py ./
+COPY hub_api/services ./services
+COPY hub_api/cli ./cli
+
+RUN mkdir -p /core-bundles
+COPY bundles/core-bundles.yaml /core-bundles/core-bundles.yaml
+COPY bundles/rust/ping/hub-manifest.yaml /core-bundles/ping.manifest.yaml
+COPY bundles/rust/reputation/hub-manifest.yaml /core-bundles/reputation.manifest.yaml
+COPY bundles/rust/ai/hub-manifest.yaml /core-bundles/ai.manifest.yaml
+COPY bundles/rust/economy/hub-manifest.yaml /core-bundles/economy.manifest.yaml
+COPY bundles/rust/dj/hub-manifest.yaml /core-bundles/dj.manifest.yaml
+COPY bundles/rust/twitch/hub-manifest.yaml /core-bundles/twitch.manifest.yaml
+COPY bundles/rust/twitch-clips/hub-manifest.yaml /core-bundles/twitch-clips.manifest.yaml
+COPY bundles/rust/music-soundcloud/hub-manifest.yaml /core-bundles/music-soundcloud.manifest.yaml
+COPY bundles/rust/discord/hub-manifest.yaml /core-bundles/discord-connector.manifest.yaml
+COPY bundles/rust/youtube/hub-manifest.yaml /core-bundles/youtube.manifest.yaml
+COPY bundles/rust/kick/hub-manifest.yaml /core-bundles/kick.manifest.yaml
+COPY bundles/rust/live-now/hub-manifest.yaml /core-bundles/live-now.manifest.yaml
+COPY bundles/rust/stream-alerts/hub-manifest.yaml /core-bundles/stream-alerts.manifest.yaml
+COPY bundles/rust/galactic-avatars/hub-manifest.yaml /core-bundles/galactic-avatars.manifest.yaml
+COPY bundles/rust/spectrum/hub-manifest.yaml /core-bundles/spectrum.manifest.yaml
+COPY bundles/rust/wix/hub-manifest.yaml /core-bundles/wix-connector.manifest.yaml
+COPY bundles/rust/webrtc/hub-manifest.yaml /core-bundles/webrtc.manifest.yaml
+COPY bundles/rust/translate-service/hub-manifest.yaml /core-bundles/translate-service.manifest.yaml
+COPY bundles/rust/rooms/hub-manifest.yaml /core-bundles/rooms.manifest.yaml
+COPY bundles/rust/music-youtube/hub-manifest.yaml /core-bundles/music-youtube.manifest.yaml
+COPY bundles/rust/music-requests/hub-manifest.yaml /core-bundles/music-requests.manifest.yaml
+COPY bundles/rust/gameserver/hub-manifest.yaml /core-bundles/gameserver.manifest.yaml
+COPY bundles/rust/game-servers/hub-manifest.yaml /core-bundles/game-servers.manifest.yaml
+COPY bundles/rust/ai-teammates/hub-manifest.yaml /core-bundles/ai-teammates.manifest.yaml
+COPY bundles/rust/calendar/hub-manifest.yaml /core-bundles/calendar.manifest.yaml
+COPY bundles/rust/music-spotify/hub-manifest.yaml /core-bundles/music-spotify.manifest.yaml
+COPY bundles/rust/reputation-accrual/hub-manifest.yaml /core-bundles/reputation-accrual.manifest.yaml
+COPY bundles/rust/kms-cfssl/hub-manifest.yaml /core-bundles/kms-cfssl.manifest.yaml
+COPY bundles/rust/kms-aws/hub-manifest.yaml /core-bundles/kms-aws.manifest.yaml
+COPY bundles/rust/kms-azure/hub-manifest.yaml /core-bundles/kms-azure.manifest.yaml
+COPY bundles/rust/kms-gcp/hub-manifest.yaml /core-bundles/kms-gcp.manifest.yaml
+COPY bundles/csharp/csping/hub-manifest.yaml /core-bundles/csping.manifest.yaml
+COPY --from=bundle-ping /repo/bundles/rust/ping/target/wasm32-wasip2/release/waddle_bundle_ping_rust.wasm /core-bundles/ping.wasm
+COPY --from=bundle-reputation /repo/bundles/rust/reputation/target/wasm32-wasip2/release/waddle_bundle_reputation_service.wasm /core-bundles/reputation.wasm
+COPY --from=bundle-ai /repo/bundles/rust/ai/target/wasm32-wasip2/release/waddle_bundle_ai_service.wasm /core-bundles/ai.wasm
+COPY --from=csharp-bundle-builder /repo/bundles/csharp/csping/bin/Release/net10.0/wasi-wasm/publish/csping.wasm /core-bundles/csping.wasm
+COPY --from=bundle-economy /repo/bundles/rust/economy/target/wasm32-wasip2/release/waddle_bundle_economy_service.wasm /core-bundles/economy.wasm
+COPY --from=bundle-dj /repo/bundles/rust/dj/target/wasm32-wasip2/release/waddle_bundle_dj_app.wasm /core-bundles/dj.wasm
+COPY --from=bundle-twitch /repo/bundles/rust/twitch/target/wasm32-wasip2/release/waddle_bundle_twitch_overlay.wasm /core-bundles/twitch.wasm
+COPY --from=bundle-twitch-clips /repo/bundles/rust/twitch-clips/target/wasm32-wasip2/release/waddle_bundle_twitch_clips.wasm /core-bundles/twitch-clips.wasm
+COPY --from=bundle-music-soundcloud /repo/bundles/rust/music-soundcloud/target/wasm32-wasip2/release/waddle_bundle_music_soundcloud.wasm /core-bundles/music-soundcloud.wasm
+COPY --from=bundle-discord /repo/bundles/rust/discord/target/wasm32-wasip2/release/waddle_bundle_discord_overlay.wasm /core-bundles/discord-connector.wasm
+COPY --from=bundle-youtube /repo/bundles/rust/youtube/target/wasm32-wasip2/release/waddle_bundle_youtube_service.wasm /core-bundles/youtube.wasm
+COPY --from=bundle-kick /repo/bundles/rust/kick/target/wasm32-wasip2/release/waddle_bundle_kick_service.wasm /core-bundles/kick.wasm
+COPY --from=bundle-live-now /repo/bundles/rust/live-now/target/wasm32-wasip2/release/waddle_bundle_live_now.wasm /core-bundles/live-now.wasm
+COPY --from=bundle-stream-alerts /repo/bundles/rust/stream-alerts/target/wasm32-wasip2/release/waddle_bundle_stream_alerts.wasm /core-bundles/stream-alerts.wasm
+COPY --from=bundle-galactic-avatars /repo/bundles/rust/galactic-avatars/target/wasm32-wasip2/release/waddle_bundle_galactic_avatars.wasm /core-bundles/galactic-avatars.wasm
+COPY --from=bundle-spectrum /repo/bundles/rust/spectrum/target/wasm32-wasip2/release/waddle_bundle_spectrum_service.wasm /core-bundles/spectrum.wasm
+COPY --from=bundle-wix /repo/bundles/rust/wix/target/wasm32-wasip2/release/waddle_bundle_wix_service.wasm /core-bundles/wix-connector.wasm
+COPY --from=bundle-webrtc /repo/bundles/rust/webrtc/target/wasm32-wasip2/release/waddle_bundle_webrtc_service.wasm /core-bundles/webrtc.wasm
+COPY --from=bundle-translate-service /repo/bundles/rust/translate-service/target/wasm32-wasip2/release/waddle_bundle_translate_service.wasm /core-bundles/translate-service.wasm
+COPY --from=bundle-rooms /repo/bundles/rust/rooms/target/wasm32-wasip2/release/waddle_bundle_rooms.wasm /core-bundles/rooms.wasm
+COPY --from=bundle-music-youtube /repo/bundles/rust/music-youtube/target/wasm32-wasip2/release/waddle_bundle_music_youtube_service.wasm /core-bundles/music-youtube.wasm
+COPY --from=bundle-music-requests /repo/bundles/rust/music-requests/target/wasm32-wasip2/release/waddle_bundle_music_requests_service.wasm /core-bundles/music-requests.wasm
+COPY --from=bundle-gameserver /repo/bundles/rust/gameserver/target/wasm32-wasip2/release/waddle_bundle_gameserver_service.wasm /core-bundles/gameserver.wasm
+COPY --from=bundle-game-servers /repo/bundles/rust/game-servers/target/wasm32-wasip2/release/waddle_bundle_game_servers.wasm /core-bundles/game-servers.wasm
+COPY --from=bundle-ai-teammates /repo/bundles/rust/ai-teammates/target/wasm32-wasip2/release/waddle_bundle_ai_teammates.wasm /core-bundles/ai-teammates.wasm
+COPY --from=bundle-calendar /repo/bundles/rust/calendar/target/wasm32-wasip2/release/waddle_bundle_calendar_rust.wasm /core-bundles/calendar.wasm
+COPY --from=bundle-music-spotify /repo/bundles/rust/music-spotify/target/wasm32-wasip2/release/waddle_bundle_music_spotify_service.wasm /core-bundles/music-spotify.wasm
+COPY --from=bundle-reputation-accrual /repo/bundles/rust/reputation-accrual/target/wasm32-wasip2/release/waddle_bundle_reputation_accrual.wasm /core-bundles/reputation-accrual.wasm
+COPY --from=bundle-kms-cfssl /repo/bundles/rust/kms-cfssl/target/wasm32-wasip2/release/waddle_bundle_kms_cfssl.wasm /core-bundles/kms-cfssl.wasm
+COPY --from=bundle-kms-aws /repo/bundles/rust/kms-aws/target/wasm32-wasip2/release/waddle_bundle_kms_aws.wasm /core-bundles/kms-aws.wasm
+COPY --from=bundle-kms-azure /repo/bundles/rust/kms-azure/target/wasm32-wasip2/release/waddle_bundle_kms_azure.wasm /core-bundles/kms-azure.wasm
+COPY --from=bundle-kms-gcp /repo/bundles/rust/kms-gcp/target/wasm32-wasip2/release/waddle_bundle_kms_gcp.wasm /core-bundles/kms-gcp.wasm
+# Every `language: python` bundle's manifest + .wasm, generated by build_python_bundles.py
+# (python-bundles-builder stage) into one flat dist/ dir keyed by the catalog's own
+# manifest_path/artifact_path filenames -- a single directory COPY instead of one
+# COPY-per-bundle pair, so a new catalog entry needs no COPY line added here either.
+COPY --from=python-bundles-builder /repo/dist/. /core-bundles/
+
+ENV CORE_BUNDLES_DIR=/core-bundles
+
+RUN groupadd -r appuser && useradd -r -g appuser -m appuser \
+    && chown -R appuser:appuser /app /core-bundles
+
+# Remove base image's own bundled pip + ensurepip wheel: pip vendors an
+# outdated msgpack (GHSA-6v7p-g79w-8964) and pkg_resources/setuptools
+# (CVE-2025-47273) that the upstream python:3.13-slim-bookworm rebuild
+# hasn't picked up yet. Neither pip nor its vendor tree is imported by
+# any service at runtime (installs happen at build time via uv/pip
+# above), so removing them is a real fix, not a suppression.
+RUN rm -rf /usr/local/lib/python3.13/site-packages/pip \
+    /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
+    /usr/local/lib/python3.13/ensurepip
+
+USER appuser
+
+ENTRYPOINT ["python3", "-m", "cli.seed_core_bundles"]

@@ -12,7 +12,7 @@ import {
   CurrencyDollarIcon,
   PlusIcon,
 } from '@heroicons/react/24/outline';
-import api from '../../services/api';
+import { vendorApi } from '../../services/api';
 
 function VendorDashboard() {
   const { user } = useAuth();
@@ -29,11 +29,16 @@ function VendorDashboard() {
     try {
       setLoading(true);
       // Fetch vendor dashboard data
-      const response = await api.get('/vendor/dashboard');
+      const response = await vendorApi.getDashboard();
       setDashboard(response.data);
       setError(null);
     } catch (err) {
-      setError(err.response?.data?.error?.message || 'Failed to load dashboard');
+      // 404 = the route exists but the caller has no seller row yet (not a path mismatch).
+      setError(
+        err.response?.status === 404
+          ? 'No vendor profile yet. Create one in Vendor Settings to see your dashboard.'
+          : err.response?.data?.error?.message || 'Failed to load dashboard',
+      );
       setDashboard({
         stats: {
           totalSubmissions: 0,

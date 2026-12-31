@@ -4,13 +4,19 @@
 
 ## Database Credentials
 
-### PostgreSQL
-- **Environment Variable**: `POSTGRES_PASSWORD`
+### PostgreSQL (owner) and per-service roles
+
+> **Per-service roles (H-1 / H-3):** workloads no longer use the owner credential. Each connects as its
+> own least-privilege role (`PW_<ROLE>` keys in `<release>-db-credentials`); the owner password lives in
+> `<release>-db-admin`. Rotation, burned-credential list, and upgrade steps:
+> [DATABASE_CREDENTIALS.md](DATABASE_CREDENTIALS.md). The repo-public `*_dev_changeme` / `dev123` values
+> are **burned** -- never reuse them.
+
+- **Environment Variable**: `POSTGRES_PASSWORD` (owner; `<release>-db-admin`)
 - **Default Value**: REMOVED (was: `waddlebot_secret`)
 - **Locations to Update**:
   - `.env` file (LOCAL ONLY - not in git)
-  - `docker-compose.yml` - expects value from environment
-  - K8s Secrets: `k8s/manifests/secrets.yaml` (base64 encoded in data field)
+  - `docker-compose.yml` - expects value from environment (local dev only)
   - Helm Secrets: `k8s/helm/waddlebot/templates/secrets.yaml` (templated value from values.yaml)
 - **Container Instances**: All services using DATABASE_URL
 - **Rotation Procedure**:
@@ -25,8 +31,7 @@
 - **Default Value**: REMOVED (was: `waddlebot_redis`)
 - **Locations to Update**:
   - `.env` file (LOCAL ONLY - not in git)
-  - `docker-compose.yml` - expects value from environment
-  - K8s Secrets: `k8s/manifests/secrets.yaml`
+  - `docker-compose.yml` - expects value from environment (local dev only)
   - Helm Secrets: `k8s/helm/waddlebot/templates/secrets.yaml`
 - **Container Instances**: redis, labels-core, identity-core, analytics-core, security-core, workflow-core
 - **Rotation Procedure**:
@@ -38,16 +43,12 @@
 
 ## API & Service Credentials
 
-### JWT Secret
-- **Environment Variable**: `JWT_SECRET`
-- **Default Value**: REMOVED (was: `waddlebot_jwt_secret`)
-- **Used By**: hub_module (JWT signing/verification)
-- **Locations to Update**:
-  - `.env` file
-  - `docker-compose.yml` (hub service)
-  - K8s Secrets
-  - Helm values.yaml
-- **Impact**: Invalidates all existing JWT tokens on rotation
+### JWT signing key (ES256, `platform_vault`)
+- **No environment variable and no shared secret** (the HS256 `JWT_SECRET` was removed in Secrets T10).
+- **Where it lives**: `platform_vault.secrets`, type `JWT_SIGNING`, sealed under the platform KEK.
+- **Rotate**: operator-triggered via the platform-secrets rotate API (see `PLATFORM_VAULT.md`); the previous key stays verify-only for 2 h, then is refused.
+- **Cutover cleanup (once)**: delete the orphaned `JWT_SECRET` / `JWT_SECRET_KEY` keys from the `waddlebot-secrets` Secret.
+- **Impact**: rotation does not log anyone out (old key verifies during the window); the one-time HS256 -> ES256 cutover did (users re-login once).
 - **Rotation Procedure**:
   1. Generate new 256-bit secret (min 64 chars)
   2. Update all secret stores
@@ -88,61 +89,24 @@
 
 ## Storage Credentials
 
-### MinIO (S3-Compatible)
+### SeaweedFS (S3-Compatible)
 - **Environment Variables**:
-  - `MINIO_ROOT_USER` (default was: `waddlebot`)
-  - `MINIO_ROOT_PASSWORD` (default was: `waddlebot123`)
-- **Used By**: minio service, hub_module (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)
+  - `S3_ACCESS_KEY_ID` (default was: `waddlebot`)
+  - `S3_SECRET_ACCESS_KEY` (default was: `waddlebot-dev-secret`)
+- **Used By**: seaweedfs service, hub_module, video_proxy_module (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)
 - **Locations to Update**:
   - `.env` file
   - `docker-compose.yml`
   - K8s Secrets
   - Helm values.yaml
-- **Console Access**: MinIO web console at localhost:9001 (or configured domain)
+- **Master UI Access**: SeaweedFS master UI at localhost:9333 (or configured domain)
 - **Rotation Procedure**:
   1. Generate new secure credentials
-  2. Update .env or K8s secrets
-  3. Restart minio and hub services
-  4. Access MinIO console to verify
+  2. Update .env or K8s secrets (regenerates the `s3-identities.json` config on restart)
+  3. Restart seaweedfs and hub services
+  4. Verify via the SeaweedFS master UI
   5. Create new access keys if integrating with external systems
   6. Document rotation date in AUDIT log
-
-## Kong API Gateway
-
-### Kong PostgreSQL Password
-- **Environment Variable**: `KONG_PG_PASSWORD`
-- **Default Value**: REMOVED (was: `kong_db_pass_change_me`)
-- **Used By**: kong service
-- **Locations to Update**:
-  - `.env` file
-  - `docker-compose.yml`
-  - K8s Secrets
-  - Helm values.yaml
-- **Database**: Kong's PostgreSQL database (separate from main waddlebot database)
-- **Rotation Procedure**:
-  1. Generate new secure password
-  2. Update Kong PostgreSQL user password
-  3. Update environment variables
-  4. Restart Kong
-  5. Verify Kong health and routes
-  6. Document rotation date in AUDIT log
-
-### Kong Session Secret
-- **Environment Variable**: `KONG_SESSION_SECRET`
-- **Default Value**: REMOVED (was: `super-secret-session-key-change-in-production`)
-- **Used By**: kong service (Manager GUI sessions)
-- **Locations to Update**:
-  - `.env` file
-  - `docker-compose.yml` (KONG_ADMIN_GUI_SESSION_CONF)
-  - K8s Secrets
-  - Helm values.yaml
-- **Impact**: Invalidates all Kong Manager session tokens
-- **Rotation Procedure**:
-  1. Generate new 256-bit secret
-  2. Update KONG_ADMIN_GUI_SESSION_CONF in environment
-  3. Restart Kong
-  4. Admin users will need to re-login to Kong Manager
-  5. Document rotation date in AUDIT log
 
 ## Third-Party Integrations
 
@@ -323,14 +287,13 @@ result=SUCCESS details="POSTGRES_PASSWORD rotated" technician=username
 - No default fallback values (removed: `:-default_value` pattern)
 - All credentials must be provided via .env or environment
 
-### Kubernetes (K8s Secrets)
-- **Manifests** (`k8s/manifests/secrets.yaml`):
-  - Values are base64-encoded (NOT encrypted)
-  - Use K8s native secrets management
-  - Apply via `kubectl apply -f secrets.yaml`
-- **Helm** (`k8s/helm/waddlebot/templates/secrets.yaml`):
-  - Values are templated from `values.yaml`
-  - Use Helm Secrets plugin or encrypted values
+### Kubernetes (K8s Secrets via Helm)
+- **Helm** (`k8s/helm/waddlebot/templates/secrets.yaml`), the only deploy path — Helm is the sole
+  Kubernetes deployment mechanism for alpha through production:
+  - Values are templated from `values.yaml` / `values-{env}.yaml`
+  - Supply real secret values via your cluster's secrets mechanism (Vault, Sealed Secrets, or
+    External Secrets Operator) — never plaintext in a values file
+  - Deploy via `helm install`/`helm upgrade`
   - Deploy via `helm install/upgrade`
 
 ## Compliance & Security
@@ -353,9 +316,9 @@ result=SUCCESS details="POSTGRES_PASSWORD rotated" technician=username
 - Audit trail for compliance
 
 ## Related Documentation
-- See `docs/development-rules.md` for general security practices
-- See `docs/environment-variables.md` for complete environment variable reference
-- See `CLAUDE.md` for license server and integration points
+- See [`docs/reference/development-rules.md`](reference/development-rules.md) for general security practices
+- See [`docs/reference/environment-variables.md`](reference/environment-variables.md) for complete environment variable reference
+- See [`docs/SECRETS_SETUP.md`](SECRETS_SETUP.md) for the license server and secrets-injection setup
 
 ---
 

@@ -3,7 +3,15 @@ import { useParams } from 'react-router-dom';
 import { adminApi } from '../../services/api';
 import { CheckIcon, XMarkIcon } from '@heroicons/react/24/outline';
 
+/** True when hub-api reports the AI Chatter backend is not deployed (503 AI_CHATTER_UNAVAILABLE). */
+export function isChatterUnavailable(err) {
+  const status = err?.response?.status;
+  const code = err?.response?.data?.error?.code;
+  return code === 'AI_CHATTER_UNAVAILABLE' || status === 503;
+}
+
 function AdminAIChatterConfig() {
+  const [unavailable, setUnavailable] = useState(false);
   const { communityId } = useParams();
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -18,10 +26,15 @@ function AdminAIChatterConfig() {
     setLoading(true);
     try {
       const response = await adminApi.getAIChatterConfig(communityId);
-      setConfig(response.data);
+      // hub-api envelope is `{success, config}`; tolerate a bare config object too.
+      setConfig(response.data?.config ?? response.data);
     } catch (err) {
       console.error('Failed to fetch AI Chatter config:', err);
-      setMessage({ type: 'error', text: 'Failed to load AI Chatter configuration' });
+      if (isChatterUnavailable(err)) {
+        setUnavailable(true);
+      } else {
+        setMessage({ type: 'error', text: 'Failed to load AI Chatter configuration' });
+      }
     } finally {
       setLoading(false);
     }
@@ -50,6 +63,14 @@ function AdminAIChatterConfig() {
     return (
       <div className="flex justify-center py-12">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-gold-400"></div>
+      </div>
+    );
+  }
+
+  if (unavailable) {
+    return (
+      <div role="status" className="text-center py-12 text-navy-300">
+        AI Chatter isn&apos;t available on this deployment yet.
       </div>
     );
   }
@@ -94,7 +115,7 @@ function AdminAIChatterConfig() {
             )}
             <span>{message.text}</span>
           </div>
-          <button onClick={() => setMessage(null)} className="hover:opacity-75">
+          <button aria-label="Close" onClick={() => setMessage(null)} className="hover:opacity-75">
             <XMarkIcon className="w-5 h-5" />
           </button>
         </div>
@@ -129,11 +150,12 @@ function AdminAIChatterConfig() {
 
             {/* Max Responses Per Window */}
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-aichatter-config-max-ai-responses-per-time-window" className="block text-sm font-medium text-navy-300 mb-2">
                 Max AI responses per time window
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="admin-aichatter-config-max-ai-responses-per-time-window"
                   type="number"
                   min="1"
                   max="100"
@@ -150,11 +172,12 @@ function AdminAIChatterConfig() {
 
             {/* Window Duration */}
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-aichatter-config-time-window-duration-minutes" className="block text-sm font-medium text-navy-300 mb-2">
                 Time window duration (minutes)
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="admin-aichatter-config-time-window-duration-minutes"
                   type="number"
                   min="1"
                   max="60"
@@ -171,11 +194,12 @@ function AdminAIChatterConfig() {
 
             {/* Per-User Limit */}
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-aichatter-config-max-responses-per-user-per-window" className="block text-sm font-medium text-navy-300 mb-2">
                 Max responses per user per window
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="admin-aichatter-config-max-responses-per-user-per-window"
                   type="number"
                   min="1"
                   max="20"
@@ -192,11 +216,12 @@ function AdminAIChatterConfig() {
 
             {/* Response Probability */}
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-aichatter-config-input" className="block text-sm font-medium text-navy-300 mb-2">
                 Response probability ({Math.round((config.response_probability || 0.3) * 100)}%)
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="admin-aichatter-config-input"
                   type="range"
                   min="0.05"
                   max="1"
@@ -218,11 +243,12 @@ function AdminAIChatterConfig() {
 
             {/* Min Message Length */}
             <div>
-              <label className="block text-sm font-medium text-navy-300 mb-2">
+              <label htmlFor="admin-aichatter-config-minimum-message-length-characters" className="block text-sm font-medium text-navy-300 mb-2">
                 Minimum message length (characters)
               </label>
               <div className="flex items-center gap-4">
                 <input
+                  id="admin-aichatter-config-minimum-message-length-characters"
                   type="number"
                   min="1"
                   max="100"

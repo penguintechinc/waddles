@@ -2,7 +2,7 @@
 
 Complete documentation for the WaddleBot Slack Module receiver service.
 
-**Module Location**: `trigger/receiver/slack_module/`
+**Module Location**: trigger/receiver/slack_module
 **Language**: Python 3.12
 **Framework**: Quart + Slack Bolt
 **Port**: 8004
@@ -322,7 +322,7 @@ Complete documentation for the WaddleBot Slack Module receiver service.
 - **Slack API Documentation**: https://api.slack.com/
 - **Slack Bolt Python**: https://slack.dev/bolt-python/
 - **Slack Block Kit**: https://app.slack.com/block-kit-builder
-- **PyDAL Documentation**: https://py4web.io/_dashboard/help
+- **PyDAL Documentation**: https://py4web.com/_documentation/static/en/chapter-07.html
 - **Quart Documentation**: https://quart.palletsprojects.com/
 
 ---
@@ -359,10 +359,10 @@ When updating Slack Module documentation:
 
 ## Quick Links
 
-- **Source Code**: `trigger/receiver/slack_module/src/`
-- **Tests**: `trigger/receiver/slack_module/tests/`
+- **Source Code**: trigger/receiver/slack_module/services
+- **Tests**: `trigger/receiver/slack_module/test-api.sh`
 - **Configuration**: `.env.example` in module directory
-- **Docker**: `trigger/receiver/slack_module/Dockerfile`
+- **Docker**: trigger/receiver/slack_module/Dockerfile
 - **CI/CD**: `.github/workflows/test-slack-module.yml`
 
 ---

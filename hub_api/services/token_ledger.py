@@ -154,7 +154,7 @@ async def debit_tokens(
     )
     if replayed is not None:
         return DebitResult(
-            success=True, balance_after=int(replayed.balance_after), reason="replayed"
+            success=True, balance_after=int(replayed.balance_after or 0), reason="replayed"
         )
 
     result = await token_billing_service.debit_tokens(
@@ -207,7 +207,7 @@ async def credit_tokens(
     )
     if replayed is not None:
         return DebitResult(
-            success=True, balance_after=int(replayed.balance_after), reason="replayed"
+            success=True, balance_after=int(replayed.balance_after or 0), reason="replayed"
         )
 
     result = await token_billing_service.credit_tokens(

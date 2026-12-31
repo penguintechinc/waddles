@@ -5,7 +5,7 @@ on:
     branches: [main, 'v*', 'release/**', 'feature/**', 'fix/**', 'chore/**', 'hotfix/**', 'docs/**', 'refactor/**']
   merge_group:
     types: [checks_requested]
-    branches: [main, 'v*', 'release/**', 'feature/**', 'fix/**', 'chore/**', 'hotfix/**', 'docs/**', 'refactor/**']
+    branches: ['release/**']
   workflow_dispatch:
 
 permissions:
@@ -17,9 +17,222 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Cheap (~5s, no build deps) change classifier. Heavy jobs below depend on it
+  # and skip themselves when nothing applicable changed. Jobs that are NOT
+  # path-scoped deliberately do NOT depend on it, so they still start at t=0
+  # in parallel. Fails open: see scripts/ci/changed-paths.sh.
+  changes:
+    name: Detect changed areas
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      python: ${{ steps.paths.outputs.python }}
+      node: ${{ steps.paths.outputs.node }}
+      go: ${{ steps.paths.outputs.go }}
+      helm: ${{ steps.paths.outputs.helm }}
+      docker: ${{ steps.paths.outputs.docker }}
+      any_code: ${{ steps.paths.outputs.any_code }}
+    steps:
+      - name: Checkout (change classifier only)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: |
+            scripts/ci
+            .github/actions
+      - name: Classify changed paths
+        id: paths
+        uses: ./.github/actions/changed-paths
+
+  # Proves the lint/security gate plumbing (scripts/lib/checks.sh, scripts/lint.sh)
+  # can FAIL: seeds a crashing scanner, a non-numeric counter and a new finding
+  # and asserts each turns the gate red (critical-rules.md Verification
+  # Integrity). Needs no real scanners -- fake ones are put on PATH.
+  gate-integrity:
+    name: Gate integrity (lint/security gates can fail)
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Install pytest + pytest-cov (digest-pinned, for the coverage-gate case)
+        run: python -m pip install --require-hashes -r scripts/ci/tests/requirements-gate-test.txt
+
+      - name: Seeded-failure test for checks.sh / lint.sh / coverage gate
+        env:
+          PYTHON_BIN: python
+        run: bash scripts/ci/tests/test_checks_gate_integrity.sh
+
+      # Proves the path classifier behind the `changes` job skips only what it
+      # should and fails OPEN otherwise. Lives here (no `needs`) so it runs at
+      # t=0 in parallel and is never itself path-skipped.
+      - name: Changed-paths classifier tests
+        run: bash scripts/ci/tests/test_changed_paths.sh
+
+      # Proves ci-gate's tiering never weakens the main tier (see docs/WORKFLOWS.md).
+      - name: ci-gate tier policy tests
+        run: python -m pytest -q scripts/ci/tests/test_ci_gate_tier.py
+
+      # Multi-page `gh api --paginate` array flattening used by ci-gate.
+      - name: ci-gate merge-pages tests
+        run: bash scripts/ci/tests/test_ci_gate_merge_pages.sh
+
+      # Bounded retry on transient 5xx + loud failure on non-array responses.
+      - name: ci-gate fetch retry tests
+        run: bash scripts/ci/tests/test_ci_gate_fetch.sh
+
+      # Bundle app_id hard cutover: every app_id-bearing field is `<org>.<repo>.<name>`, and no tracked
+      # text file (docs and fixtures included) may exceed its old-id baseline. Unscoped on purpose --
+      # the sweep reads every tracked file, so any path-filter would leave a hole. Stdlib only
+      # (no `make` on dal2-alpha-ci); prints its denominators and fails on zero examined.
+      - name: Bundle app_id guard (check-app-ids)
+        run: python3 -I scripts/ci/check_app_ids.py
+
+  # Doc-reference gate (`make check-docs`): every backticked repo path in docs/
+  # must exist. Budget is 0 (scripts/check-doc-refs.sh), so a new dead
+  # reference fails the PR. Calls the script directly -- the bare runner image
+  # has no `make`. Path-scoped on PRs; always runs on merge_group/dispatch.
+  # Proven able to fail by scripts/ci/tests/test_check_doc_refs.sh.
+  docs-refs-gate:
+    name: Doc references (check-docs)
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+
+      - name: Detect docs / checker changes
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d  # v4
+        id: docs
+        with:
+          filters: |
+            docs:
+              - 'docs/**'
+              - '**/*.md'
+              - 'scripts/check-doc-refs.sh'
+              - 'scripts/ci/tests/test_check_doc_refs.sh'
+
+      - name: Seeded-failure test (a planted dead link must fail the gate)
+        if: github.event_name != 'pull_request' || steps.docs.outputs.docs == 'true'
+        run: bash scripts/ci/tests/test_check_doc_refs.sh
+
+      - name: Doc reference gate
+        if: github.event_name != 'pull_request' || steps.docs.outputs.docs == 'true'
+        run: bash scripts/check-doc-refs.sh
+
+  no-stubs-gate:
+    name: No stubs / no silent fallbacks (check-no-stubs)
+    # bare dal2-alpha-ci image has no `make` (and sudo is blocked): stays on hosted ubuntu-latest until a custom runner image bakes it in
+    runs-on: ubuntu-latest
+    # Scope correction (user decision, devops.md Branch Backups): this gate
+    # enforces ONLY on merges landing on release/* or main -- feature/fix/
+    # chore/docs/etc. branches are exempt so WIP backup-pushes with a TODO
+    # are never blocked. `github.base_ref` has no `refs/heads/` prefix on
+    # pull_request events (merge_group.base_ref does, but merge_group here
+    # is already scoped to release/** by this workflow's own trigger above,
+    # so it's always a real release target). A PR targeting a feature/fix/
+    # chore branch (e.g. a stacked PR) skips this job entirely -- skipped
+    # is neither "failure" nor "pending" to ci-gate's poller, so it never
+    # blocks that merge; the check still runs for real the moment the PR
+    # (or the stack) targets release/* or main.
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'merge_group' ||
+      github.base_ref == 'main' ||
+      startsWith(github.base_ref, 'release/')) &&
+      (needs.changes.result != 'success' || needs.changes.outputs.any_code == 'true')
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      # Pinned exact version (critical-rules.md Dependency Pinning) -- not
+      # `semgrep` unpinned, not `p/ci` registry configs (no network rule
+      # fetch, local config file only -- see scripts/ci/semgrep-silent-fallback.yml).
+      # setuptools<81 pinned explicitly: semgrep 1.99.0 -> opentelemetry-
+      # instrumentation-requests -> opentelemetry.instrumentation.dependencies
+      # imports `pkg_resources` eagerly at module load. setuptools>=81 (the
+      # default on actions/setup-python's Python 3.13 image, which ships no
+      # setuptools/pkg_resources at all) dropped pkg_resources entirely
+      # (removal flagged "as early as 2025-11-30"), so semgrep crashed with
+      # ModuleNotFoundError before scanning a single file -- the Makefile
+      # then JSON-parsed semgrep's empty stdout and the gate reported
+      # files_scanned=0 scanned as a false PASS path (gh-607; verified fix
+      # locally: semgrep now runs to completion against the real scan roots).
+      - name: Install semgrep + PyYAML
+        run: pip install --disable-pip-version-check --no-cache-dir "setuptools==80.9.0" "semgrep==1.99.0" "pyyaml==6.0.3"
+
+      # gh-regression: a `flags capability not wired -- TODO(M4+)` stub
+      # returned a silent default and shipped labeled "done" -- caused a
+      # multi-hour alpha outage. This is a fast quality gate (like lint/
+      # secrets), not part of the advisory container-build set -- any
+      # finding outside .ci/stub-allowlist.yml / .ci/silent-fallback-baseline.json
+      # fails this job, which is FATAL to ci-gate (not in
+      # ADVISORY_CHECK_NAME_REGEX).
+      - name: check-no-stubs
+        run: make check-no-stubs
+
+      # A core/ bin crate using rustls without install_default() panics at first TLS build
+      # ("Could not automatically determine the process-level CryptoProvider") -> CrashLoop.
+      - name: check-rustls-provider
+        run: make check-rustls-provider
+
+      # A bundle-<crate> stage missing an out-of-crate #[path]/include_*!/path-dep source fails the
+      # seeder image build only at deploy time (alpha run 43812541222). Zero examined fails.
+      - name: check-bundle-docker-context
+        run: make check-bundle-docker-context
+
+      # A core Rust service Dockerfile that COPYs a Cargo path dep to the wrong container path (or
+      # not at all) fails only inside the deploy image build (svc-streaming platform_keys, deploy
+      # runs 43859970070/43858247593). Negative fixture runs first; zero examined fails.
+      - name: check-core-docker-context
+        run: make check-core-docker-context
+
+      # PII boundary: only svc-ingest's outbound drain and svc-presentation may reference the
+      # egress detokenizer (svc-action used to detokenize into Valkey queues). Prints files
+      # examined; zero examined or any violation fails, and the negative test runs first.
+      - name: check-pii-egress
+        run: make check-pii-egress
+
+      # A cache-mounted install (RUN --mount=type=cache) must be hash/lock verified -- a shared build
+      # cache is a poisoning vector. Prints dockerfiles + cache-mounted steps examined.
+      - name: check-dockerfile-cache-mounts
+        run: make check-dockerfile-cache-mounts
+
   python-unit:
     name: Python unit tests
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
     runs-on: ubuntu-latest
+    # A REAL Valkey for libs/flask_core/tests/test_token_revocation_valkey.py (JWT revocation
+    # store: Lua put_max, MGET, TTL expiry, cross-replica visibility). Same image + digest the
+    # chart deploys (values.yaml). That suite FAILS -- never skips -- when CI=true and the
+    # server is missing, so this service cannot silently go away.
+    services:
+      valkey:
+        image: valkey/valkey:8-bookworm@sha256:fea8b3e67b15729d4bb70589eb03367bab9ad1ee89c876f54327fc7c6e618571
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="valkey-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=10
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
@@ -30,45 +243,568 @@ jobs:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: |
-            core/identity_core_module/requirements.txt
             libs/flask_core/requirements.txt
+            hub_api/requirements.txt
 
+      # test-unit installs hub_api + libs/flask_core + libs/waddle_transports via
+      # scripts/ci/install-unit-test-deps.sh (single source of truth; make test-unit also runs it).
       - name: Install test dependencies
+        env:
+          PYTHON_BIN: python
+        run: scripts/ci/install-unit-test-deps.sh
+
+      # hub_api/tests/test_bundle_component_validator.py::test_real_conformant_component_validates_ok
+      # runs the real bytecodealliance/wasm-tools CLI against a real compiled
+      # component fixture (not a mocked subprocess boundary) -- it is only
+      # skipped when the fixture file is absent, never when the binary is
+      # missing, so this runner needs the same pinned version hub_api/Dockerfile
+      # installs at image build time. Same pinned-version + install-action
+      # pattern as node-waddle-sdk-js.yml's wasm-tools step; continue-on-error
+      # only covers the install step -- the next step turns a failed install
+      # into a loud, clearly-labeled job failure, never a silent skip.
+      - name: Install wasm-tools 1.259.0 (hub_api bundle-component conformance test)
+        id: install-wasm-tools
+        continue-on-error: true
+        uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375  # v2.87.12
+        with:
+          tool: wasm-tools@1.259.0
+
+      - name: wasm-tools unavailable (fail loud, not a silent skip)
+        if: steps.install-wasm-tools.outcome != 'success'
         run: |
-          python -m pip install --disable-pip-version-check \
-            -r core/identity_core_module/requirements.txt \
-            -e libs/flask_core
+          echo "::error::wasm-tools failed to install -- hub_api/tests/test_bundle_component_validator.py::test_real_conformant_component_validates_ok needs it and has no missing-binary skip guard (only a missing-fixture one). Failing loudly rather than letting the suite silently pass without running it."
+          exit 1
 
       - name: Run unit tests
         env:
           PYTHON_BIN: python
+          SKIP_UNIT_TEST_DEPS_INSTALL: "1"
+          WADDLES_TEST_VALKEY_URL: redis://localhost:6379/0
         run: make test-unit
 
-  marketplace-refunds:
-    name: Marketplace refund authorization tests
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: admin/marketplace_module/backend
+      - name: Script tests (release-merge, prune-worktrees, release-auto-merge, app_id guard)
+        run: make test-scripts
+
+  alembic-migration-chain:
+    name: Alembic migration chain (real Postgres)
+    needs: changes
+    # Canonical runner-routing expression: dal2-alpha-ci for every non-main ref. Docker comes from the
+    # pod's dind sidecar (DOCKER_HOST=tcp://127.0.0.1:2375); it shares the pod network, so the
+    # postgres service and pg_docker's published ports are reachable on localhost from the runner.
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    # Scoped to pull_request only: the base-revision diff below needs a real
+    # PR base commit to compare against (merge_group/workflow_dispatch have
+    # no equivalent single "pre-PR tree" to diff, and this gate's whole job
+    # is proving one PR's new migration(s) apply/rollback/reapply cleanly).
+    # Also skipped when no Python/alembic file changed (see changes job).
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    # Narrower than the workflow-level default (contents: read + packages:
+    # read) -- this job only checks out the repo and talks to its own
+    # Postgres service container, no package-registry access needed.
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17-bookworm@sha256:639ab7ceb90e13123085b741fb31ef493fba25463002f6da665352e7b534b652
+        env:
+          POSTGRES_USER: waddlebot
+          POSTGRES_PASSWORD: testpass123
+          POSTGRES_DB: waddlebot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U waddlebot -d waddlebot"
+          --health-interval=5s --health-timeout=5s --health-retries=10
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
         with:
-          node-version: '26'
-          cache: npm
-          cache-dependency-path: admin/marketplace_module/backend/package-lock.json
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
+      # `base:` is deliberately omitted -- dorny/paths-filter ignores it on
+      # pull_request events (uses the PR's own base ref automatically) and
+      # passing it anyway produces a confusing "input parameter is ignored"
+      # annotation on every run.
+      #
+      # Two outputs, not one: `core` is the actual migration surface (a PR
+      # touching only this could plausibly add a new revision); `any` adds
+      # `alembic/tests/**` test-helper changes (e.g. pg_docker.py) on top --
+      # those can never add a revision, but this job is still the right
+      # place to prove `alembic upgrade head` still runs clean against the
+      # helper's bootstrap. See gh-526: a PR touching only
+      # alembic/tests/pg_docker.py used to run the full
+      # downgrade/prior-base round trip under the single old `alembic`
+      # filter, and alembic_prior_base_revision.py's "no new revisions"
+      # case (now exit 2, was conflated with exit 1 -- a real error) failed
+      # the whole job for a change with no migration content.
+      - name: Detect alembic changes
+        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d  # v4
+        id: changes
+        with:
+          filters: |
+            core:
+              - 'alembic/versions/**'
+              - 'alembic/env.py'
+              - 'alembic.ini'
+              - 'scripts/ci/alembic_prior_base_revision.py'
+            any:
+              - 'alembic/versions/**'
+              - 'alembic/env.py'
+              - 'alembic.ini'
+              - 'alembic/tests/**'
+              - 'scripts/ci/alembic_prior_base_revision.py'
+            drift:
+              - 'alembic/versions/**'
+              - 'alembic/env.py'
+              - 'alembic/tests/pg_docker.py'
+              - 'hub_api/**'
+              - 'scripts/audit_schema_drift.py'
 
-      - name: Run refund tests
-        run: npm test
+      # Always runs (pure Python, no Postgres/alembic/flask_core needed) --
+      # this is also what the "Unit test alembic_prior_base_revision.py"
+      # step below uses, independent of whether this PR touches alembic/**
+      # at all.
+      # Relocatable Python (python-build-standalone, $ORIGIN rpath) via uv, not setup-python: on the
+      # self-hosted runner setup-python's builds carry an rpath to /opt/hostedtoolcache (not writable
+      # there) and lean on LD_LIBRARY_PATH, which test_0055/0069 strip from their subprocess env
+      # ("libpython3.13.so.1.0: cannot open shared object file"). The seeded venv keeps pip/python3.
+      - name: Set up Python 3.13 (uv-managed, relocatable)
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: '0.13.6'
+          checksum: 'f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645'
+          enable-cache: false
+
+      - name: Create Python 3.13 venv and put it on PATH
+        run: |
+          set -euo pipefail
+          uv venv --seed --python 3.13 "${RUNNER_TEMP}/py313"
+          echo "${RUNNER_TEMP}/py313/bin" >> "$GITHUB_PATH"
+          "${RUNNER_TEMP}/py313/bin/python3" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version; print(sys.executable, sys.version)'
+          env -i PATH=/usr/bin:/bin "${RUNNER_TEMP}/py313/bin/python3" -c 'print("stripped-env interpreter OK")'
+
+      # Regression coverage for the gh-526 gap: resolve_prior_base_revision's
+      # "no new revisions" (exit 2, benign) vs "ambiguous new revisions"
+      # (exit 1, real error) branches, exercised directly against
+      # constructed revision maps -- no git/subprocess/Postgres needed, so
+      # this runs unconditionally on every PR, not just alembic-touching ones.
+      - name: Unit test alembic_prior_base_revision.py
+        run: |
+          set -euo pipefail
+          pip install --disable-pip-version-check "pytest==9.1.1"
+          python3 -m pytest scripts/ci/tests/test_alembic_prior_base_revision.py -v
+
+      # hub_api/requirements.txt is hash-pinned and carries sqlalchemy +
+      # psycopg2-binary; alembic itself has no hash-pinned entry anywhere in
+      # this repo yet (migrations/Dockerfile installs it unpinned via
+      # `alembic>=1.13`) -- pinned here to an exact version so this gate is
+      # reproducible. Folding a hash-pinned alembic into hub_api/requirements.txt
+      # is a follow-up, tracked separately from this migration-chain gate.
+      #
+      # alembic/env.py imports `flask_core.models.db` (needed for
+      # `target_metadata`), which transitively needs flask-sqlalchemy --
+      # not in hub_api/requirements.txt (hub_api
+      # itself doesn't use flask_core). This is exactly the dependency set
+      # migrations/Dockerfile already installs for the same reason; versions
+      # pinned to match libs/flask_core/requirements.txt's own pins. First
+      # CI run of this job failed here with `ModuleNotFoundError: No module
+      # named 'flask_sqlalchemy'` -- a local run had passed only because the
+      # dev venv used for verification had it pre-installed from unrelated
+      # prior work, masking the gap.
+      - name: Install migration dependencies
+        if: steps.changes.outputs.any == 'true' || steps.changes.outputs.drift == 'true'
+        run: |
+          set -euo pipefail
+          pip install --disable-pip-version-check --require-hashes -r hub_api/requirements.txt
+          pip install --disable-pip-version-check \
+            "alembic==1.20.0" \
+            "flask-sqlalchemy==3.1.1" \
+            "PyYAML>=6.0.2,<7.0.0"
+          # pytest-xdist parallelizes the full alembic/tests suite (#1389) across
+          # workers. Hash-pinned, --no-deps so it adds only pytest-xdist + execnet
+          # and never upgrades the pytest==9.1.1 installed above. The suite is
+          # xdist-safe: pg_docker.py names each container per os.getpid() (unique
+          # per worker) and allocates an OS-assigned free port per container.
+          pip install --require-hashes --no-deps -r scripts/ci/tests/requirements-xdist.txt
+
+      # Code-vs-DB drift: every pydal Field under hub_api/ must exist in a FRESH replay of the whole
+      # migration chain (throwaway docker Postgres, `alembic upgrade head` -- what a new deploy gets).
+      # Exit 1 on any missing table/column, 2 on zero examined; prints both denominators.
+      - name: Schema drift audit (hub_api pydal vs fresh-replayed Postgres)
+        if: steps.changes.outputs.drift == 'true'
+        run: |
+          set -euo pipefail
+          docker info --format '{{.ServerVersion}}'
+          python3 scripts/audit_schema_drift.py
+
+      # Legacy `config/postgres/migrations/NNN_*.sql` files reach an EXISTING database only
+      # through an Alembic bridge (0001_baseline replays them on a fresh DB only). This proves
+      # 0060_port_legacy_sql_097_102 on real Postgres (fresh replay, an existing DB baselined
+      # before 097 with seeded data, re-run, minimal CI bootstrap) and that no new numbered SQL
+      # file lands un-bridged. No `|| true`: pytest exits 5 on zero collected, failing the step.
+      #
+      # Runs the WHOLE alembic/tests suite, not a hand-picked file list: the old four-file list
+      # left every other test_00NN_*.py uncollected in CI, so 0093 (dropped the legacy catalog
+      # branches test_0091 asserted at `head`) and 0117 (a `bundles.admin:moderate` scope string
+      # test_0047's entrypoint scanner matched) broke those tests on the release branch with no
+      # red check. Docker-backed tests skip when the docker CLI is absent, so the step fails loud
+      # if docker is unusable or any test skipped for that reason (a skip is not a pass).
+      - name: Alembic revision tests (full alembic/tests suite, real Postgres)
+        if: steps.changes.outputs.any == 'true'
+        run: |
+          set -euo pipefail
+          docker info --format '{{.ServerVersion}}'
+          log="$(mktemp)"
+          # -n 2 (NOT auto): dal2-alpha-ci runners are limited to 2 CPU / 2Gi but xdist auto sees node cores (~20) -> OOM-killed runner. Parallelizes across pytest-xdist workers. Safe because
+          # pg_docker.py gives each worker its own container (named per os.getpid())
+          # and an OS-allocated free port per container -- no shared container name
+          # or fixed port to collide on.
+          python3 -m pytest alembic/tests -n 2 -rfEs -p no:cacheprovider 2>&1 | tee "$log"
+          docker_skips="$(grep -c 'docker CLI not available' "$log" || [ $? -eq 1 ])"
+          echo "docker-unavailable skips: ${docker_skips}"
+          test "${docker_skips}" -eq 0
+
+      # This repo's real-Postgres alembic history starts at migration 0020 --
+      # everything before it is a 96-file legacy SQL baseline replay
+      # (`0001_baseline_from_sql_migrations`) that depends on roles/seed data
+      # only present in the full docker-compose dev stack (see
+      # `alembic/tests/pg_docker.py`'s own module docstring for the verified
+      # failure mode outside that stack). Reproducing that stack in CI is out
+      # of this gate's scope, so -- matching `pg_docker.py`'s own,
+      # already-proven approach -- this bootstraps only the four tables
+      # migrations 0020+ actually reference by FK, then stamps 0019_kick_app
+      # (the revision immediately before the first migration this minimal
+      # schema supports) so `alembic upgrade head` runs every migration this
+      # PR could plausibly touch for real.
+      - name: Bootstrap minimal FK schema + stamp pre-0020 baseline
+        if: steps.changes.outputs.any == 'true'
+        env:
+          PGPASSWORD: testpass123
+        run: |
+          set -euo pipefail
+          # psql from the service's own digest-pinned image (the ARC runner image ships no psql
+          # client); --network host = the dind/pod network namespace, where localhost:5432 lives.
+          docker run --rm -i --network host -e PGPASSWORD \
+            postgres:17-bookworm@sha256:639ab7ceb90e13123085b741fb31ef493fba25463002f6da665352e7b534b652 \
+            psql -h 127.0.0.1 -U waddlebot -d waddlebot <<'SQL'
+          CREATE TABLE tenants (
+              id SERIAL PRIMARY KEY,
+              slug TEXT NOT NULL UNIQUE,
+              is_active BOOLEAN NOT NULL DEFAULT TRUE,
+              logo_url TEXT,
+              config JSONB
+          );
+          CREATE TABLE communities (
+              id SERIAL PRIMARY KEY,
+              name TEXT,
+              tenant_id INTEGER,  -- 0045 trigger reads it (legacy NOT NULL column)
+              -- the live-community predicate (0114 reputation_tenant_communities, identity
+              -- resolution): 000_create_base_schema.sql. Mirrors pg_docker.py -- keep in sync.
+              is_active BOOLEAN DEFAULT TRUE,
+              deleted_at TIMESTAMP
+          );
+          CREATE TABLE hub_users (
+              id SERIAL PRIMARY KEY,
+              username TEXT
+          );
+          -- 0044_connector_pii_reader_role column-grants on this legacy table
+          -- (config/postgres/migrations/000_create_base_schema.sql). Mirrors
+          -- pg_docker.py's `_BOOTSTRAP_SQL` -- keep both in sync.
+          CREATE TABLE hub_user_identities (
+              id SERIAL PRIMARY KEY,
+              hub_user_id INTEGER NOT NULL REFERENCES hub_users(id) ON DELETE CASCADE,
+              platform VARCHAR(50) NOT NULL,
+              platform_user_id VARCHAR(255) NOT NULL,
+              platform_username VARCHAR(255)
+          );
+          -- `stages` (legacy SQL 071): 0047_builtin_handler_paths rewrites the
+          -- per-stage `entrypoint` strings inside it. Mirrors pg_docker.py's
+          -- `_BOOTSTRAP_SQL` -- keep both in sync.
+          CREATE TABLE app_catalog (
+              app_id VARCHAR(255) PRIMARY KEY,
+              stages JSONB DEFAULT '{}'::jsonb
+          );
+          -- 0043_hub_users_identity_uuid creates a view over community_members
+          -- (legacy config/postgres table); only the columns the view uses.
+          -- 0050_bundle_reputation_store also column-grants on is_active/left_at/
+          -- removed_at. Mirrors pg_docker.py's `_BOOTSTRAP_SQL` -- keep in sync.
+          CREATE TABLE community_members (
+              id SERIAL PRIMARY KEY,
+              community_id INTEGER REFERENCES communities(id) ON DELETE CASCADE,
+              user_id VARCHAR(255),
+              platform VARCHAR(50),
+              platform_user_id VARCHAR(255),
+              display_name VARCHAR(255),
+              -- identity_resolution_service's "current member" predicate (not left, not removed):
+              -- 000_create_base_schema.sql (is_active, left_at) + 0012_schema_drift_columns (removed_at)
+              is_active BOOLEAN DEFAULT TRUE,
+              left_at TIMESTAMP,
+              removed_at TIMESTAMP,
+              -- 0079_bundle_platform_table column-scopes GRANTs over these baseline columns
+              -- (000_create_base_schema.sql): role is the only UPDATE-able one.
+              role VARCHAR(50),
+              joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+          );
+          -- 0039_event_sync_enabled is the first Alembic migration to FK into
+          -- calendar_events -- a legacy table owned by config/postgres/migrations/
+          -- (never Alembic, see alembic/tests/pg_docker.py's own docstring on why
+          -- the full legacy baseline isn't replayed here). Same minimal-bootstrap
+          -- convention as the tables above: only the column(s) migrations 0020+
+          -- actually FK against (just `id`), not the real table's full column
+          -- set. Mirrors pg_docker.py's own `_BOOTSTRAP_SQL` addition (gh-643) --
+          -- keep both in sync if either changes.
+          CREATE TABLE calendar_events (
+              id SERIAL PRIMARY KEY
+          );
+          -- 0063_seal_aad_version ALTERs this legacy table (config/postgres/migrations/
+          -- 030_platform_integrations.sql, never Alembic): same columns as the real DDL minus its
+          -- indexes/scope CHECK. Mirrored in pr-validation.yml's bootstrap -- keep both in sync.
+          CREATE TABLE platform_integrations (
+              id SERIAL PRIMARY KEY,
+              platform VARCHAR(50) NOT NULL,
+              integration_type VARCHAR(20) NOT NULL,
+              community_id INTEGER REFERENCES communities(id) ON DELETE CASCADE,
+              user_id INTEGER REFERENCES hub_users(id) ON DELETE CASCADE,
+              access_token TEXT,
+              refresh_token TEXT,
+              client_id VARCHAR(255),
+              client_secret TEXT,
+              token_type VARCHAR(50) DEFAULT 'Bearer',
+              expires_at TIMESTAMP WITH TIME ZONE,
+              scopes TEXT[],
+              config_data JSONB,
+              is_active BOOLEAN DEFAULT TRUE,
+              is_encrypted BOOLEAN DEFAULT TRUE,
+              created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+              updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+              created_by_user_id INTEGER REFERENCES hub_users(id) ON DELETE SET NULL,
+              updated_by_user_id INTEGER REFERENCES hub_users(id) ON DELETE SET NULL,
+              CONSTRAINT platform_integrations_unique_bot
+                  UNIQUE (platform, integration_type, community_id, user_id)
+          );
+          -- 0069_pi_definer_functions audits every community-secret read into this legacy table
+          -- (config/postgres/migrations/000_create_base_schema.sql): same columns as the real DDL.
+          -- Mirrored in pr-validation.yml's bootstrap -- keep both in sync.
+          CREATE TABLE credential_access_log (
+              id BIGSERIAL PRIMARY KEY,
+              db_user VARCHAR(255) NOT NULL DEFAULT current_user,
+              integration_id INTEGER,
+              platform VARCHAR(50),
+              community_id INTEGER,
+              action VARCHAR(50) NOT NULL,
+              success BOOLEAN NOT NULL DEFAULT TRUE,
+              detail TEXT,
+              accessed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          );
+          SQL
+
+      # Runs whenever any alembic-related file changed (`any`), including a
+      # test-helper-only PR (gh-526) that can never add a revision: proves
+      # `alembic upgrade head` runs clean from an empty-of-migrations DB and
+      # the DB actually advances, independent of whether there's a new
+      # revision to round-trip below. `alembic current`, not the upgrade
+      # command's own log output, is what proves it (this repo's
+      # alembic.ini pins `logger_root level = WARN`, which silently
+      # swallows alembic's default INFO-level "Running upgrade X -> Y"
+      # messages -- confirmed empty stdout/stderr from a real successful
+      # upgrade during this job's own development).
+      # fix/no-empty-kept-secrets -- 0032_bundle_reader_role.py's upgrade() now
+      # refuses an empty DB_READER_PASSWORD (previously silently provisioned
+      # waddles_bundle_reader with no usable password). This generic chain
+      # smoke test has no chart/Secret involved, so it needs its own throwaway
+      # value -- never a real credential, this DB is destroyed at job end.
+      # H-1/H-3 -- 0055_per_service_db_roles refuses to provision the per-service LOGIN roles
+      # without credentials (fail loud, never a silent skip). This generic chain smoke test has
+      # no chart/Secret, so it mints throwaway per-role passwords for this disposable DB.
+      - name: alembic upgrade head from empty baseline
+        if: steps.changes.outputs.any == 'true'
+        env:
+          DATABASE_URL: postgresql://waddlebot:testpass123@localhost:5432/waddlebot
+          DB_READER_PASSWORD: ci-smoke-test-reader-pw
+        run: |
+          set -euo pipefail
+          WADDLES_DB_SERVICE_ROLE_PASSWORDS="$(python3 - <<'PY'
+          import json, secrets, string
+
+          import yaml
+
+          alphabet = string.ascii_letters + string.digits
+          with open("config/postgres/service-roles.yaml", encoding="utf-8") as handle:
+              roles = yaml.safe_load(handle)["roles"]
+          print(json.dumps({r: "".join(secrets.choice(alphabet) for _ in range(32)) for r in roles}))
+          PY
+          )"
+          export WADDLES_DB_SERVICE_ROLE_PASSWORDS
+          python3 -m alembic stamp 0019_kick_app
+
+          echo "== upgrade head =="
+          python3 -m alembic upgrade head
+          current="$(python3 -m alembic current)"
+          heads="$(python3 -m alembic heads)"
+          head_count=$(printf '%s\n' "${heads}" | grep -c .)
+          if [ "${head_count}" -ne 1 ]; then
+            echo "::error::expected exactly 1 alembic head, found ${head_count}: ${heads}"
+            exit 1
+          fi
+          if [ -z "${current}" ]; then
+            echo "::error::alembic upgrade head completed without error, but \`alembic current\` reports no stamped revision -- the DB never actually advanced."
+            exit 1
+          fi
+          echo "DB now at: ${current}"
+
+      # Only meaningful when the migration surface itself changed (`core`) --
+      # a test-helper-only PR can never add a revision, so skip even
+      # attempting this (the script would just report exit 2 anyway).
+      #
+      # `rev` is parsed out of PR-branch file content (a fork PR's own
+      # migration file text) -- never spliced back into `${{ }}` template
+      # expansion in a later step. Passed through GITHUB_OUTPUT only after
+      # it passes the same [0-9a-z_]+ shape every real revision ID in this
+      # repo has, so a crafted `revision = "..."` string with shell
+      # metacharacters can never reach a later `run:` block as literal
+      # script text.
+      #
+      # alembic_prior_base_revision.py exit codes: 0 = found it (stdout has
+      # the revision); 2 = no new revisions in this PR -- benign, e.g. this
+      # PR edited an existing migration's body without adding a new
+      # revision id; 1 = a real error (new revisions don't form a single
+      # linear stack) and must still fail the job -- `set -e` is
+      # deliberately suspended only around this one command so the exit
+      # code can be branched on, never masked with `|| true`.
+      - name: Compute prior base revision
+        if: steps.changes.outputs.core == 'true'
+        id: base-rev
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          set +e
+          rev=$(python3 scripts/ci/alembic_prior_base_revision.py --base-sha "${PR_BASE_SHA}")
+          status=$?
+          set -e
+
+          if [ "${status}" -eq 2 ]; then
+            echo "::notice::no new alembic/versions/*.py revisions in this PR -- skipping the downgrade/reapply round-trip (upgrade-head-from-empty above still ran)."
+            echo "has_new_revisions=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${status}" -ne 0 ]; then
+            echo "::error::alembic_prior_base_revision.py failed (exit ${status}): ${rev}"
+            exit "${status}"
+          fi
+          # One id, or comma-joined parents when the PR adds a merge revision.
+          if ! printf '%s' "${rev}" | grep -qE '^[0-9a-z_]+(,[0-9a-z_]+)*$'; then
+            echo "::error::computed prior_base_revision '${rev}' doesn't match the expected [0-9a-z_]+(,[0-9a-z_]+)* shape -- refusing to use it."
+            exit 1
+          fi
+          echo "has_new_revisions=true" >> "$GITHUB_OUTPUT"
+          echo "prior_base_revision=${rev}" >> "$GITHUB_OUTPUT"
+
+      # Gated on has_new_revisions (the script's own finding), not just the
+      # `core` path filter -- a PR can touch alembic/versions/** without
+      # adding a new revision id (e.g. fixing a bug in an existing
+      # migration's body), in which case there's nothing to round-trip.
+      - name: alembic downgrade to prior base -> upgrade head (round-trip)
+        if: steps.base-rev.outputs.has_new_revisions == 'true'
+        env:
+          DATABASE_URL: postgresql://waddlebot:testpass123@localhost:5432/waddlebot
+          PRIOR_BASE_REVISION: ${{ steps.base-rev.outputs.prior_base_revision }}
+          # fix/no-empty-kept-secrets -- see the identical env var on the
+          # "empty baseline" step above: 0032's upgrade() re-runs here too.
+          DB_READER_PASSWORD: ci-smoke-test-reader-pw
+        run: |
+          set -euo pipefail
+          # 0055 re-runs on the second upgrade (and its downgrade drops the roles) -- see the
+          # "empty baseline" step above for why the passwords are minted here.
+          WADDLES_DB_SERVICE_ROLE_PASSWORDS="$(python3 - <<'PY'
+          import json, secrets, string
+
+          import yaml
+
+          alphabet = string.ascii_letters + string.digits
+          with open("config/postgres/service-roles.yaml", encoding="utf-8") as handle:
+              roles = yaml.safe_load(handle)["roles"]
+          print(json.dumps({r: "".join(secrets.choice(alphabet) for _ in range(32)) for r in roles}))
+          PY
+          )"
+          export WADDLES_DB_SERVICE_ROLE_PASSWORDS
+          base_revs="${PRIOR_BASE_REVISION}"
+          # Redundant with the producing step's own check -- cheap, and this
+          # step is the one that actually splices the ids into an `alembic`
+          # argv, so it validates independently rather than trusting the
+          # upstream step forever.
+          if ! printf '%s' "${base_revs}" | grep -qE '^[0-9a-z_]+(,[0-9a-z_]+)*$'; then
+            echo "::error::prior_base_revision '${base_revs}' doesn't match the expected shape -- refusing to use it."
+            exit 1
+          fi
+          IFS=',' read -r -a base_rev_list <<< "${base_revs}"
+          # Several ids = the PR adds a merge revision joining a multi-head base.
+          # Downgrading to ONE parent undoes the merge and leaves the other parent
+          # as a head, so `current` must afterwards list every parent.
+          base_rev="${base_rev_list[0]}"
+
+          history_lines=$(python3 -m alembic history -r "${base_rev}:head" | grep -c .)
+          # `history -r X:head` always includes the edge *into* X as its last
+          # line (see e.g. `alembic history -r 0025_app_source_bindings:head`
+          # printing both `0025 -> 0026` and `0024 -> 0025`) -- subtract 1 to
+          # get the count of revisions that actually apply going from X to head.
+          revision_count=$((history_lines - 1))
+          echo "revisions to apply (base ${base_revs} -> head): ${revision_count}"
+          if [ "${revision_count}" -le 0 ]; then
+            echo "::error::0 revisions between base ${base_revs} and head -- nothing for this gate to verify."
+            exit 1
+          fi
+
+          echo "== downgrade to prior base revision ${base_rev} (parents: ${base_revs}) =="
+          python3 -m alembic downgrade "${base_rev}"
+          current_after_downgrade=$(python3 -m alembic current)
+          for parent in "${base_rev_list[@]}"; do
+            if ! printf '%s\n' "${current_after_downgrade}" | grep -q "${parent}"; then
+              echo "::error::downgrade to ${base_rev} completed without error, but \`alembic current\` reports '${current_after_downgrade}' (missing ${parent}) -- the DB didn't actually roll back."
+              exit 1
+            fi
+          done
+
+          echo "== upgrade head (2nd pass) =="
+          python3 -m alembic upgrade head
+          current_2=$(python3 -m alembic current)
+          if [ -z "${current_2}" ]; then
+            echo "::error::second alembic upgrade head completed without error, but \`alembic current\` reports no stamped revision -- the DB never actually re-advanced."
+            exit 1
+          fi
+
+          echo "::notice::alembic migration chain verified -- ${revision_count} revision(s) applied from ${base_rev} to head, round-tripped via downgrade/upgrade. Final revision: ${current_2}"
+
+
+      # H-1/H-3 -- per-service database accounts, proven on real Postgres: a TRUE fresh
+      # `alembic upgrade head` replay in throwaway containers (docker is preinstalled on
+      # ubuntu-latest), then the full privilege matrix, cross-service denial, RLS, the closed
+      # hub_admin escalation chain, rotation, downgrade round-trip and the dev opt-in guard
+      # (alembic/tests/test_0055_per_service_db_roles.py), plus the no-docker catalog/password/
+      # repo-credential guards. No `|| true`: a collected-zero state exits 5 and fails the step.
+      - name: Install Helm (chart <-> database credential round trip)
+        if: steps.changes.outputs.any == 'true'
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2  # v5
+        with:
+          version: 'v3.13.0'
+
+      - name: Per-service DB role isolation (real Postgres)
+        if: steps.changes.outputs.any == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pytest \
+            alembic/tests/test_service_roles_catalog.py \
+            alembic/tests/test_0055_per_service_db_roles.py \
+            alembic/tests/test_chart_credentials_roundtrip.py \
+            -v -p no:cacheprovider
 
   web-builds:
     name: Build ${{ matrix.name }}
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.node == 'true') }}
+    # bare dal2-alpha-ci image has no cc/cmake/libatomic and sudo is blocked (no-new-privileges): C-toolchain / node jobs stay on hosted ubuntu-latest until a custom runner image bakes them in
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -102,9 +838,492 @@ jobs:
       - name: Rebuild approved native dependency
         run: npm rebuild ${{ matrix.native_dependency }}
 
-      - name: Run frontend tests
+      - name: Run frontend tests (90% coverage gate)
         if: matrix.test
-        run: npm test
+        run: npm run coverage
 
       - name: Build
         run: npm run build
+
+  helm-chart-lint:
+    name: Helm chart lint + hook dependency ordering
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.helm == 'true') }}
+    # egress allowlist pending admin CNP update
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+
+      - name: Install Helm
+        uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2  # v5
+        with:
+          version: 'v3.13.0'
+
+      # The chart render tests that prove BOTH helm majors (test_interactions_gateway_render.py) need a
+      # helm 4 next to the helm 3 above; a missing major is a CI FAILURE there, never a skip. Exact
+      # version, sha256-verified, exposed as HELM4_BIN (never replaces `helm`).
+      - name: Install Helm 4 (second major for dual-major render tests)
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/helm4.tgz https://get.helm.sh/helm-v4.0.0-linux-amd64.tar.gz
+          echo "c77e9e7c1cc96e066bd240d190d1beed9a6b08060b2043ef0862c4f865eca08f  /tmp/helm4.tgz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/helm4"
+          tar -xzf /tmp/helm4.tgz -C "$RUNNER_TEMP/helm4" --strip-components=1 linux-amd64/helm
+          "$RUNNER_TEMP/helm4/helm" version --short
+          echo "HELM4_BIN=$RUNNER_TEMP/helm4/helm" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      - name: Install check dependencies
+        run: pip install --no-cache-dir pyyaml==6.0.2 pytest==9.1.1 cryptography==50.0.1
+
+      # scripts/ci/tests/test_hub_api_service_jwt_auto_provision.sh runs the REAL
+      # flask_core.service_jwt.load_issuer_from_env (what hub_api/app.py::startup
+      # calls). `import flask_core.service_jwt` executes flask_core/__init__.py, which
+      # imports pydal, penguin-dal, quart, authlib, PyJWT, posthog, opentelemetry... --
+      # none of which the three packages above provide, so the step died with
+      # `ModuleNotFoundError: No module named 'pydal'`. Install flask_core's own
+      # hash-pinned lockfile (the same file python-unit installs) rather than
+      # hand-picking a partial subset that would break again on the next import.
+      - name: Install flask_core runtime dependencies (hash-pinned)
+        run: pip install --require-hashes --disable-pip-version-check -r libs/flask_core/requirements.txt
+
+      # fix/preexisting-test-failures: k8s/helm/waddlebot/tests/ (34 helm-template
+      # assertion tests, incl. TestSeederPlatformConnections's
+      # CORE_BUNDLES_PLATFORM_CONNECTIONS check) was never wired into any CI job --
+      # it could regress silently with nothing failing. Running it directly as
+      # `pytest <dir>` (no `|| true`/continue-on-error) means a 0-tests-collected
+      # state (e.g. the dir gets moved/renamed) fails this step with pytest's own
+      # exit code 5, never a silent pass -- critical-rules.md Verification Integrity.
+      - name: Helm chart template tests (pytest)
+        run: python3 -m pytest k8s/helm/waddlebot/tests/ -v
+
+      # hub-api owns bootstrap: every non-hub-api Deployment/Job must start behind the shared
+      # wait-for-hub-api init container; pre-hub-api hooks are exempt only via the reasoned tables in
+      # the checker. It was previously reachable only through `make test-helm-matrix` (never run by
+      # CI), so release drifted to 3 violating Jobs with nothing red. Fails on zero workloads examined;
+      # tests/test_wait_for_hub_api_gate.py (pytest step above) proves a planted Job fails it.
+      - name: wait-for-hub-api gate (every non-hub-api workload waits for hub-api)
+        run: make check-wait-for-hub-api
+
+      # fresh-install hook ordering (alpha 2026-10-01): no DB-dependent Job may be a pre-install hook
+      # (in-chart Postgres only exists after the pre-install phase), and db-migrate must be exactly
+      # post-install,pre-upgrade. Previously reachable only via `make test-helm-matrix` (never run by
+      # CI). Fails on zero Jobs examined; tests/test_helm_hook_phases_gate.py (pytest step above)
+      # proves a planted DB-dependent pre-install hook fails it.
+      - name: Helm hook-phase gate (DB-dependent Jobs never pre-install)
+        run: make check-helm-hook-phases
+
+      # Dead values keys / never-included helpers. Runs its own planted-violation unit tests first,
+      # prints keys/templates/helpers examined; intentional keeps need a reasoned allowlist entry.
+      - name: Chart values audit (no dead values keys / unused helpers)
+        run: make audit-chart-values
+
+      # #1382 -- a service-leaf Certificate whose SAN falls outside the internal CA's
+      # permitted X.509 nameConstraint subtrees is rejected by rustls-webpki (which checks
+      # EVERY SAN, not just the dialled name), crashlooping the consumer and blocking
+      # `helm --wait` on every deploy. The pytest run above already exercises the
+      # cryptographic render test; this makes it a NAMED, standalone gate that renders
+      # every env and fails LOUD (never a skip) if helm/openssl is missing.
+      - name: Cert name-constraints gate (#1382, all envs)
+        run: make check-cert-name-constraints
+
+      # #1391 -- a helm hook Job with no (or too-large) activeDeadlineSeconds, or long/serial
+      # work (precompile) run AS a blocking hook, can hang `helm --wait` past the deploy
+      # timeout and time the release out. Asserts every hook Job is bounded below the deploy
+      # helm --timeout, for the alpha + beta topologies. Prints hooks examined; zero = fail.
+      - name: Helm hook timeout gate (#1391, all envs)
+        run: make check-helm-hook-timeouts
+
+      # changed-only alpha deploys pin each image via global.imageTags; this proves a pinned
+      # (unchanged) image keeps its pod template byte-identical, so it does NOT restart, and
+      # that a rebuilt image changes only its own workloads. Exits non-zero if helm renders 0.
+      - name: Alpha per-image pins restart only changed workloads
+        run: python3 scripts/ci/check-alpha-image-pins.py
+
+      # fix/helm-hook-rbac-ordering -- helm.sh/hook-annotated Jobs run BEFORE any
+      # regular (non-hook) chart resource. A pre-install/pre-upgrade Job whose
+      # serviceAccountName or mounted ConfigMap/Secret resolves to a regular resource
+      # (instead of a hook at a strictly lower weight, or a documented allowlist entry)
+      # will fail on first install with "serviceaccounts/secrets ... not found" once
+      # activeDeadlineSeconds expires -- exactly the class of bug fixed on this branch.
+      # scripts/ci/check-helm-hook-dependency-ordering.py asserts this statically for
+      # every environment's rendered manifests so it can never silently regress.
+      - name: helm lint (alpha)
+        run: |
+          set -euo pipefail
+          helm lint k8s/helm/waddlebot --values k8s/helm/waddlebot/values-alpha.yaml
+
+      - name: helm template + hook dependency ordering check (alpha)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-alpha.yaml \
+            --kube-version 1.30.0 \
+          | python3 scripts/ci/check-helm-hook-dependency-ordering.py
+
+      # fix/helm-platform-credentials -- regression gate for the alpha incident where
+      # a routine `helm upgrade` overwrote the REAL Discord bot token with the
+      # values-alpha.yaml dev placeholder. Asserts no rendered Secret or workload env
+      # carries a REPLACE_ME/CHANGE_ME/changeme/example-shaped credential value.
+      - name: helm template + placeholder credential check (alpha)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-alpha.yaml \
+            --kube-version 1.30.0 \
+          | python3 scripts/ci/check-no-placeholder-credentials.py
+
+      # fix/helm-apply-errors -- neither helm lint nor helm template runs the rendered
+      # YAML through API validation, so a duplicate Service port name or a container
+      # env entry setting both `value` and `valueFrom` (both rejected only at apply
+      # time -- see scripts/ci/check-helm-rendered-manifest-invariants.py's module
+      # docstring) passed both of the steps above and reached the live alpha cluster.
+      # kubeconform can't catch either: the OpenAPI schema permits both cases, the
+      # constraint is API-server business logic, not a schema shape -- hence the
+      # small dedicated script instead.
+      - name: helm template + rendered-manifest invariants (alpha)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-alpha.yaml \
+            --kube-version 1.30.0 \
+          | python3 scripts/ci/check-helm-rendered-manifest-invariants.py
+
+      # regression: seeder VALKEY_URL REPLACE_ME / missing TLS wiring -- the
+      # core-bundle-seeder Job (and hub-api, same valkey_admin_client.build_client() call
+      # path) used to inherit a plaintext VALKEY_URL from envFrom's chart Secret alone and
+      # crash-looped on alpha ("VALKEY_URL must use rediss://"). Checks the EFFECTIVE env
+      # (envFrom merged with explicit env, matching Kubernetes' own resolution order)
+      # never resolves to a REPLACE_ME placeholder, and that core-bundle-seeder/hub-api
+      # mount the same valkey-ca CA volume the Rust data-plane Deployments do.
+      - name: helm template + seeder Valkey TLS wiring check (alpha)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-alpha.yaml \
+            --kube-version 1.30.0 \
+          | python3 scripts/ci/check-seeder-valkey-tls-wiring.py
+
+      # #508/#509 -- hub-api publishes bundles to the bucket in its ConfigMap's BUNDLE_BUCKET_NAME;
+      # every svc-bundles-executor workload must read the SAME bucket and the SeaweedFS hub-api
+      # identity must hold Read/Write/List on it, else publish "succeeds" and the executor 404s.
+      - name: helm template + bundle bucket wiring check (alpha)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-alpha.yaml \
+            --kube-version 1.30.0 \
+          | python3 scripts/ci/check-bundle-bucket-wiring.py
+
+      # values-beta.yaml pins global.deploymentTier=production, which requires every
+      # generated secret to be supplied explicitly (or already present on a live
+      # cluster via `lookup`) -- neither is available to an offline `helm template` in
+      # CI. Overriding to the alpha secret-generation tier here renders the SAME
+      # beta topology/resource set (hooks, weights, RBAC) purely so this ordering
+      # check can run against it; it is not a substitute for the real beta deploy.
+      - name: helm lint (beta topology)
+        run: |
+          set -euo pipefail
+          helm lint k8s/helm/waddlebot --values k8s/helm/waddlebot/values-beta.yaml \
+            --set global.deploymentTier=alpha
+
+      - name: helm template + hook dependency ordering check (beta topology)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-beta.yaml \
+            --kube-version 1.30.0 \
+            --set global.deploymentTier=alpha \
+          | python3 scripts/ci/check-helm-hook-dependency-ordering.py
+
+      - name: helm template + placeholder credential check (beta topology)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-beta.yaml \
+            --kube-version 1.30.0 \
+            --set global.deploymentTier=alpha \
+          | python3 scripts/ci/check-no-placeholder-credentials.py
+
+      - name: helm template + rendered-manifest invariants (beta topology)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-beta.yaml \
+            --kube-version 1.30.0 \
+            --set global.deploymentTier=alpha \
+          | python3 scripts/ci/check-helm-rendered-manifest-invariants.py
+
+      - name: helm template + bundle bucket wiring check (beta topology)
+        run: |
+          set -euo pipefail
+          helm template waddlebot k8s/helm/waddlebot \
+            --values k8s/helm/waddlebot/values-beta.yaml \
+            --kube-version 1.30.0 \
+            --set global.deploymentTier=alpha \
+          | python3 scripts/ci/check-bundle-bucket-wiring.py
+
+      # fix/alpha-deploy-context-allowlist -- KUBE_CONTEXT=dal2-beta (or any
+      # context outside local-alpha/microk8s) must be rejected by
+      # scripts/alpha-deploy.sh before docker/helm/kubectl are ever invoked,
+      # since values-alpha.yaml auto-generates secrets on upgrade.
+      - name: alpha-deploy.sh KUBE_CONTEXT allowlist regression test
+        run: bash scripts/ci/tests/test_alpha_deploy_context_allowlist.sh
+
+      # fix/alpha-deploy-hub-webui -- SERVICES omitted hub-webui (and the
+      # plain-name Python svc-ingest/svc-process/svc-action images deployed
+      # alongside their *-rust counterparts), causing ImagePullBackOff on a
+      # fresh alpha build. check_images_in_registry now HEAD-checks every
+      # chart-referenced image against the registry before helm ever runs.
+      - name: alpha-deploy.sh missing-image preflight regression test
+        run: bash scripts/ci/tests/test_alpha_deploy_image_preflight.sh
+
+      # resolve-433 -- the dev box's hourly `docker system prune -a` wipes the
+      # local BuildKit cache, so every build was a cold build (~25min). Builds
+      # now go through a dedicated docker-container buildx builder with
+      # --cache-from/--cache-to pointed at the MicroK8s registry (survives
+      # the prune, unlike docker's own cache store).
+      - name: alpha-deploy.sh registry build-cache regression test
+        run: bash scripts/ci/tests/test_alpha_deploy_build_cache.sh
+
+      # fix/preexisting-test-failures: this test existed but was never wired into
+      # any CI job, so its egress-proxy/bundle-executor build-list coverage could
+      # silently drift with nothing failing (exactly the Dockerfile-path drift
+      # this test was written to catch).
+      - name: alpha-deploy.sh service build-list regression test
+        run: bash scripts/ci/tests/test_alpha_deploy_service_build_list.sh
+
+      # fix/alpha-deploy-executor-and-failfast -- alpha-deploy.sh could exit 0
+      # on a real deploy failure: the Deployment rollout-status loop only
+      # logged `err` and kept going, and nothing checked that `helm upgrade
+      # --install` actually left the release `deployed`. Both now propagate a
+      # non-zero exit -- see this test's own header for the full rationale.
+      - name: alpha-deploy.sh failure-propagation regression test
+        run: bash scripts/ci/tests/test_alpha_deploy_failure_propagation.sh
+
+      # fix/alpha-deploy-executor-and-failfast -- real `helm template` render
+      # assertions (not stubbed) for the svc-bundles-executor OOM-fix resources,
+      # startupProbe cold-compile budget, SHA-tagged image, and the removal
+      # of the legacy single-bundle env from svc-process-rust/svc-action-rust.
+      - name: alpha render -- svc-bundles-executor + legacy-env regression test
+        run: bash scripts/ci/tests/test_alpha_render_bundle_executor.sh
+
+      # feature/hub-grpc-env-wiring -- PR #561 (PII tokenization, default ON) + #569
+      # (fail loud at startup if HUB_API_GRPC_ENDPOINT/SERVICE_JWT_TOKEN_ENDPOINT are
+      # unset) require svc-process-rust/svc-action-rust to render these non-empty or
+      # every tokenization-enabled pod crash-loops.
+      - name: alpha render -- hub gRPC client env wiring regression test
+        run: bash scripts/ci/tests/test_hub_grpc_env_wiring.sh
+
+      # fix/hub-api-grpc-service-jwt-issuer -- the auto-provisioned
+      # `service-jwt-signing-key` Secret's shape (unsuffixed key name, raw
+      # base64 seed instead of kid-suffixed PEM) silently never matched what
+      # `flask_core.service_jwt.load_issuer_from_env` scans for, so hub-api's
+      # internal gRPC listener (port 50204) was skipped on every alpha
+      # deploy, blocking svc-process/svc-action's HubClient and the whole
+      # PII-tokenization data path. Runs the real rendered Job script against
+      # a mocked kubectl and feeds its output through the real Python loader.
+      - name: alpha render -- hub-api service_jwt auto-provisioning regression test
+        run: bash scripts/ci/tests/test_hub_api_service_jwt_auto_provision.sh
+
+      # fix/legacy-path-mutually-exclusive -- the check above hard-requires a
+      # svc-bundles-executor Deployment (alpha-only); this covers the bare render
+      # (base values.yaml defaults) and every other topology, none of which
+      # reach that executor-gated assertion.
+      - name: bare + beta/gamma/production render -- legacy single-app env regression test
+        run: bash scripts/ci/tests/test_no_legacy_single_app_env.sh
+
+      # regression: all-digit short SHA rendered as %!s(int64=...) image tag
+      # (alpha 2026-10-03) -- `--set global.imageTag=35604387` type-infers the
+      # all-digit value as an int64, and every chart template building
+      # `repo:tag` via Go's `printf "%s"` rendered the corrupted
+      # `%!s(int64=35604387)` instead of the tag. Fixed via `--set-string` in
+      # every deploy script/workflow plus `| toString` on every chart-side tag
+      # build; this asserts both the old `--set` call style and the fixed
+      # `--set-string` style render a clean tag with no `%!` anywhere.
+      - name: alpha render -- all-digit short SHA image tag regression test
+        run: bash scripts/ci/tests/test_image_tag_all_digit_sha.sh
+
+      # fix/smoke-precompile-pod-exclusion -- the deploy smoke step's generic pod-phase scan
+      # excluded precompile batch pods by the waddlebot.io/workload label. A CronJob batch pod
+      # created before that label was added to the chart does not carry it, and k8s equality
+      # `!=` selects label-less pods, so a stale/stuck precompile pod (alpha deploy 43894038667,
+      # waddlebot-executor-precompile-29914020-cnpqp) was counted as bad and failed the whole
+      # deploy. The scan now excludes precompile batch pods by stable NAME; a Failed precompile
+      # batch Job still trips the gate (step 2b). The bash test embeds the pre-fix label scan to
+      # prove it regresses on the stale pod.
+      - name: smoke step -- precompile pod-exclusion + batch-gate regression tests
+        run: |
+          set -euo pipefail
+          bash scripts/ci/smoke/tests/test-pod-phase-check.sh
+          python3 -m pytest -q -p no:cacheprovider \
+            scripts/ci/smoke/tests/test_pod_phase_classify.py \
+            scripts/ci/smoke/tests/test_precompile_batch_gate.py
+
+      # Static chart-values audit: every values key must be consumed by a template and
+      # every template reference must resolve. Fails the job on any finding (no `|| true`);
+      # zero items examined is a failure inside the target itself.
+      - name: chart values audit (static)
+        run: |
+          set -euo pipefail
+          make audit-chart-values
+
+      # Deep chart-values audit (~3 min): renders each env var of our containers and runs a
+      # delete-and-render pass over every values key. Needs helm (azure/setup-helm above,
+      # on PATH) and pytest + pyyaml (installed by "Install check dependencies" above);
+      # no additional installs required.
+      - name: chart values audit (deep, delete-and-render)
+        run: |
+          set -euo pipefail
+          make audit-chart-values-deep HELM=helm
+
+  dockerfile-rust-path-deps:
+    name: Dockerfile.rust path-dependency coverage
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    # Static analysis of the current tree only (no diff needed) -- narrower
+    # than the workflow-level default, matching alembic-migration-chain's
+    # own least-privilege override.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      # Regression gate for gh-425/gh-498/gh-465/gh-468/gh-469: a Rust
+      # service Dockerfile that COPYs a sibling crate directly but misses a
+      # deeper transitive same-repo path dependency (e.g. bundle-host-http's
+      # own path dependency on egress-assertion) fails INSIDE `cargo build`,
+      # discovered only after a full CI round trip. This proves every
+      # transitive path dep is COPYed before Docker ever runs.
+      - name: Check Dockerfile.rust path-dependency coverage
+        run: python3 scripts/ci/check-dockerfile-rust-path-deps.py
+
+      # Standing rule: every dependency is hash-pinned. Any `pip install` in any Dockerfile must
+      # be `--require-hashes`, or a local-path `--no-deps --no-build-isolation` install after a
+      # hash-locked one in the same build stage (the old unhashed flask_core install is the
+      # failing fixture in scripts/ci/tests/test_check_dockerfile_pip_hashes.py).
+      - name: Check every Dockerfile pip install is hash-locked
+        run: python3 scripts/ci/check-dockerfile-pip-hashes.py
+
+  alembic-single-head:
+    name: Alembic single-head invariant (static, no DB)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    # Pure revision-graph walk over alembic/versions/*.py source text -- no
+    # DB, no alembic package import -- so this runs on every PR regardless
+    # of whether alembic/** changed, unlike the heavier real-Postgres
+    # alembic-migration-chain job above.
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      # Regression gate for a class of bug hit 4x: diverged alembic heads
+      # (a stacked-branch rebase or a same-cycle parallel migration PR
+      # leaves two revisions both claiming no successor) plus the Postgres
+      # VARCHAR(32) revision-id width limit and dangling down_revision refs.
+      - name: Check single alembic head
+        run: bash scripts/ci/check-alembic-single-head.sh .
+
+  openapi-drift:
+    name: OpenAPI spec drift (openapi/v1.yaml matches generated)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.python == 'true') }}
+    # bare dal2-alpha-ci image has no `make` (and sudo is blocked): stays on hosted ubuntu-latest until a custom runner image bakes it in
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: hub_api/requirements.txt
+
+      # The generator imports create_app(), which needs the full hub-api
+      # runtime set. defusedxml + signxml (services/sso_saml.py) were missing
+      # on py3.13 and broke `make openapi-hubapi`; both are hash-pinned in
+      # requirements.txt -- the import assert fails loudly if that regresses.
+      - name: Install openapi-gen dependencies
+        run: |
+          set -euo pipefail
+          pip install --disable-pip-version-check --require-hashes -r hub_api/requirements.txt
+          pip install --disable-pip-version-check --require-hashes -r libs/flask_core/requirements.txt
+          pip install --disable-pip-version-check "PyYAML>=6.0.2,<7.0.0"
+          python3 -c "import authlib, defusedxml, signxml, yaml"
+
+      - name: Fail on OpenAPI spec drift
+        run: make check-openapi-drift
+
+  lockfile-no-downgrades:
+    name: Lockfile additions-only (no silent version changes)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.any_code == 'true') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'merge_group' && !endsWith(github.event.merge_group.base_ref, '/main')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && 'dal2-alpha-ci' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: '3.13'
+
+      # PR body is written to a file via env var (never interpolated into
+      # the run script directly -- zizmor template-injection) so the check
+      # script can read it without any `${{ }}` expansion touching shell text.
+      - name: Write PR body to file
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$PR_BODY" > /tmp/pr-body.txt
+
+      # Regression gate for gh-425: an unrelated PR silently changed an
+      # EXISTING lockfile package's version (buried in a large Cargo.lock/
+      # package-lock.json/hashed-requirements.txt diff) and nobody noticed
+      # in review. Additions are always fine; a version change on a
+      # pre-existing package must carry an explicit
+      # `lockfile-bump: <pkg> <old>-><new> <reason>` line in the PR body or
+      # a commit message, or this job fails.
+      - name: Check lockfiles for unacknowledged version changes
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/check-lockfile-no-downgrades.py \
+            --merge-base "${PR_BASE_SHA}" \
+            --head HEAD \
+            --pr-body-file /tmp/pr-body.txt

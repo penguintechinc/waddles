@@ -12,20 +12,28 @@ under the current login flow.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
 from flask_core.api_utils import error_response
 from flask_core.tenancy import tenant_middleware
-from quart import Blueprint, current_app, redirect, request
+from quart import Blueprint, after_this_request, current_app, redirect, request
 from quart_schema import validate_request, validate_response
 
 from config import HubAPIConfig
 from services import identity_service
-from services.current_user import get_current_user_id
+from services import install_state_binding as binding
+from services.current_user import get_current_session_id, get_current_user_id
 from services.errors import ApiError
 
+logger = logging.getLogger(__name__)
+
 identity_bp = Blueprint("v1_user_identities", __name__, url_prefix="/api/v1/user/identities")
+
+#: ``__Host-`` cookie binding an identity-link `state` to the initiating browser.
+IDENTITY_BINDING_COOKIE = binding.cookie_name("identity_link")
+LINK_STATE_TTL_S = binding.LINK_STATE_TTL_S
 
 
 def _cfg() -> HubAPIConfig:
@@ -120,7 +128,7 @@ def _dto(row: object) -> IdentityDTO:
 
 
 @identity_bp.route("", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_response(ListIdentitiesResponse)
 async def list_identities() -> ListIdentitiesResponse:
     """List identities."""
@@ -131,7 +139,7 @@ async def list_identities() -> ListIdentitiesResponse:
 
 
 @identity_bp.route("/primary", methods=["GET"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_response(PrimaryIdentityResponse)
 async def get_primary_identity() -> PrimaryIdentityResponse:
     """Get primary identity."""
@@ -142,7 +150,7 @@ async def get_primary_identity() -> PrimaryIdentityResponse:
 
 
 @identity_bp.route("/primary", methods=["PUT"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_request(SetPrimaryIdentityRequest)
 @validate_response(MessageResponse)
 async def set_primary_identity(
@@ -161,22 +169,32 @@ async def set_primary_identity(
 
 
 @identity_bp.route("/link/<platform>", methods=["POST"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_response(LinkStartResponse)
 async def start_identity_link(platform: str) -> LinkStartResponse | tuple[dict[str, object], int]:
     """Start identity link."""
     async_dal, dal = _dal()
     try:
         user_id = get_current_user_id(request)
+        nonce = binding.new_nonce()
         authorize_url, state = await identity_service.start_identity_link(
             async_dal,
             dal,
             user_id=user_id,
             platform=platform,
             callback_base_url=_cfg().identity_callback_base_url,
+            binding_nonce=nonce,
         )
     except ApiError as exc:
+        logger.warning("identity.link_start.refused type=%s code=%s", type(exc).__name__, exc.code)
         return _err(exc)
+
+    @after_this_request
+    def _bind_browser(response: Any) -> Any:
+        """Bind the link state to THIS browser (``__Host-`` HttpOnly Secure SameSite=Lax)."""
+        binding.set_binding_cookie(response, IDENTITY_BINDING_COOKIE, nonce, LINK_STATE_TTL_S)
+        return response
+
     return LinkStartResponse(success=True, authorizeUrl=authorize_url, state=state)
 
 
@@ -198,22 +216,38 @@ async def identity_link_callback(platform: str):  # type: ignore[no-untyped-def]
             code=code,
             state=state,
             callback_base_url=_cfg().identity_callback_base_url,
+            binding_nonce=request.cookies.get(IDENTITY_BINDING_COOKIE),
         )
-    except ApiError:
-        return redirect(f"{frontend_origin}/settings/identities?error=linking_failed")
-    return redirect(f"{frontend_origin}/settings/identities?success=linked&platform={platform}")
+    except ApiError as exc:
+        logger.warning(
+            "identity.link_callback.refused type=%s code=%s", type(exc).__name__, exc.code
+        )
+        error = (
+            exc.code if exc.code in (binding.ERR_BINDING, binding.ERR_STATE) else "linking_failed"
+        )
+        return redirect(f"{frontend_origin}/settings/identities?error={error}")
+    page = redirect(f"{frontend_origin}/settings/identities?success=linked&platform={platform}")
+    binding.clear_binding_cookie(page, IDENTITY_BINDING_COOKIE)
+    return page
 
 
 @identity_bp.route("/<platform>", methods=["DELETE"])
-@tenant_middleware  # type: ignore[untyped-decorator]
+@tenant_middleware  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def unlink_identity(platform: str) -> MessageResponse | tuple[dict[str, object], int]:
     """Unlink identity."""
     async_dal, dal = _dal()
     try:
         user_id = get_current_user_id(request)
-        await identity_service.unlink_identity(async_dal, dal, user_id=user_id, platform=platform)
+        await identity_service.unlink_identity(
+            async_dal,
+            dal,
+            user_id=user_id,
+            platform=platform,
+            keep_session_id=get_current_session_id(request),
+        )
     except ApiError as exc:
+        logger.warning("unlink_identity rejected: code=%s status=%s", exc.code, exc.status_code)
         return _err(exc)
     return MessageResponse(success=True, message="Identity unlinked successfully")
 

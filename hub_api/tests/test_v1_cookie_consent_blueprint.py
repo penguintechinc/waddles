@@ -19,6 +19,7 @@ went red (201 instead of 403); reverted, green again.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -38,6 +39,17 @@ def app(privacy_db: Any) -> Quart:
     quart_app.config["async_dal"] = privacy_db
     quart_app.config["HUB_API_CONFIG"] = None
     return quart_app
+
+
+@pytest.fixture(autouse=True)
+def _hub_users(privacy_db: Any) -> None:
+    """Real `hub_users` rows for every JWT subject (exclusions resolve `hub_users.uuid`)."""
+    dal = privacy_db.dal
+    for user_id in range(1, 61):
+        dal.hub_users.insert(
+            id=user_id, email=f"u{user_id}@example.com", username=f"u{user_id}", is_active=True
+        )
+    dal.commit()
 
 
 @pytest.fixture
@@ -119,6 +131,25 @@ class TestSaveConsent:
         assert body["data"]["preferences"]["functional"] is True
         assert body["data"]["consentId"] is not None
         assert "waddlebot_consent_id" in response.headers.get("Set-Cookie", "")
+
+    @pytest.mark.parametrize("method", ["banner", "preferences", "do_not_sell"])
+    async def test_consent_method_enum_values_accepted(self, client: Any, method: str) -> None:
+        """Exactly the values the webui's CookieConsentContext sends are accepted."""
+        response = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"functional": True}, "consentMethod": method},
+        )
+        assert response.status_code == 200
+
+    @pytest.mark.parametrize("method", ["admin_dsar", "x" * 5000, "<script>", "", None, 7])
+    async def test_consent_method_outside_enum_is_400(self, client: Any, method: Any) -> None:
+        """`consentMethod` is a closed enum: free text (even server-only `admin_dsar`) is 400."""
+        response = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"functional": True}, "consentMethod": method},
+        )
+        assert response.status_code == 400
+        assert "waddlebot_consent_id" not in response.headers.get("Set-Cookie", "")
 
     async def test_gpc_overrides_marketing_true_in_request_body(self, client: Any) -> None:
         response = await client.post(
@@ -215,6 +246,165 @@ class TestUpdatePreferences:
         assert body["data"]["preferences"]["analytics"] is True
 
 
+class TestDoNotSellPersistence:
+    """Regression (CCPA/CPRA statutory right): `doNotSell` must survive later writes.
+
+    Before the fix `update_preferences()`/`revoke_consent()` replaced the
+    stored preferences object wholesale with a payload that never carried
+    `doNotSell`, and `save_consent()` replaced it with a request DTO whose
+    `doNotSell` defaulted to `False` when omitted -- each silently reverted
+    a user's opt-out to "sell/share allowed". These tests assert the
+    opt-out (explicit or GPC-originated) survives every subsequent write
+    and that an *explicit* opt-back-in still works.
+    """
+
+    async def _opt_out(self, client: Any, user_id: int, **extra_headers: str) -> None:
+        response = await client.post(
+            "/api/v1/cookie",
+            headers={**_headers(user_id), **extra_headers},
+            json={"preferences": {"functional": True, "doNotSell": True}},
+        )
+        assert response.status_code == 200
+        assert (await response.get_json())["data"]["preferences"]["doNotSell"] is True
+
+    async def _stored_do_not_sell(self, client: Any, user_id: int) -> bool:
+        # No Sec-GPC header on the read: it reflects only what is STORED.
+        response = await client.get("/api/v1/cookie", headers=_headers(user_id))
+        body = await response.get_json()
+        assert body["data"]["gpcApplied"] is False
+        return bool(body["data"]["preferences"]["doNotSell"])
+
+    async def test_do_not_sell_survives_unrelated_preferences_update(self, client: Any) -> None:
+        await self._opt_out(client, 30)
+
+        response = await client.patch(
+            "/api/v1/cookie/preferences",
+            headers=_headers(30),
+            json={"preferences": {"functional": True, "analytics": True}},
+        )
+
+        assert response.status_code == 200
+        body = await response.get_json()
+        assert body["data"]["preferences"]["analytics"] is True
+        assert body["data"]["preferences"]["doNotSell"] is True
+        assert await self._stored_do_not_sell(client, 30) is True
+
+    async def test_gpc_originated_opt_out_survives_preferences_update(self, client: Any) -> None:
+        """GPC state persists: stored via a `Sec-GPC: 1` POST, kept by a later header-less PATCH."""
+        response = await client.post(
+            "/api/v1/cookie",
+            headers={**_headers(31), "Sec-GPC": "1"},
+            json={"preferences": {"analytics": True}},
+        )
+        assert (await response.get_json())["data"]["preferences"]["doNotSell"] is True
+
+        await client.patch(
+            "/api/v1/cookie/preferences",
+            headers=_headers(31),
+            json={"preferences": {"functional": True}},
+        )
+
+        assert await self._stored_do_not_sell(client, 31) is True
+
+    async def test_gpc_header_on_preferences_update_is_honored(self, client: Any) -> None:
+        await client.post("/api/v1/cookie", headers=_headers(32), json={"preferences": {}})
+
+        response = await client.patch(
+            "/api/v1/cookie/preferences",
+            headers={**_headers(32), "Sec-GPC": "1"},
+            json={"preferences": {"marketing": True}},
+        )
+
+        body = await response.get_json()
+        assert body["data"]["gpcApplied"] is True
+        assert body["data"]["preferences"]["marketing"] is False
+        assert body["data"]["preferences"]["doNotSell"] is True
+        assert await self._stored_do_not_sell(client, 32) is True
+
+    async def test_do_not_sell_survives_revoke(self, client: Any) -> None:
+        await self._opt_out(client, 33)
+
+        response = await client.delete("/api/v1/cookie", headers=_headers(33))
+
+        assert response.status_code == 200
+        body = await response.get_json()
+        assert body["data"]["preferences"]["marketing"] is False
+        assert body["data"]["preferences"]["doNotSell"] is True
+        assert await self._stored_do_not_sell(client, 33) is True
+
+    async def test_do_not_sell_survives_save_that_omits_it(self, client: Any) -> None:
+        await self._opt_out(client, 34)
+
+        response = await client.post(
+            "/api/v1/cookie", headers=_headers(34), json={"preferences": {"analytics": True}}
+        )
+
+        body = await response.get_json()
+        assert body["data"]["preferences"]["analytics"] is True
+        assert body["data"]["preferences"]["doNotSell"] is True
+        assert await self._stored_do_not_sell(client, 34) is True
+
+    async def test_explicit_opt_back_in_is_still_honored(self, client: Any) -> None:
+        """Merge must not make the opt-out sticky: an explicit `doNotSell: false` wins."""
+        await self._opt_out(client, 35)
+
+        response = await client.post(
+            "/api/v1/cookie",
+            headers=_headers(35),
+            json={"preferences": {"functional": True, "doNotSell": False}},
+        )
+
+        assert (await response.get_json())["data"]["preferences"]["doNotSell"] is False
+        assert await self._stored_do_not_sell(client, 35) is False
+
+    async def test_new_record_without_do_not_sell_defaults_to_false(self, client: Any) -> None:
+        response = await client.post(
+            "/api/v1/cookie", headers=_headers(36), json={"preferences": {"functional": True}}
+        )
+        assert (await response.get_json())["data"]["preferences"]["doNotSell"] is False
+
+    async def test_unknown_stored_keys_are_preserved_by_update_and_revoke(
+        self, client: Any, privacy_db: Any
+    ) -> None:
+        """Key-by-key merge: keys this endpoint never writes are never dropped."""
+        await client.post(
+            "/api/v1/cookie", headers=_headers(37), json={"preferences": {"doNotSell": True}}
+        )
+        stored = {
+            "necessary": True,
+            "functional": False,
+            "analytics": False,
+            "marketing": False,
+            "doNotSell": True,
+            "sharingOptOutScope": "all",
+        }
+        await privacy_db.update_async(
+            privacy_db.dal.cookie_consent.user_id == 37, preferences=stored
+        )
+
+        await client.patch(
+            "/api/v1/cookie/preferences",
+            headers=_headers(37),
+            json={"preferences": {"functional": True}},
+        )
+        rows = await privacy_db.select_async(
+            privacy_db.dal(privacy_db.dal.cookie_consent.user_id == 37)
+        )
+        after_patch = dict(rows[0].preferences)
+        assert after_patch["sharingOptOutScope"] == "all"
+        assert after_patch["doNotSell"] is True
+        assert after_patch["functional"] is True
+
+        await client.delete("/api/v1/cookie", headers=_headers(37))
+        rows = await privacy_db.select_async(
+            privacy_db.dal(privacy_db.dal.cookie_consent.user_id == 37)
+        )
+        after_revoke = dict(rows[0].preferences)
+        assert after_revoke["sharingOptOutScope"] == "all"
+        assert after_revoke["doNotSell"] is True
+        assert after_revoke["functional"] is False
+
+
 class TestRevokeConsent:
     async def test_revoke_without_token_is_401(self, client: Any) -> None:
         response = await client.delete("/api/v1/cookie")
@@ -307,3 +497,160 @@ class TestPolicyAdminEndpoints:
             "/api/v1/cookie/policy/9.9.9/activate", headers=_admin_headers()
         )
         assert response.status_code == 404
+
+
+class TestConsentVersionAndLifecycle:
+    """Regression tests for DB policy-version sync, expiry, re-consent, and user isolation."""
+
+    async def test_save_and_get_use_active_db_policy_version(
+        self, client: Any, privacy_db: Any
+    ) -> None:
+        """Migration 006 seeds version '1.0' while config defaults to '1.0.0'."""
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        save_resp = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"analytics": True}, "consentMethod": "banner"},
+        )
+        assert save_resp.status_code == 200
+        save_body = await save_resp.get_json()
+        assert save_body["data"]["version"] == "1.0"
+        assert save_body["data"]["requiresUpdate"] is False
+
+        get_resp = await client.get("/api/v1/cookie")
+        assert get_resp.status_code == 200
+        get_body = await get_resp.get_json()
+        assert get_body["data"]["version"] == "1.0"
+        assert get_body["data"]["requiresUpdate"] is False
+
+    async def test_reconsent_after_policy_bump_updates_version_and_expiry(
+        self, client: Any, privacy_db: Any
+    ) -> None:
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        first = await client.post(
+            "/api/v1/cookie",
+            json={"preferences": {"functional": True}, "consentMethod": "banner"},
+        )
+        first_body = await first.get_json()
+        consent_id = first_body["data"]["consentId"]
+
+        # Bump active policy to 2.0 and push expires_at back so re-consent refreshes both.
+        bump = await client.post(
+            "/api/v1/cookie/policy",
+            headers=_admin_headers(),
+            json={"version": "2.0", "content": "v2 text"},
+        )
+        assert bump.status_code == 201
+        past = datetime.now(UTC) - timedelta(days=5)
+        dal(dal.cookie_consent.consent_id == consent_id).update(expires_at=past)
+        dal.commit()
+
+        stale = await (await client.get("/api/v1/cookie")).get_json()
+        assert stale["data"]["version"] == "1.0"
+        assert stale["data"]["requiresUpdate"] is True
+
+        resave = await client.post(
+            "/api/v1/cookie",
+            json={
+                "preferences": {"functional": True, "analytics": True},
+                "consentMethod": "banner",
+            },
+        )
+        assert resave.status_code == 200
+        resave_body = await resave.get_json()
+        assert resave_body["data"]["consentId"] == consent_id
+        assert resave_body["data"]["version"] == "2.0"
+        parsed_expires = datetime.fromisoformat(resave_body["data"]["expiresAt"])
+        if parsed_expires.tzinfo is None:
+            parsed_expires = parsed_expires.replace(tzinfo=UTC)
+        assert parsed_expires > datetime.now(UTC)
+
+        fresh = await (await client.get("/api/v1/cookie")).get_json()
+        assert fresh["data"]["version"] == "2.0"
+        assert fresh["data"]["requiresUpdate"] is False
+
+    async def test_expired_consent_requires_update(self, client: Any, privacy_db: Any) -> None:
+        dal = privacy_db.dal
+        dal.cookie_policy_versions.insert(version="1.0", content="v1 text", is_active=True)
+        dal.commit()
+
+        saved = await (
+            await client.post("/api/v1/cookie", json={"preferences": {"functional": True}})
+        ).get_json()
+        consent_id = saved["data"]["consentId"]
+        dal(dal.cookie_consent.consent_id == consent_id).update(
+            expires_at=datetime.now(UTC) - timedelta(days=1)
+        )
+        dal.commit()
+
+        get_body = await (await client.get("/api/v1/cookie")).get_json()
+        assert get_body["data"]["consentId"] == consent_id
+        assert get_body["data"]["requiresUpdate"] is True
+
+    async def test_anonymous_consent_carries_over_on_login_and_isolates_other_users(
+        self, app: Quart, privacy_db: Any
+    ) -> None:
+        anon_client = app.test_client()
+        saved = await (
+            await anon_client.post("/api/v1/cookie", json={"preferences": {"functional": True}})
+        ).get_json()
+        anon_id = saved["data"]["consentId"]
+
+        # User 20 logs in with the pre-login anonymous cookie: reads it, then claims it.
+        user20 = app.test_client()
+        user20_cookie = {"Cookie": f"waddlebot_consent_id={anon_id}"}
+        pre_claim = await (
+            await user20.get("/api/v1/cookie", headers={**_headers(20), **user20_cookie})
+        ).get_json()
+        assert pre_claim["data"]["consentId"] == anon_id
+        assert pre_claim["data"]["userId"] is None
+        assert pre_claim["data"]["preferences"]["functional"] is True
+
+        claimed = await (
+            await user20.post(
+                "/api/v1/cookie",
+                headers={**_headers(20), **user20_cookie},
+                json={"preferences": {"functional": True, "analytics": True}},
+            )
+        ).get_json()
+        assert claimed["data"]["consentId"] == anon_id
+        assert claimed["data"]["userId"] == 20
+
+        # A different authenticated user presenting user 20's cookie cannot read or overwrite it.
+        user21 = app.test_client()
+        user21_get = await (
+            await user21.get("/api/v1/cookie", headers={**_headers(21), **user20_cookie})
+        ).get_json()
+        assert user21_get["data"]["consentId"] is None
+
+        user21_post = await (
+            await user21.post(
+                "/api/v1/cookie",
+                headers={**_headers(21), **user20_cookie},
+                json={"preferences": {"marketing": True}},
+            )
+        ).get_json()
+        assert user21_post["data"]["consentId"] != anon_id
+        assert user21_post["data"]["userId"] == 21
+
+        # An anonymous caller presenting user 20's cookie also gets a fresh row instead of mutating.
+        other_anon = app.test_client()
+        other_anon_post = await (
+            await other_anon.post(
+                "/api/v1/cookie",
+                headers=user20_cookie,
+                json={"preferences": {"functional": False}},
+            )
+        ).get_json()
+        assert other_anon_post["data"]["consentId"] != anon_id
+        assert other_anon_post["data"]["userId"] is None
+
+        row20 = privacy_db.dal(privacy_db.dal.cookie_consent.consent_id == anon_id).select().first()
+        assert row20.user_id == 20
+        assert row20.preferences["functional"] is True
+        assert row20.preferences["analytics"] is True
