@@ -59,16 +59,9 @@ beforeEach(() => {
   adminApi.getAvailableAIModels.mockResolvedValue({ data: { success: true, data: {} } });
 });
 
-describe('AdminBotDetection tier gate (Premium)', () => {
-  it.each([[1], [undefined], [3]])('is locked with an informative message for tier %s (missing/unknown = Free)', async (tier) => {
+describe('AdminBotDetection (ungated)', () => {
+  it.each([[1], [2], [undefined], [3]])('renders the Bot Detection dashboard for tier %s without TierLocked', async (tier) => {
     await mount(AdminBotDetection, tier);
-    expect(await screen.findByText('Bot Detection requires Premium')).toBeInTheDocument();
-    expect(screen.getByTestId('tier-locked').textContent).toMatch(/on the Free tier/);
-    expect(screen.queryByRole('heading', { name: 'Bot Detection' })).not.toBeInTheDocument();
-  });
-
-  it('is unlocked for Premium (tier 2)', async () => {
-    await mount(AdminBotDetection, 2);
     expect(await screen.findByRole('heading', { name: 'Bot Detection' })).toBeInTheDocument();
     expect(screen.queryByTestId('tier-locked')).not.toBeInTheDocument();
   });

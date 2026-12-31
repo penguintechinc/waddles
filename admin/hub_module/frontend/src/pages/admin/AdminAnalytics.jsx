@@ -180,17 +180,88 @@ function AdminAnalytics() {
       </div>
 
       {/* Activity Chart */}
-      {analytics.activityChart && (
-        <div className="card p-6 mb-6">
-          <h2 className="text-lg font-semibold text-sky-100 mb-4">Activity Chart</h2>
-          <div className="bg-navy-800 rounded-lg p-4 text-center text-navy-400">
-            <p className="text-sm">Activity chart visualization coming soon</p>
-            <p className="text-xs mt-2">
-              {analytics.activityChart.length} data points available
-            </p>
-          </div>
+      <div className="card p-6 mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-sky-100">Activity Chart</h2>
+          {Array.isArray(analytics.activityChart) && analytics.activityChart.length > 0 && (
+            <span className="text-xs text-navy-400">
+              {analytics.activityChart.length} day{analytics.activityChart.length === 1 ? '' : 's'}
+            </span>
+          )}
         </div>
-      )}
+        {Array.isArray(analytics.activityChart) && analytics.activityChart.length > 0 ? (
+          (() => {
+            const points = analytics.activityChart;
+            const maxMessages = Math.max(1, ...points.map((p) => Number(p.messages ?? p.value ?? 0)));
+            const chartWidth = 640;
+            const chartHeight = 180;
+            const padTop = 12;
+            const padBottom = 28;
+            const innerHeight = chartHeight - padTop - padBottom;
+            const slotWidth = chartWidth / points.length;
+            const barWidth = Math.max(4, Math.min(36, slotWidth * 0.65));
+            const labelStep = Math.max(1, Math.ceil(points.length / 8));
+            return (
+              <div className="bg-navy-800 rounded-lg p-4">
+                <svg
+                  role="img"
+                  aria-label={`Daily message activity chart with ${points.length} data points`}
+                  viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                  className="w-full h-48"
+                  preserveAspectRatio="xMidYMid meet"
+                >
+                  <line
+                    x1="0"
+                    y1={padTop + innerHeight}
+                    x2={chartWidth}
+                    y2={padTop + innerHeight}
+                    stroke="currentColor"
+                    className="text-navy-600"
+                    strokeWidth="1"
+                  />
+                  {points.map((point, idx) => {
+                    const value = Number(point.messages ?? point.value ?? 0);
+                    const barHeight = Math.max(value > 0 ? 3 : 0, (value / maxMessages) * innerHeight);
+                    const x = idx * slotWidth + (slotWidth - barWidth) / 2;
+                    const y = padTop + innerHeight - barHeight;
+                    const rawDate = String(point.date || '');
+                    const shortLabel = rawDate.length >= 10 ? rawDate.slice(5, 10) : rawDate;
+                    return (
+                      <g key={`${rawDate}-${idx}`}>
+                        <rect
+                          x={x}
+                          y={y}
+                          width={barWidth}
+                          height={barHeight}
+                          rx="3"
+                          className="fill-sky-400 hover:fill-gold-400 transition-colors"
+                        >
+                          <title>{`${rawDate || `Day ${idx + 1}`}: ${value} messages`}</title>
+                        </rect>
+                        {(idx % labelStep === 0 || idx === points.length - 1) && (
+                          <text
+                            x={x + barWidth / 2}
+                            y={chartHeight - 8}
+                            textAnchor="middle"
+                            fontSize="10"
+                            className="fill-navy-400"
+                          >
+                            {shortLabel}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            );
+          })()
+        ) : (
+          <div className="bg-navy-800 rounded-lg p-6 text-center text-navy-400 text-sm">
+            No activity data recorded yet.
+          </div>
+        )}
+      </div>
 
       {/* Premium Features */}
       {isPremium ? (

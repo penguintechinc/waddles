@@ -6,8 +6,8 @@ import { axeViolations } from '../../../test/axe';
 
 describe('unserved feature registry helpers', () => {
   it('reports registered features as unserved and unknown keys as served', () => {
-    expect(isFeatureServed('mirror-groups')).toBe(false);
-    expect(findUnservedFeature('mirror-groups')?.label).toBe('Mirror groups');
+    expect(isFeatureServed('linked-servers')).toBe(false);
+    expect(findUnservedFeature('linked-servers')?.label).toBe('Linked servers');
     expect(isFeatureServed('no-such-feature-registered')).toBe(true);
     expect(findUnservedFeature('constructor')).toBeUndefined();
   });
@@ -24,12 +24,12 @@ describe('unserved feature registry helpers', () => {
 
 describe('NotAvailableYet', () => {
   it('says the feature is unavailable (not broken) and lists the missing endpoints', () => {
-    render(<NotAvailableYet feature="custom-domains" />);
+    render(<NotAvailableYet feature="linked-servers" />);
     const state = screen.getByTestId('not-available-yet');
-    expect(state).toHaveAttribute('data-feature', 'custom-domains');
-    expect(within(state).getByRole('heading', { name: "Custom domains isn't available yet" })).toBeInTheDocument();
+    expect(state).toHaveAttribute('data-feature', 'linked-servers');
+    expect(within(state).getByRole('heading', { name: "Linked servers isn't available yet" })).toBeInTheDocument();
     expect(within(state).getByText(/Nothing is wrong on your side/i)).toBeInTheDocument();
-    expect(within(state).getByText('GET /api/v1/admin/:communityId/domains')).toBeInTheDocument();
+    expect(within(state).getByText('GET /api/v1/admin/:communityId/servers')).toBeInTheDocument();
   });
 
   it('accepts a custom description and tolerates an unregistered key', () => {
@@ -40,7 +40,7 @@ describe('NotAvailableYet', () => {
   });
 
   it('has no axe violations', async () => {
-    const { container } = render(<NotAvailableYet feature="bot-detection" />);
+    const { container } = render(<NotAvailableYet feature="translation" />);
     expect(await axeViolations(container)).toEqual([]);
   });
 });
@@ -48,7 +48,7 @@ describe('NotAvailableYet', () => {
 describe('ServedFeature', () => {
   it('renders the placeholder instead of children while the feature is unserved', () => {
     render(
-      <ServedFeature feature="mirror-groups">
+      <ServedFeature feature="linked-servers">
         <p>real page</p>
       </ServedFeature>,
     );
@@ -58,7 +58,7 @@ describe('ServedFeature', () => {
 
   it('applies fallbackClassName to the placeholder only', () => {
     render(
-      <ServedFeature feature="mirror-groups" fallbackClassName="py-3">
+      <ServedFeature feature="linked-servers" fallbackClassName="py-3">
         <p>real page</p>
       </ServedFeature>,
     );

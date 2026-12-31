@@ -370,24 +370,24 @@ function App() {
         <Route path="/admin/:communityId/marketplace/:source/:id" element={<CommunityBundlesRedirect />} />
         <Route path="/admin/:communityId/premium" element={<AdminCommunityPremium />} />
         <Route path="/admin/:communityId/stream-overlays" element={<AdminStreamOverlays />} />
-        <Route path="/admin/:communityId/domains" element={<ServedFeature feature="custom-domains"><AdminDomains /></ServedFeature>} />
+        <Route path="/admin/:communityId/domains" element={<AdminDomains />} />
         <Route path="/admin/:communityId/servers" element={<ServedFeature feature="linked-servers"><AdminServers /></ServedFeature>} />
         <Route path="/admin/:communityId/connected-platforms" element={<ServedFeature feature="community-oauth-credentials"><AdminConnectedPlatforms /></ServedFeature>} />
-        <Route path="/admin/:communityId/mirror-groups" element={<ServedFeature feature="mirror-groups"><AdminMirrorGroups /></ServedFeature>} />
+        <Route path="/admin/:communityId/mirror-groups" element={<AdminMirrorGroups />} />
         <Route path="/admin/:communityId/leaderboard" element={<AdminLeaderboardConfig />} />
         <Route path="/admin/:communityId/profile" element={<AdminCommunityProfile />} />
         <Route path="/admin/:communityId/reputation" element={<ReputationRedirect />} />
         <Route path="/admin/:communityId/reputation/policy" element={<CommunityReputationPolicy />} />
         <Route path="/admin/:communityId/reputation/bans" element={<CommunityReputationBans />} />
         <Route path="/admin/:communityId/reputation/history" element={<CommunityReputationHistory />} />
-        <Route path="/admin/:communityId/ai-insights" element={<ServedFeature feature="ai-insights"><AdminAIInsights /></ServedFeature>} />
+        <Route path="/admin/:communityId/ai-insights" element={<AdminAIInsights />} />
         <Route path="/admin/:communityId/ai-config" element={<ServedFeature feature="ai-researcher"><AdminAIResearcherConfig /></ServedFeature>} />
         <Route path="/admin/:communityId/ai-chatter" element={<AdminAIChatterConfig />} />
-        <Route path="/admin/:communityId/bot-detection" element={<ServedFeature feature="bot-detection"><AdminBotDetection /></ServedFeature>} />
-        <Route path="/admin/:communityId/media-byok" element={<ServedFeature feature="media-byok"><AdminMediaByok /></ServedFeature>} />
+        <Route path="/admin/:communityId/bot-detection" element={<AdminBotDetection />} />
+        <Route path="/admin/:communityId/media-byok" element={<AdminMediaByok />} />
         <Route path="/admin/:communityId/announcements" element={<AdminAnnouncements />} />
-        <Route path="/admin/:communityId/analytics" element={<ServedFeature feature="community-analytics"><AdminAnalytics /></ServedFeature>} />
-        <Route path="/admin/:communityId/security" element={<ServedFeature feature="community-security"><AdminSecurity /></ServedFeature>} />
+        <Route path="/admin/:communityId/analytics" element={<AdminAnalytics />} />
+        <Route path="/admin/:communityId/security" element={<AdminSecurity />} />
         <Route path="/admin/:communityId/loyalty" element={<LoyaltySettings />} />
         <Route path="/admin/:communityId/loyalty/leaderboard" element={<LoyaltyLeaderboard />} />
         <Route path="/admin/:communityId/loyalty/giveaways" element={<LoyaltyGiveaways />} />
@@ -397,7 +397,7 @@ function App() {
         <Route path="/admin/:communityId/raffle-customization" element={<AdminRaffleCustomization />} />
         <Route path="/admin/:communityId/shoutouts" element={<AdminShoutouts />} />
         <Route path="/admin/:communityId/translation" element={<ServedFeature feature="translation"><AdminTranslation /></ServedFeature>} />
-        <Route path="/admin/:communityId/music" element={<ServedFeature feature="music-playback"><AdminMusicDashboard /></ServedFeature>} />
+        <Route path="/admin/:communityId/music" element={<AdminMusicDashboard />} />
         <Route path="/admin/:communityId/music/settings" element={<AdminMusicSettings />} />
         <Route path="/admin/:communityId/music/providers" element={<AdminMusicProviders />} />
         <Route path="/admin/:communityId/music/radio" element={<AdminRadioStations />} />
@@ -414,7 +414,7 @@ function App() {
         <Route path="/admin/:communityId/interaction-channels" element={<AdminInteractionChannels />} />
         <Route path="/admin/:communityId/roles" element={<AdminCommunityRoles />} />
         <Route path="/admin/:communityId/members/:userId/analytics" element={<AdminMemberAnalytics />} />
-        <Route path="/admin/:communityId/ai-knowledge" element={<ServedFeature feature="ai-knowledge"><AdminAIKnowledge /></ServedFeature>} />
+        <Route path="/admin/:communityId/ai-knowledge" element={<AdminAIKnowledge />} />
         {/* Wave-1 stub: community bundles slice */}
         <Route path="/admin/:communityId/bundles" element={<AdminCommunityBundles />} />
         <Route path="/admin/:communityId/settings" element={<AdminBundleSettings />} />

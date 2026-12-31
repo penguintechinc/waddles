@@ -157,6 +157,19 @@ convention = "google"
 # assert as blueprints/v2/platform.py above (`get_tenant_context` always
 # non-None on the success path for Scenario 2/4 routes).
 "blueprints/v1/analytics.py" = ["S101"]
+# Community-admin stub-eradication endpoints: camelCase wire DTOs pinned to api.js.
+"blueprints/v1/ai_insights.py" = ["N815"]
+"blueprints/v1/bot_detection.py" = ["N815"]
+"blueprints/v1/community_domains.py" = ["N815"]
+"blueprints/v1/community_security.py" = ["N815"]
+"blueprints/v1/mirror_groups.py" = ["N815"]
+"services/ai_insights_service.py" = ["N815"]
+"services/bot_detection_service.py" = ["N815"]
+"services/community_analytics_service.py" = ["N815"]
+"services/community_domains.py" = ["N815"]
+"services/community_security_service.py" = ["N815"]
+"services/media_byok_service.py" = ["N815"]
+"services/mirror_groups_service.py" = ["N815"]
 # Enterprise SSO (SAML/OIDC/Google, migration 0049) -- request/response DTO
 # field names are camelCase to match every other v1 blueprint's JSON contract
 # with `frontend/src/services/api.js`; S101 is the standard tenant_middleware

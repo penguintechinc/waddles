@@ -88,6 +88,7 @@ masked 500.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from flask_core.auth import verify_jwt_token
@@ -95,13 +96,15 @@ from flask_core.authz import require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from quart import Blueprint, current_app, request
+from quart_schema import validate_response
 
 from services import analytics_service as svc
+from services import community_analytics_service as community_analytics_svc
 from services.analytics_proxy import AnalyticsCoreProxyClient
 from services.community_common import api_error, community_in_tenant
 from services.current_user import get_current_user_id
 from services.db_routing import get_read_async_dal, reads_from_replica
-from services.route_guards import platform_analytics_guard
+from services.route_guards import community_admin_guard, platform_analytics_guard
 from services.user_public_id import use_user_public_ids
 
 analytics_bp = Blueprint("v1_analytics", __name__, url_prefix="/api/v1/analytics")
@@ -319,4 +322,96 @@ async def get_admin_user_reputation(user_id: int) -> Any:
     return await svc.user_reputation(_proxy_client, user_id, caller_id, _caller_role(request))
 
 
-BLUEPRINTS: list[Blueprint] = [analytics_bp]
+# ---------------------------------------------------------------------------
+# Scenario 5 -- community admin analytics read directly from Postgres
+# ---------------------------------------------------------------------------
+
+admin_analytics_bp = Blueprint("v1_admin_analytics", __name__, url_prefix="/api/v1/admin")
+
+
+@dataclass(slots=True, frozen=True)
+class BasicAnalyticsResponse:
+    """Response DTO for `GET .../analytics/basic`."""
+
+    success: bool
+    data: community_analytics_svc.BasicAnalyticsDTO
+
+
+@dataclass(slots=True, frozen=True)
+class HealthScoreResponse:
+    """Response DTO for `GET .../analytics/health-score`."""
+
+    success: bool
+    data: community_analytics_svc.HealthScoreDTO
+
+
+@dataclass(slots=True, frozen=True)
+class BadActorsResponse:
+    """Response DTO for `GET .../analytics/bad-actors`."""
+
+    success: bool
+    data: list[community_analytics_svc.BadActorDTO]
+
+
+@dataclass(slots=True, frozen=True)
+class RetentionResponse:
+    """Response DTO for `GET .../analytics/retention`."""
+
+    success: bool
+    data: community_analytics_svc.RetentionDTO
+
+
+@admin_analytics_bp.route("/<cuuid:community_id>/analytics/basic", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(BasicAnalyticsResponse)
+async def get_admin_analytics_basic(community_id: int) -> BasicAnalyticsResponse:
+    """Return community basic metrics and daily activity series from Postgres."""
+    data = await community_analytics_svc.get_basic_analytics(
+        current_app.config["dal"], community_id=community_id
+    )
+    return BasicAnalyticsResponse(success=True, data=data)
+
+
+@admin_analytics_bp.route("/<cuuid:community_id>/analytics/health-score", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(HealthScoreResponse)
+async def get_admin_analytics_health_score(community_id: int) -> HealthScoreResponse:
+    """Return community health score from `analytics_bot_scores` or active member ratio."""
+    data = await community_analytics_svc.get_health_score(
+        current_app.config["dal"], community_id=community_id
+    )
+    return HealthScoreResponse(success=True, data=data)
+
+
+@admin_analytics_bp.route("/<cuuid:community_id>/analytics/bad-actors", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(BadActorsResponse)
+async def get_admin_analytics_bad_actors(community_id: int) -> BadActorsResponse:
+    """Return flagged member signals (UUIDs only) from `analytics_fp.member_signals_daily`."""
+    raw_limit = request.args.get("limit", "50")
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        limit = 50
+    data = await community_analytics_svc.get_bad_actors(
+        current_app.config["dal"], community_id=community_id, limit=limit
+    )
+    return BadActorsResponse(success=True, data=data)
+
+
+@admin_analytics_bp.route("/<cuuid:community_id>/analytics/retention", methods=["GET"])
+@tenant_middleware  # type: ignore[misc]
+@community_admin_guard  # type: ignore[misc]
+@validate_response(RetentionResponse)
+async def get_admin_analytics_retention(community_id: int) -> RetentionResponse:
+    """Return cohort retention metrics from `analytics_fp.cohort_weekly`."""
+    data = await community_analytics_svc.get_retention(
+        current_app.config["dal"], community_id=community_id
+    )
+    return RetentionResponse(success=True, data=data)
+
+
+BLUEPRINTS: list[Blueprint] = [analytics_bp, admin_analytics_bp]
