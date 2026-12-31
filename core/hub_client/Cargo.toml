@@ -39,15 +39,15 @@ service_auth = { path = "../service_auth", version = "=0.1.0" }
 # Bundle community-config cache (src/bundle_config.rs): metrics on the process-global meter
 # (same pin core/svc_process + core/svc_action use) and the Valkey version-key probe
 # (same redis pin as the stages; `tokio-comp` only -- the stage owns TLS/auth of its connection).
-opentelemetry = "=0.32.0"
-redis = { version = "=1.7.0", default-features = false, features = ["tokio-comp"] }
+opentelemetry = "=0.33.1"
+redis = { version = "=1.8.6", default-features = false, features = ["tokio-comp"] }
 # Stream-DEK delivery (`src/dek.rs`): open the X25519/HKDF/AES-256-GCM sealed DEK
 # KeyService returns. Same exact pins svc_ingest/svc_process already carried for their
 # (now removed) per-crate copies of this code.
-aes-gcm = "=0.10.3"
-hkdf = "=0.12.4"
-sha2 = "=0.10.9"
-zeroize = { version = "=1.9.0", features = ["derive"] }
+aes-gcm = "=0.11.1"
+hkdf = "=0.13.0"
+sha2 = "=0.11.3"
+zeroize = { version = "=1.9.2", features = ["derive"] }
 x25519-dalek = { version = "=3.0.0", features = ["getrandom"] }
 
 [features]
@@ -67,7 +67,7 @@ service_auth = { path = "../service_auth", version = "=0.1.0", features = ["test
 # same versions core/bundle_executor/Cargo.toml and core/svc_action/Cargo.toml already
 # pin (rcgen generates throwaway test PKI, no committed key material; rustls/tokio-rustls/
 # rustls-pki-types match tonic's own tls-ring rustls line so there's one resolved version).
-rcgen = "=0.14.10"
+rcgen = "=0.14.12"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "tls12"] }
 tokio-rustls = { version = "=0.26.5", default-features = false, features = ["tls12"] }
 rustls-pki-types = "=1.15.1"

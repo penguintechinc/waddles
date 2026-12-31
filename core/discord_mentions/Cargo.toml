@@ -15,4 +15,4 @@ path = "src/lib.rs"
 # Dependency Pinning. Same serde_json pin as core/svc_action + core/svc_ingest
 # so the three crates resolve one version.
 [dependencies]
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"

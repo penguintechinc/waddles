@@ -19,29 +19,29 @@ path = "src/main.rs"
 # signature format is produced and checked by the same crypto crates.
 [dependencies]
 # Direct pin so the entrypoint can install the process-level CryptoProvider (see src/crypto.rs).
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false }
-base64 = "=0.22.1"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
-thiserror = "=2.0.20"
-clap = { version = "=4.6.6", features = ["derive", "env"] }
+base64 = "=0.23.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+thiserror = "=2.0.25"
+clap = { version = "=4.6.10", features = ["derive", "env"] }
 # Audit chain + suppression codes (same RustCrypto family/pins as core/bundle_executor).
-sha2 = "=0.10.9"
-hmac = "=0.12.1"
-hkdf = "=0.12.4"
+sha2 = "=0.11.1"
+hmac = "=0.13.0"
+hkdf = "=0.13.0"
 # Replaces chrono (RUSTSEC-2026-0543, unmaintained). Only `std` (now_utc) is needed: timestamps are formatted by hand, byte-compatible with the old chrono output.
 time = { version = "=0.3.55", default-features = false, features = ["std"] }
-tokio = { version = "=1.53.3", features = ["rt", "macros"] }
-tracing = "=0.1.44"
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std", "env-filter"] }
+tokio = { version = "=1.55.1", features = ["rt", "macros"] }
+tracing = "=0.1.45"
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["fmt", "std", "env-filter"] }
 # Postgres (same sqlx line the other core/ crates resolve via sea-orm), rustls TLS, no native TLS.
-sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "time", "json"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "time", "json"] }
 # S3 with SigV4 signing -- the client core/svc_streaming and core/svc_presentation already use.
-object_store = { version = "=0.14.1", default-features = false, features = ["aws"] }
+object_store = { version = "=0.14.3", default-features = false, features = ["aws"] }
 
 [dev-dependencies]
-tokio = { version = "=1.53.3", features = ["rt", "macros", "rt-multi-thread"] }
+tokio = { version = "=1.55.1", features = ["rt", "macros", "rt-multi-thread"] }
 
 [lints.clippy]
 unwrap_used = "deny"
