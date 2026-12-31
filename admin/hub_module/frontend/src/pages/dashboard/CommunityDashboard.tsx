@@ -6,6 +6,7 @@ import QuickActionsWidget from '../../components/dashboard/QuickActionsWidget';
 import { LeaderboardCard } from '../../components/leaderboard/LeaderboardCard';
 import { StreamsPanel } from '../../components/dashboard/StreamsPanel';
 import { Card, CardHeader, EmptyState, ErrorState, QueryBoundary } from '../../components/ui';
+import { isNotFoundError } from '../../components/ui/errors';
 import { useRecentActivity } from '../../hooks/useCommunityActivity';
 import { useCommunityScopes } from '../../hooks/useCommunityScopes';
 import { useLiveStreams } from '../../hooks/useCommunityPanels';
@@ -39,6 +40,16 @@ function DashboardBody({ membership }: { membership: MyCommunity }) {
   const details = usePublicCommunity(communityId);
   const streams = useLiveStreams(communityId);
   const activity = useRecentActivity(communityId);
+  const activityQuery =
+    activity.isError && isNotFoundError(activity.error)
+      ? {
+          data: [] as RecentActivityItem[],
+          isPending: false,
+          isError: false,
+          error: null,
+          refetch: activity.refetch,
+        }
+      : activity;
   const canConnect = has(COMMUNITY_SCOPES.providerConnections);
   const canAdminister = has(COMMUNITY_SCOPES.admin) || hasAdminSurface([...scopes]);
   const live = streams.data;
@@ -66,11 +77,11 @@ function DashboardBody({ membership }: { membership: MyCommunity }) {
           <Card as="section" aria-label="Recent activity">
             <CardHeader title="Recent Activity" />
             <QueryBoundary
-              query={activity}
+              query={activityQuery}
               loadingLabel="Loading recent activity"
               errorTitle="We could not load recent activity"
               isEmpty={(items: RecentActivityItem[]) => items.length === 0}
-              empty={<p className="py-8 text-center text-fg-secondary">Nothing has happened here yet.</p>}
+              empty={<p className="py-8 text-center text-fg-secondary">Nobody here yet</p>}
             >
               {(items) => (
                 <ul className="divide-y divide-line" aria-label="Recent activity items">

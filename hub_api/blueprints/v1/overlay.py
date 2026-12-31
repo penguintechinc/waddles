@@ -36,7 +36,6 @@ import logging
 from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
-from flask_core.authz import require_scope
 from flask_core.feature_flags import feature_enabled
 from flask_core.tenancy import get_tenant_context, tenant_middleware
 from pydantic import Field
@@ -56,6 +55,7 @@ from services.overlay_service import (
     OverlayRecord,
     OverlayStats,
 )
+from services.route_guards import community_admin_scope
 from services.scope_registry import SCOPE_OVERLAY_MANAGE
 
 logger = logging.getLogger(__name__)
@@ -226,7 +226,7 @@ async def _handle_api_error(exc: ApiError) -> tuple[dict[str, object], int]:
 
 @overlay_bp.route("/<cuuid:community_id>/browser-sources", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def get_browser_sources(community_id: int) -> Any:
     """List browser-source URLs (ticker/media/general) for a community admin."""
     await _require_admin_or_404(community_id)
@@ -243,7 +243,7 @@ async def get_browser_sources(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/browser-sources/regenerate", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @validate_request(RegenerateBrowserSourcesRequest)
 async def regenerate_browser_sources(
     community_id: int, data: RegenerateBrowserSourcesRequest
@@ -267,7 +267,7 @@ async def regenerate_browser_sources(
 
 @overlay_bp.route("/<cuuid:community_id>/overlay", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def get_overlay(community_id: int) -> Any:
     """Get or create the overlay token for `community_id`."""
     try:
@@ -287,7 +287,7 @@ async def get_overlay(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @validate_request(UpdateOverlayRequest)
 async def update_overlay(community_id: int, data: UpdateOverlayRequest) -> Any:
     """Update overlay settings (active flag, theme, enabled sources)."""
@@ -312,7 +312,7 @@ async def update_overlay(community_id: int, data: UpdateOverlayRequest) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/rotate", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def rotate_overlay_key(community_id: int) -> Any:
     """Rotate the overlay key; the previous key stays valid for svc-presentation's grace period."""
     try:
@@ -334,7 +334,7 @@ async def rotate_overlay_key(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/stats", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @reads_from_replica("overlay.get_overlay_stats")
 async def get_overlay_stats(community_id: int) -> Any:
     """Get daily + total overlay access statistics."""
@@ -448,7 +448,7 @@ async def _require_builder(community_id: int) -> None:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/widgets", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def get_available_widgets(community_id: int) -> Any:
     """List widgets the community may place (enabled bundles + registered widgets)."""
     await _require_builder(community_id)
@@ -461,7 +461,7 @@ async def get_available_widgets(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/layout", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def get_scene_layout(community_id: int) -> Any:
     """Get the composite scene: canvas plus placed components."""
     await _require_builder(community_id)
@@ -472,7 +472,7 @@ async def get_scene_layout(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/layout/components", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @validate_request(AddComponentRequest)
 async def add_scene_component(community_id: int, data: AddComponentRequest) -> Any:
     """Place a widget on the composite scene."""
@@ -500,7 +500,7 @@ async def add_scene_component(community_id: int, data: AddComponentRequest) -> A
     "/<cuuid:community_id>/overlay/layout/components/<uuid:instance_id>", methods=["PATCH"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @validate_request(UpdateComponentRequest)
 async def update_scene_component(
     community_id: int, instance_id: Any, data: UpdateComponentRequest
@@ -530,7 +530,7 @@ async def update_scene_component(
     "/<cuuid:community_id>/overlay/layout/components/<uuid:instance_id>", methods=["DELETE"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def remove_scene_component(community_id: int, instance_id: Any) -> Any:
     """Remove a component from the scene (404 when it is not this community's)."""
     await _require_builder(community_id)
@@ -545,7 +545,7 @@ async def remove_scene_component(community_id: int, instance_id: Any) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/layout", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 async def clear_scene_layout(community_id: int) -> Any:
     """Remove every placed component from the scene."""
     await _require_builder(community_id)
@@ -556,7 +556,7 @@ async def clear_scene_layout(community_id: int) -> Any:
 
 @overlay_bp.route("/<cuuid:community_id>/overlay/layout/canvas", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_OVERLAY_MANAGE)  # type: ignore[misc]
 @validate_request(SetCanvasRequest)
 async def set_scene_canvas(community_id: int, data: SetCanvasRequest) -> Any:
     """Set the scene canvas resolution (1080p, 2k, 4k)."""

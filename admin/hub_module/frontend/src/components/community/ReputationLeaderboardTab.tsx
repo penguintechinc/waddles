@@ -2,6 +2,7 @@ import { useReputationLeaderboard } from '../../hooks/useCommunityPanels';
 import type { ReputationEntry } from '../../services/reputationApi';
 import { scorePercent } from './reputationScore';
 import { Badge, DataTable, type BadgeTone, type Column } from '../ui';
+import { isNotFoundError } from '../ui/errors';
 
 /** Bar/badge colour from the FICO-style 300-850 score; the tier NAME always comes from the server. */
 function toneForScore(score: number): BadgeTone {
@@ -48,16 +49,18 @@ export function ReputationLeaderboardTab({ communityId }: { communityId: string 
     },
   ];
 
+  const notFound = query.isError && isNotFoundError(query.error);
+
   return (
     <DataTable
       caption="Reputation leaderboard"
       columns={columns}
-      rows={query.data?.map((entry, index) => ({ ...entry, rank: index + 1 }))}
+      rows={notFound ? [] : query.data?.map((entry, index) => ({ ...entry, rank: index + 1 }))}
       getRowId={(row) => row.rank}
       loading={query.isPending}
-      error={query.isError ? query.error : undefined}
+      error={query.isError && !notFound ? query.error : undefined}
       onRetry={() => void query.refetch()}
-      emptyTitle="No Reputation Data"
+      emptyTitle="Nobody here yet"
       emptyDescription="No members with reputation scores yet."
     />
   );

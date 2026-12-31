@@ -54,7 +54,7 @@ from services.public_ids import (
     build_view_arg_translator,
     resolve_public_id_sync,
 )
-from services.route_guards import GUARD_ADMIN, mark_guarded
+from services.route_guards import GUARD_ADMIN, community_admin_scope, mark_guarded
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ async def list_items_route(community_id: int) -> tuple[dict[str, object], int]:
 
 @inventory_bp.route("/<cuuid:community_id>/inventory/items", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.inventory:write")  # type: ignore[misc]
+@community_admin_scope("community.inventory:write")  # type: ignore[misc]
 async def create_item_route(community_id: int) -> tuple[dict[str, object], int]:
     """`POST /api/v1/admin/<id>/inventory/items`."""
     denied = await _guard_admin(community_id)
@@ -160,7 +160,7 @@ async def create_item_route(community_id: int) -> tuple[dict[str, object], int]:
 
 @inventory_bp.route("/<cuuid:community_id>/inventory/items/<puuid:item_id>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.inventory:write")  # type: ignore[misc]
+@community_admin_scope("community.inventory:write")  # type: ignore[misc]
 async def update_item_route(community_id: int, item_id: int) -> tuple[dict[str, object], int]:
     """`PUT /api/v1/admin/<id>/inventory/items/<itemId>`."""
     denied = await _guard_admin(community_id)
@@ -175,7 +175,7 @@ async def update_item_route(community_id: int, item_id: int) -> tuple[dict[str, 
 
 @inventory_bp.route("/<cuuid:community_id>/inventory/items/<puuid:item_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.inventory:write")  # type: ignore[misc]
+@community_admin_scope("community.inventory:write")  # type: ignore[misc]
 async def delete_item_route(community_id: int, item_id: int) -> tuple[dict[str, object], int]:
     """`DELETE /api/v1/admin/<id>/inventory/items/<itemId>`."""
     denied = await _guard_admin(community_id)
@@ -190,7 +190,7 @@ async def delete_item_route(community_id: int, item_id: int) -> tuple[dict[str, 
     "/<cuuid:community_id>/inventory/items/<puuid:item_id>/stock/add", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.inventory:write")  # type: ignore[misc]
+@community_admin_scope("community.inventory:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 async def add_stock_route(community_id: int, item_id: int) -> tuple[dict[str, object], int]:
     """`POST /api/v1/admin/<id>/inventory/items/<itemId>/stock/add`."""
@@ -223,7 +223,7 @@ async def add_stock_route(community_id: int, item_id: int) -> tuple[dict[str, ob
     "/<cuuid:community_id>/inventory/items/<puuid:item_id>/stock/remove", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.inventory:write")  # type: ignore[misc]
+@community_admin_scope("community.inventory:write")  # type: ignore[misc]
 @auth_required  # type: ignore[misc]
 async def remove_stock_route(community_id: int, item_id: int) -> tuple[dict[str, object], int]:
     """`POST /api/v1/admin/<id>/inventory/items/<itemId>/stock/remove`."""

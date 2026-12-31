@@ -106,9 +106,17 @@ class TestDescriptors:
         self, client: Any, pc_db: Any, entitlements: Entitlements
     ) -> None:
         assert (await client.get("/api/v1/connection-providers")).status_code == 401
-        no_scope = admin_headers(pc_db, scope="*:read")
+        # A seeded tenant-owner/community-admin carries only `*:read` in a real session and passes.
+        admin_viewer = admin_headers(pc_db, scope="*:read")
         assert (
-            await client.get("/api/v1/connection-providers", headers=no_scope)
+            await client.get("/api/v1/connection-providers", headers=admin_viewer)
+        ).status_code == 200
+        # An outsider with `*:read` (no community admin standing) is refused.
+        outsider_id = int(pc_db.dal.hub_users.insert(username="descriptors-outsider"))
+        pc_db.dal.commit()
+        outsider = admin_headers(pc_db, scope="*:read", user_id=outsider_id)
+        assert (
+            await client.get("/api/v1/connection-providers", headers=outsider)
         ).status_code == 403
         entitlements.flag_off("waddles.integrations.provider_connections")
         gated = await client.get("/api/v1/connection-providers", headers=admin_headers(pc_db))
@@ -124,9 +132,17 @@ class TestAuthChain:
             assert response.status_code == 401, method
 
     async def test_the_universal_read_wildcard_is_not_enough(self, client: Any, pc_db: Any) -> None:
-        """Every session carries ``*:read``; ``connections:admin`` must not be satisfiable by it."""
-        response = await client.get(_base(pc_db), headers=admin_headers(pc_db, scope="*:read"))
-        assert response.status_code == 403
+        """An outsider carrying ``*:read`` is refused; a seeded community admin passes via DB."""
+        outsider_id = int(pc_db.dal.hub_users.insert(username="viewer-outsider"))
+        pc_db.dal.commit()
+        assert (
+            await client.get(
+                _base(pc_db), headers=admin_headers(pc_db, scope="*:read", user_id=outsider_id)
+            )
+        ).status_code == 403
+        assert (
+            await client.get(_base(pc_db), headers=admin_headers(pc_db, scope="*:read"))
+        ).status_code == 200
 
     async def test_a_scoped_token_for_an_unrelated_admin_scope_is_refused(
         self, client: Any, pc_db: Any
@@ -240,14 +256,16 @@ class TestAuthChain:
         response = await client.get(
             _base(pc_db, pc_db.seed.other_community_id), headers=admin_headers(pc_db)
         )
-        assert response.status_code == 403
+        # Anti-enumeration: community_admin_scope returns 404 for foreign-tenant communities.
+        assert response.status_code == 404
 
     async def test_a_token_for_the_other_tenant_cannot_reach_this_tenants_community(
         self, client: Any, pc_db: Any
     ) -> None:
         owner_of_other = admin_headers(pc_db, tenant="other-corp")
         response = await client.get(_base(pc_db), headers=owner_of_other)
-        assert response.status_code == 403
+        # Anti-enumeration: community_admin_scope returns 404 for foreign-tenant communities.
+        assert response.status_code == 404
 
     async def test_the_tenant_never_comes_from_the_request(
         self, client: Any, pc_db: Any, bot_tokens: Any
@@ -257,7 +275,7 @@ class TestAuthChain:
             headers=admin_headers(pc_db),
             data=_body(bot_tokens, tenant_id=pc_db.seed.other_tenant_id),
         )
-        assert response.status_code in (400, 403)  # unknown field rejected / community refused
+        assert response.status_code in (400, 403, 404)  # unknown field / foreign community refused
         assert await raw_rows(pc_db, "platform_connections") == []
 
 
@@ -306,7 +324,7 @@ class TestFeatureGates:
         response = await client.get(
             _base(pc_db, pc_db.seed.other_community_id), headers=admin_headers(pc_db)
         )
-        assert response.status_code == 403
+        assert response.status_code == 404
 
 
 class TestCrudOverHttp:
@@ -1049,16 +1067,22 @@ class TestStaticConnectionsApi:
         self, static_client: Any, pc_db: Any
     ) -> None:
         assert (await static_client.post(_base(pc_db), data=_static_body())).status_code == 401
-        no_scope = admin_headers(pc_db, scope="*:read")
+        outsider_id = int(pc_db.dal.hub_users.insert(username="static-outsider"))
+        pc_db.dal.commit()
+        outsider_viewer = admin_headers(pc_db, scope="*:read", user_id=outsider_id)
         assert (
-            await static_client.post(_base(pc_db), headers=no_scope, data=_static_body())
+            await static_client.post(_base(pc_db), headers=outsider_viewer, data=_static_body())
+        ).status_code == 403
+        narrow = admin_headers(pc_db, scope="something:else")
+        assert (
+            await static_client.post(_base(pc_db), headers=narrow, data=_static_body())
         ).status_code == 403
         other = await static_client.post(
             _base(pc_db, pc_db.seed.other_community_id),
             headers=admin_headers(pc_db),
             data=_static_body(),
         )
-        assert other.status_code == 403
+        assert other.status_code == 404
         assert await raw_rows(pc_db, "platform_connections") == []
 
     async def test_patching_a_static_link_is_refused_but_the_switch_works(

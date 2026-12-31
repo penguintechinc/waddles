@@ -4,7 +4,7 @@
  * not rendered here because hub-api does not serve it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import CommunityDashboard from '../CommunityDashboard';
 import { httpError, mockApiGet, unexpectedUrl } from '../../../test/api';
 import { renderWithProviders } from '../../../test/renderWithProviders';
@@ -151,6 +151,18 @@ describe('CommunityDashboard', () => {
     expect(await screen.findByText('We could not load recent activity')).toBeInTheDocument();
     expect(screen.getByText('Activity exploded')).toBeInTheDocument();
     expect(screen.getByTestId('leaderboard-card-watch-time')).toBeInTheDocument();
+  });
+
+  it('shows Nobody here yet when recent activity returns 404', async () => {
+    serve([], (url) => {
+      if (url === '/api/v1/communities/00000007-0000-4000-8000-000000000000/activity') throw httpError(404, { error: 'Not found' });
+      return undefined;
+    });
+    renderPage();
+    const activity = await screen.findByRole('region', { name: 'Recent activity' });
+    expect(await within(activity).findByText('Nobody here yet')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('Nobody here yet')).toHaveLength(3));
+    expect(screen.queryByText('We could not load recent activity')).not.toBeInTheDocument();
   });
 
   it('gives a plain member no admin entry points and no bot-score request', async () => {

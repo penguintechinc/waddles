@@ -67,7 +67,9 @@ from services.public_ids import (
 from services.public_ids import lookup_public_ids as lookup_entity_public_ids
 from services.route_guards import (
     GUARD_ADMIN,
+    any_community_admin_scope,
     community_admin_guard,
+    community_admin_scope,
     community_member_guard,
     mark_guarded,
 )
@@ -353,8 +355,7 @@ async def get_shoutout_config(community_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/shoutout/config", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
 @validate_request(ShoutoutConfigRequest)
 @validate_response(ShoutoutConfigResponse)
 async def update_shoutout_config(data: ShoutoutConfigRequest, community_id: int) -> Any:
@@ -396,8 +397,7 @@ async def get_shoutout_creators(community_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/shoutout/creators", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
 @validate_request(ShoutoutCreatorRequest)
 async def add_shoutout_creator(data: ShoutoutCreatorRequest, community_id: int) -> Any:
     """`api.js` `addShoutoutCreator` -- `POST /api/v1/admin/:communityId/shoutout/creators`.
@@ -434,8 +434,7 @@ async def add_shoutout_creator(data: ShoutoutCreatorRequest, community_id: int) 
 
 @bot_bp.route("/<cuuid:community_id>/shoutout/creators/<puuid:creator_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SHOUTOUT_WRITE)  # type: ignore[misc]
 @validate_response(ShoutoutMessageResponse)
 async def remove_shoutout_creator(community_id: int, creator_id: int) -> Any:
     """`api.js` `removeShoutoutCreator` -- `DELETE .../shoutout/creators/:creatorId`."""
@@ -559,8 +558,7 @@ async def get_ai_chatter_config(community_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/ai-chatter/config", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_AI_CHATTER_WRITE)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_AI_CHATTER_WRITE)  # type: ignore[misc]
 @validate_request(AIChatterConfigRequest)
 @validate_response(AIChatterConfigResponse)
 async def update_ai_chatter_config(data: AIChatterConfigRequest, community_id: int) -> Any:
@@ -901,7 +899,7 @@ async def list_knowledge_sources() -> Any:
 
 @bot_bp.route("/ai-knowledge/sources", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
+@any_community_admin_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
 @validate_request(KnowledgeSourceCreateRequest)
 @validate_response(KnowledgeSourceResponse, 201)
 async def create_knowledge_source(data: KnowledgeSourceCreateRequest) -> Any:
@@ -958,7 +956,7 @@ async def _index_source_background(dal: Any, source_id: int) -> None:
 
 @bot_bp.route("/ai-knowledge/sources/<puuid:source_id>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
+@any_community_admin_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
 @validate_request(KnowledgeSourceUpdateRequest)
 @validate_response(KnowledgeSourceResponse)
 async def update_knowledge_source(data: KnowledgeSourceUpdateRequest, source_id: int) -> Any:
@@ -988,7 +986,7 @@ async def update_knowledge_source(data: KnowledgeSourceUpdateRequest, source_id:
 
 @bot_bp.route("/ai-knowledge/sources/<puuid:source_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
+@any_community_admin_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
 @validate_response(SimpleSuccessResponse)
 async def delete_knowledge_source(source_id: int) -> Any:
     """`aiKnowledgeController.deleteSource` -- `DELETE /api/v1/admin/ai-knowledge/sources/:id`."""
@@ -1007,7 +1005,7 @@ async def delete_knowledge_source(source_id: int) -> Any:
 
 @bot_bp.route("/ai-knowledge/sources/<puuid:source_id>/reindex", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
+@any_community_admin_scope(_AI_KNOWLEDGE_WRITE)  # type: ignore[misc]
 @validate_response(ReindexResponse)
 async def reindex_source(source_id: int) -> Any:
     """`aiKnowledgeController.reindexSource` -- responds immediately, indexes async."""
@@ -1266,8 +1264,7 @@ class CommandLogResponse:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_response(ServersResponse)
 async def list_rcon_servers(community_id: int) -> Any:
     """`api.js` `rconApi.listServers` -- `GET .../:communityId/rcon/servers` (admin view)."""
@@ -1280,8 +1277,7 @@ async def list_rcon_servers(community_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(ServerCreateRequest)
 @validate_response(ServerResponse, 201)
 async def create_rcon_server(data: ServerCreateRequest, community_id: int) -> Any:
@@ -1319,8 +1315,7 @@ async def create_rcon_server(data: ServerCreateRequest, community_id: int) -> An
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(ServerUpdateRequest)
 @validate_response(ServerResponse)
 async def update_rcon_server(data: ServerUpdateRequest, community_id: int, server_id: int) -> Any:
@@ -1363,8 +1358,7 @@ async def update_rcon_server(data: ServerUpdateRequest, community_id: int, serve
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def delete_rcon_server(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.deleteServer` -- `DELETE .../:communityId/rcon/servers/:serverId`."""
@@ -1385,8 +1379,7 @@ async def delete_rcon_server(community_id: int, server_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/test", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(TestConnectionRequest)
 async def test_rcon_connection(
     data: TestConnectionRequest, community_id: int, server_id: int
@@ -1410,8 +1403,7 @@ async def test_rcon_connection(
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/command", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(ExecuteCommandRequest)
 async def execute_rcon_command(
     data: ExecuteCommandRequest, community_id: int, server_id: int
@@ -1436,8 +1428,7 @@ async def execute_rcon_command(
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/kick", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(KickPlayerRequest)
 async def kick_rcon_player(data: KickPlayerRequest, community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.kickPlayer` -- proxy passthrough, see module docstring."""
@@ -1465,8 +1456,7 @@ async def kick_rcon_player(data: KickPlayerRequest, community_id: int, server_id
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/ban", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(BanPlayerRequest)
 async def ban_rcon_player(data: BanPlayerRequest, community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.banPlayer` -- proxy passthrough, see module docstring."""
@@ -1495,8 +1485,7 @@ async def ban_rcon_player(data: BanPlayerRequest, community_id: int, server_id: 
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/channels", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 async def get_rcon_channels(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.getChannels` -- proxy passthrough, see module docstring."""
     denied = await _require_community(community_id)
@@ -1508,8 +1497,7 @@ async def get_rcon_channels(community_id: int, server_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/move", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(MoveUserRequest)
 async def move_rcon_user(data: MoveUserRequest, community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.moveUser` -- proxy passthrough, see module docstring."""
@@ -1532,8 +1520,7 @@ async def move_rcon_user(data: MoveUserRequest, community_id: int, server_id: in
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/message", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_request(SendMessageRequest)
 async def send_rcon_message(data: SendMessageRequest, community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.sendMessage` -- proxy passthrough, see module docstring."""
@@ -1561,8 +1548,7 @@ async def send_rcon_message(data: SendMessageRequest, community_id: int, server_
 
 @bot_bp.route("/<cuuid:community_id>/rcon/log", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 @validate_response(CommandLogResponse)
 async def get_rcon_command_log(community_id: int) -> Any:
     """`api.js` `rconApi.getCommandLog` -- `GET /api/v1/admin/:communityId/rcon/log`."""
@@ -1596,8 +1582,7 @@ async def get_rcon_command_log(community_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/policy", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 async def get_rcon_access_policy(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.getAccessPolicy` -- proxy passthrough, see module docstring."""
     denied = await _require_community(community_id)
@@ -1609,8 +1594,7 @@ async def get_rcon_access_policy(community_id: int, server_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/policy", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 async def update_rcon_access_policy(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.updateAccessPolicy` -- proxy passthrough, see module docstring.
 
@@ -1628,8 +1612,7 @@ async def update_rcon_access_policy(community_id: int, server_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/enforce", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 async def trigger_rcon_enforcement(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.triggerEnforcement` -- proxy passthrough, see module docstring."""
     denied = await _require_community(community_id)
@@ -1641,8 +1624,7 @@ async def trigger_rcon_enforcement(community_id: int, server_id: int) -> Any:
 
 @bot_bp.route("/<cuuid:community_id>/rcon/servers/<puuid:server_id>/access-log", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope(_SERVER_MANAGER_ADMIN)  # type: ignore[misc]
 async def get_rcon_access_log(community_id: int, server_id: int) -> Any:
     """`api.js` `rconApi.getAccessLog` -- proxy passthrough, see module docstring."""
     denied = await _require_community(community_id)

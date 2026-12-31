@@ -82,6 +82,7 @@ from services.calls_proxy import (
 from services.community_public_id import lookup_public_id
 from services.current_user import get_current_user_id
 from services.errors import ApiError, payment_required
+from services.route_guards import community_admin_scope, community_member_scope
 from services.scope_registry import SCOPE_CALLS_MANAGE
 
 logger = logging.getLogger(__name__)
@@ -550,7 +551,7 @@ async def _create_room(
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(RoomsListResponse)
 async def get_call_rooms(community_id: int) -> Any:
     """Get all call rooms for a community (admin)."""
@@ -564,7 +565,7 @@ async def get_call_rooms(community_id: int) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_request(CreateCallRoomRequest)
 @validate_response(RoomResponse, 201)
 async def create_call_room(community_id: int, data: CreateCallRoomRequest) -> Any:
@@ -584,7 +585,7 @@ async def create_call_room(community_id: int, data: CreateCallRoomRequest) -> An
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(RoomResponse)
 async def get_call_room(community_id: int, room_name: str) -> Any:
     """Get a specific call room (admin)."""
@@ -599,7 +600,7 @@ async def get_call_room(community_id: int, room_name: str) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>", methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def delete_call_room(community_id: int, room_name: str) -> Any:
     """Delete a call room (admin)."""
@@ -634,7 +635,7 @@ async def _set_locked(community_id: int, room_name: str, locked: bool) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/lock", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def lock_call_room(community_id: int, room_name: str) -> Any:
     """Lock a call room (admin)."""
@@ -643,7 +644,7 @@ async def lock_call_room(community_id: int, room_name: str) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/unlock", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def unlock_call_room(community_id: int, room_name: str) -> Any:
     """Unlock a call room (admin)."""
@@ -652,7 +653,7 @@ async def unlock_call_room(community_id: int, room_name: str) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/participants", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(ParticipantsResponse)
 async def get_call_participants(community_id: int, room_name: str) -> Any:
     """Get participants in a room (admin), with display names resolved by hub-api."""
@@ -681,7 +682,7 @@ async def get_call_participants(community_id: int, room_name: str) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/kick", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_request(ParticipantTargetRequest)
 @validate_response(MessageResponse)
 async def kick_call_participant(
@@ -726,7 +727,7 @@ async def _set_participant_muted(
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/mute", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_request(ParticipantTargetRequest)
 @validate_response(ParticipantMuteResponse)
 async def mute_call_participant(
@@ -738,7 +739,7 @@ async def mute_call_participant(
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/unmute", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_request(ParticipantTargetRequest)
 @validate_response(ParticipantMuteResponse)
 async def unmute_call_participant(
@@ -750,7 +751,7 @@ async def unmute_call_participant(
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/mute-all", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(MuteAllResponse)
 async def mute_all_call_participants(community_id: int, room_name: str) -> Any:
     """Mute all publishers in a room except the acting admin (admin)."""
@@ -770,7 +771,7 @@ async def mute_all_call_participants(community_id: int, room_name: str) -> Any:
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/raised-hands", methods=["GET"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(RaisedHandsResponse)
 async def get_raised_hands(community_id: int, room_name: str) -> Any:
     """The room's raised-hand queue, oldest first, with display names (admin)."""
@@ -795,7 +796,7 @@ async def get_raised_hands(community_id: int, room_name: str) -> Any:
     "/<cuuid:community_id>/calls/rooms/<room_name>/acknowledge-hand", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_request(AcknowledgeHandRequest)
 @validate_response(HandResponse)
 async def acknowledge_hand(community_id: int, room_name: str, data: AcknowledgeHandRequest) -> Any:
@@ -817,7 +818,7 @@ async def acknowledge_hand(community_id: int, room_name: str, data: AcknowledgeH
 
 @calls_admin_bp.route("/<cuuid:community_id>/calls/rooms/<room_name>/reset-hands", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_ADMIN, community_scope=SCOPE_CALLS_MANAGE)  # type: ignore[misc]
 @validate_response(ResetHandsResponse)
 async def reset_hands(community_id: int, room_name: str) -> Any:
     """Clear the room's whole raised-hand queue (admin)."""
@@ -857,7 +858,7 @@ async def list_voice_rooms(community_id: int) -> Any:
 
 @member_voice_bp.route("/<cuuid:community_id>/interact/voice/rooms", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_request(CreateCallRoomRequest)
 @validate_response(RoomResponse, 201)
 async def create_ad_hoc_voice_room(community_id: int, data: CreateCallRoomRequest) -> Any:
@@ -942,7 +943,7 @@ async def _join(community_id: int, room_id: str) -> JoinResponse:
     "/<cuuid:community_id>/interact/voice/rooms/<room_name>/join", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_response(JoinResponse)
 async def join_voice_room(community_id: int, room_name: str) -> Any:
     """Join a voice room -- mints a room token for THIS caller, THIS room, only if a member."""
@@ -958,7 +959,7 @@ async def join_voice_room(community_id: int, room_name: str) -> Any:
     "/<cuuid:community_id>/interact/voice/rooms/<room_name>/leave", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_response(MessageResponse)
 async def leave_voice_room(community_id: int, room_name: str) -> Any:
     """Leave a voice room (member) -- always acts as oneself (actor == participant)."""
@@ -981,7 +982,7 @@ async def leave_voice_room(community_id: int, room_name: str) -> Any:
     "/<cuuid:community_id>/interact/voice/rooms/<room_name>/raise-hand", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_response(HandResponse)
 async def raise_voice_hand(community_id: int, room_name: str) -> Any:
     """Raise the caller's own hand (member); idempotent -- the original queue spot is kept."""
@@ -998,7 +999,7 @@ async def raise_voice_hand(community_id: int, room_name: str) -> Any:
     "/<cuuid:community_id>/interact/voice/rooms/<room_name>/lower-hand", methods=["POST"]
 )
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_response(LowerHandResponse)
 async def lower_voice_hand(community_id: int, room_name: str) -> Any:
     """Lower the caller's own hand (member); a no-op (`lowered: false`) when none is raised."""
@@ -1090,7 +1091,7 @@ async def get_town_hall(community_id: int) -> Any:
 
 @member_calls_bp.route("/<cuuid:community_id>/town-hall", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_WRITE)  # type: ignore[misc]
+@community_member_scope(SCOPE_WRITE)  # type: ignore[misc]
 @validate_response(TownHallResponse)
 async def post_town_hall(community_id: int) -> Any:
     """Ensure the community's Town Hall exists (member, write scope); idempotent."""

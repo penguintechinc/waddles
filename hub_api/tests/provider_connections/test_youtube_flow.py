@@ -234,13 +234,19 @@ class TestAuthorize:
         assert (
             await yt_client.post(_base(yt_db) + "/youtube/authorize", data="{}")
         ).status_code == 401
-        no_scope = admin_headers(yt_db, scope="*:read")
-        assert (await _authorize(yt_client, yt_db, headers=no_scope)).status_code == 403
-        # has the scope but administers no community
+        # A seeded community/tenant admin with only `*:read` passes via live DB standing.
+        admin_viewer = admin_headers(yt_db, scope="*:read")
+        assert (await _authorize(yt_client, yt_db, headers=admin_viewer)).status_code == 200
+        # Narrow JWT without `*:read` is refused even for the seeded admin.
+        narrow = admin_headers(yt_db, scope="something:else")
+        assert (await _authorize(yt_client, yt_db, headers=narrow)).status_code == 403
+        # has the scope (or *:read) but administers no community
         rando = int(yt_db.dal.hub_users.insert(username="rando"))
         yt_db.dal.commit()
         outsider = admin_headers(yt_db, user_id=rando)
         assert (await _authorize(yt_client, yt_db, headers=outsider)).status_code == 403
+        outsider_viewer = admin_headers(yt_db, scope="*:read", user_id=rando)
+        assert (await _authorize(yt_client, yt_db, headers=outsider_viewer)).status_code == 403
         # an admin of ANOTHER tenant cannot touch this community
         foreign = admin_headers(yt_db, tenant="other-corp")
         assert (await _authorize(yt_client, yt_db, headers=foreign)).status_code in (403, 404)
@@ -602,10 +608,11 @@ class TestBinding:
         rando = int(yt_db.dal.hub_users.insert(username="rando2"))
         yt_db.dal.commit()
         outsider = admin_headers(yt_db, user_id=rando)
-        viewer = admin_headers(yt_db, scope="*:read")
+        outsider_viewer = admin_headers(yt_db, scope="*:read", user_id=rando)
+        narrow = admin_headers(yt_db, scope="something:else")
         url = f"{_base(yt_db)}/{connection_id}"
         patch_body = json.dumps({"metadata": {"live_chat_id": YT_CHAT}})
-        for headers in (outsider, viewer):
+        for headers in (outsider, outsider_viewer, narrow):
             assert (await yt_client.patch(url, headers=headers, data=patch_body)).status_code == 403
             assert (await yt_client.delete(url, headers=headers)).status_code == 403
             assert (await yt_client.post(url + "/discover", headers=headers)).status_code == 403

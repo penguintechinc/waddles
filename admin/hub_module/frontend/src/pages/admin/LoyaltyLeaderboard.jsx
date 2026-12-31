@@ -58,9 +58,15 @@ function LoyaltyLeaderboard() {
       setStats(statsRes.data.data || null);
       setConfig(configRes.data.data || null);
     } catch (err) {
-      if (isLicensedFeatureError(err)) setGated(true);
-      console.error('[LoyaltyLeaderboard] Load failed', { communityId, status: err.response?.status });
-      setMessage({ type: 'error', text: 'Failed to load loyalty data' });
+      if (err.response?.status === 404) {
+        setEntries([]);
+        setStats(null);
+        setConfig(null);
+      } else {
+        if (isLicensedFeatureError(err)) setGated(true);
+        console.error('[LoyaltyLeaderboard] Load failed', { communityId, status: err.response?.status });
+        setMessage({ type: 'error', text: 'Failed to load loyalty data' });
+      }
     } finally {
       setLoading(false);
     }
@@ -281,7 +287,7 @@ function LoyaltyLeaderboard() {
             ) : visibleEntries.length === 0 ? (
               <tr>
                 <td colSpan="5" className="p-12 text-center text-navy-400">
-                  No users found
+                  Nobody here yet
                 </td>
               </tr>
             ) : (

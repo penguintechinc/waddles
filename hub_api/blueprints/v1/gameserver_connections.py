@@ -16,7 +16,6 @@ import logging
 from dataclasses import dataclass
 from uuid import uuid4
 
-from flask_core.authz import require_scope
 from flask_core.tenancy import tenant_middleware
 from pydantic import ConfigDict
 from quart import Blueprint
@@ -36,6 +35,7 @@ from services.provider_connections.gameserver import (
 )
 from services.provider_connections.gameserver_probe import probe
 from services.provider_connections.public_ref import translate_connection_id
+from services.route_guards import community_admin_scope
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ def _dto(view: object) -> GameServerDTO:
 
 @gameserver_connections_bp.route(_BASE, methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
 @validate_request(CreateGameServerRequest)
 @validate_response(GameServerResponse, 201)
 @_guarded("gameserver_create")
@@ -144,7 +144,7 @@ async def create_gameserver(
 
 @gameserver_connections_bp.route(_ONE + "/test", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
 @validate_response(GameServerTestResponse)
 @_guarded("gameserver_test")
 async def test_gameserver(community_id: int, connection_id: int) -> GameServerTestResponse:
@@ -168,7 +168,7 @@ async def test_gameserver(community_id: int, connection_id: int) -> GameServerTe
 
 @gameserver_connections_bp.route(_ONE, methods=["DELETE"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
+@community_admin_scope(SCOPE_CONNECTIONS_ADMIN)  # type: ignore[misc]
 @validate_response(GameServerDeleteResponse)
 @_guarded("gameserver_delete")
 async def delete_gameserver(community_id: int, connection_id: int) -> GameServerDeleteResponse:

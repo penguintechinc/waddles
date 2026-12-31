@@ -45,7 +45,7 @@ from services.current_user import get_current_user_id
 from services.db_routing import get_read_dals, reads_from_replica
 from services.errors import ApiError, bad_request, not_found
 from services.pagination import parse_limit
-from services.route_guards import community_admin_guard
+from services.route_guards import community_admin_guard, community_admin_scope
 
 loyalty_bp = Blueprint("v1_community_loyalty", __name__, url_prefix="/api/v1/admin")
 
@@ -154,8 +154,7 @@ async def get_config(community_id: int) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/config", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:write")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:write")  # type: ignore[misc]
 async def update_config(community_id: int) -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/admin/<id>/loyalty/config` -- partial update, unset fields left unchanged."""
     if not _tenant_ok(community_id):
@@ -218,8 +217,7 @@ async def get_leaderboard(community_id: int) -> tuple[dict[str, Any], int]:
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/user/<uuid:user_uuid>/balance", methods=["PUT"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:admin")  # type: ignore[misc]
 async def adjust_balance(community_id: int, user_uuid: UUID) -> tuple[dict[str, Any], int]:
     """`PUT /api/v1/admin/<id>/loyalty/user/<memberUuid>/balance` -- admin add/remove points.
 
@@ -269,8 +267,7 @@ async def adjust_balance(community_id: int, user_uuid: UUID) -> tuple[dict[str, 
 
 @loyalty_bp.route("/<cuuid:community_id>/loyalty/wipe", methods=["POST"])
 @tenant_middleware  # type: ignore[misc]
-@require_scope("community.loyalty:admin")  # type: ignore[misc]
-@community_admin_guard  # type: ignore[misc]
+@community_admin_scope("community.loyalty:admin")  # type: ignore[misc]
 async def wipe_currency(community_id: int) -> tuple[dict[str, Any], int]:
     """`POST /api/v1/admin/<id>/loyalty/wipe` -- zero every balance in the community."""
     if not _tenant_ok(community_id):
