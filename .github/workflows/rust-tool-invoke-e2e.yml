@@ -76,6 +76,8 @@ jobs:
     uses: ./.github/workflows/rust-crate-ci.yml
     with:
       crate_name: tool-invoke-e2e
+      # tests/bundle_admin_e2e.rs requires a REAL Valkey (VALKEY_URL unset FAILS, never skips).
+      valkey: true
       working_directory: core/tool_invoke_e2e
       # ring/aws-lc-sys need a C/C++ toolchain; cmake for aws-lc-sys.
       # protoc: this crate reaches hub_client (via svc-process), whose

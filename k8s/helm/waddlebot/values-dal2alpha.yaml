@@ -15,12 +15,12 @@ namespaceLabels:
 
 webui:
   publicHostnames: ["waddles-alpha.penguintech.cloud"]
-  publicUrl: "https://waddles-alpha.penguintech.cloud:8443"
+  publicUrl: "https://waddles-alpha.penguintech.cloud"
   # #320 Connections: Google/Spotify only accept http (non-TLS) redirect URIs on
   # `localhost` -- the LAN-IP publicUrl above is rejected by their OAuth consent screens.
-  connectionsCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud:8443"
-  identityCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud:8443"
-  frontendOrigin: "https://waddles-alpha.penguintech.cloud:8443"
+  connectionsCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud"
+  identityCallbackBaseUrl: "https://waddles-alpha.penguintech.cloud"
+  frontendOrigin: "https://waddles-alpha.penguintech.cloud"
 
 global:
   # fix/alpha-helm-deploy -- was "" (empty), which (a) rendered every
