@@ -45,6 +45,7 @@ def _require_global_admin() -> tuple[dict[str, object], int] | None:
         if not is_global_admin_sync(current_app.config["dal"], user_id):
             raise forbidden("Super admin access required")
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return None
 
@@ -222,6 +223,7 @@ async def get_repository(repo_id: int) -> RepositoryResponse | tuple[dict[str, o
     try:
         repo = await svc.get_repository(async_dal, dal, repo_id=repo_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return RepositoryResponse(success=True, repository=_repo_dto(repo))
 
@@ -238,6 +240,7 @@ async def add_repository() -> tuple[Response, int] | tuple[dict[str, object], in
     try:
         repo = await svc.add_repository(async_dal, dal, payload=payload)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(RepositoryResponse(success=True, repository=_repo_dto(repo)), 201)
 
@@ -254,6 +257,7 @@ async def update_repository(repo_id: int) -> tuple[Response, int] | tuple[dict[s
     try:
         repo = await svc.update_repository(async_dal, dal, repo_id=repo_id, payload=payload)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(RepositoryResponse(success=True, repository=_repo_dto(repo)))
 
@@ -269,6 +273,7 @@ async def delete_repository(repo_id: int) -> tuple[Response, int] | tuple[dict[s
     try:
         await svc.delete_repository(async_dal, dal, repo_id=repo_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Repository removed"))
 
@@ -284,6 +289,7 @@ async def scan_repository(repo_id: int) -> tuple[Response, int] | tuple[dict[str
     try:
         repo = await svc.scan_repository(async_dal, dal, repo_id=repo_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(RepositoryResponse(success=True, repository=_repo_dto(repo)))
 
@@ -302,6 +308,7 @@ async def get_repository_dependencies(
     try:
         deps = await svc.get_repository_dependencies(async_dal, dal, repo_id=repo_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return DependencyListResponse(success=True, dependencies=[DependencyDTO(**d) for d in deps])
 
@@ -318,6 +325,7 @@ async def test_repository_connection() -> RepositoryTestResponse | tuple[dict[st
     try:
         res = await svc.test_repository_connection(payload)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return RepositoryTestResponse(success=True, **res)
 
@@ -352,6 +360,7 @@ async def get_service(service_id: int) -> ServiceResponse | tuple[dict[str, obje
     try:
         service = await svc.get_service(async_dal, dal, service_id=service_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ServiceResponse(success=True, service=_service_dto(service))
 
@@ -368,6 +377,7 @@ async def add_service() -> tuple[Response, int] | tuple[dict[str, object], int]:
     try:
         service = await svc.add_service(async_dal, dal, payload=payload)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(ServiceResponse(success=True, service=_service_dto(service)), 201)
 
@@ -384,6 +394,7 @@ async def update_service(service_id: int) -> tuple[Response, int] | tuple[dict[s
     try:
         service = await svc.update_service(async_dal, dal, service_id=service_id, payload=payload)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(ServiceResponse(success=True, service=_service_dto(service)))
 
@@ -399,6 +410,7 @@ async def delete_service(service_id: int) -> tuple[Response, int] | tuple[dict[s
     try:
         await svc.delete_service(async_dal, dal, service_id=service_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Service deleted"))
 
@@ -414,6 +426,7 @@ async def refresh_service(service_id: int) -> tuple[Response, int] | tuple[dict[
     try:
         service = await svc.refresh_service(async_dal, dal, service_id=service_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(ServiceResponse(success=True, service=_service_dto(service)))
 
@@ -429,6 +442,7 @@ async def refresh_all_services() -> tuple[Response, int] | tuple[dict[str, objec
     try:
         result = await svc.refresh_all_services(async_dal, dal)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         RefreshAllResponse(

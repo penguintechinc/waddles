@@ -123,7 +123,9 @@ _FEATURE_MIN_TIERS: dict[str, str] = {
 FEATURE_MIN_TIERS: Mapping[str, str] = MappingProxyType(_FEATURE_MIN_TIERS)
 
 
-def tier_requirements_from_contracts(contracts: Iterable[FeatureContract]) -> dict[str, str]:
+def tier_requirements_from_contracts(
+    contracts: Iterable[FeatureContract],
+) -> dict[str, str]:
     """Derive a ``flag -> min_tier`` map from validated Feature contracts.
 
     Includes every contract (``"free"`` ones too) so the result is a complete
@@ -135,6 +137,8 @@ def tier_requirements_from_contracts(contracts: Iterable[FeatureContract]) -> di
     derived: dict[str, str] = {}
     for contract in contracts:
         current = derived.get(contract.flag)
-        if current is None or required_level(contract.min_tier) > required_level(current):
+        if current is None or required_level(contract.min_tier) > required_level(
+            current
+        ):
             derived[contract.flag] = contract.min_tier
     return derived

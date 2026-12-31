@@ -10,6 +10,7 @@ local-disk fallback -- hub-api's rootless contract).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -24,6 +25,8 @@ from services.dto_response import jsonify_dto
 from services.errors import ApiError, bad_request, not_found
 from services.route_guards import community_member_guard
 from services.user_public_id import use_user_public_ids
+
+logger = logging.getLogger(__name__)
 
 profile_bp = Blueprint("v1_user_profile", __name__, url_prefix="/api/v1/user")
 public_profile_bp = Blueprint("v1_public_profile", __name__, url_prefix="/api/v1/public/users")
@@ -280,6 +283,7 @@ async def get_public_profile(
         if profile is None:
             raise not_found("User not found")
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return PublicProfileResponse(success=True, profile=PublicProfileDTO(**profile))
 
@@ -307,6 +311,7 @@ async def get_community_member_profile(
         if profile is None:
             raise not_found("Member not found")
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return PublicProfileResponse(success=True, profile=PublicProfileDTO(**profile))
 

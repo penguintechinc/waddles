@@ -237,7 +237,6 @@ pipeline:
       FLAG_WADDLES_COMMUNITY_CHAT: "true"
       FLAG_WADDLES_COMMUNITY_INTERACTIONS: "true"
       FLAG_WADDLES_COMMUNITY_FORUMS: "true"
-      FLAG_WADDLES_WEBUI_COMMUNITY_BUNDLES: "true"
       # Reserved catch-all tenant slug, explicit (see values-alpha.yaml); mirrors defaultTenantId.
       DEFAULT_TENANT_SLUG: "default"
       # Alpha capacity stopgap: svc-process shares one per-identity internal gRPC bucket (default

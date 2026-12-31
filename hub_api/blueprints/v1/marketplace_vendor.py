@@ -26,6 +26,7 @@ auto-discovery -- no edit to `routers/v1.py` needed.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -43,6 +44,8 @@ from services.errors import ApiError
 from services.marketplace_public_ids import body_id, global_target, marketplace_view_arg_hook
 from services.public_ids import UNKNOWN_ID, parse_public_id
 from services.schema import bind_marketplace_vendor_tables
+
+logger = logging.getLogger(__name__)
 
 vendor_bp = Blueprint("v1_marketplace_vendor", __name__, url_prefix="/api/v1/marketplace/vendor")
 vendor_public_bp = Blueprint(
@@ -422,6 +425,7 @@ async def get_vendor_submissions() -> VendorSubmissionsResponse | tuple[dict[str
             sort_by=request.args.get("sortBy", "newest"),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return VendorSubmissionsResponse(
         success=True,

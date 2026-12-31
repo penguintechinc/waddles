@@ -902,7 +902,8 @@ def _serialize_vendor_connection(
 def _mask_stored_token(encrypted_token: str) -> str:
     try:
         return mask_token(decrypt_token(encrypted_token))
-    except ApiError:
+    except ApiError as exc:
+        logger.warning("failed to decrypt stored github token for masking: %s", type(exc).__name__)
         return "****"
 
 

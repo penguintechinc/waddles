@@ -240,7 +240,7 @@ def _canvas_row(dal: Any, community_id: int) -> Any | None:
 WidgetKey = tuple[str, str]
 
 
-BUILTIN_BUNDLE_APP_ID = "waddles.core.presentation"
+BUILTIN_BUNDLE_APP_ID = "penguintechinc.waddles.presentation"
 
 #: Built-in core widgets always available in the Overlay Builder palette.
 _BUILTIN_CORE_WIDGETS: tuple[WidgetRecord, ...] = (

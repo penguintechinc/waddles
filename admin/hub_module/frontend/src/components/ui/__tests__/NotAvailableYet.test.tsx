@@ -6,8 +6,8 @@ import { axeViolations } from '../../../test/axe';
 
 describe('unserved feature registry helpers', () => {
   it('reports registered features as unserved and unknown keys as served', () => {
-    expect(isFeatureServed('linked-servers')).toBe(false);
-    expect(findUnservedFeature('linked-servers')?.label).toBe('Linked servers');
+    expect(isFeatureServed('community-oauth-credentials')).toBe(false);
+    expect(findUnservedFeature('community-oauth-credentials')?.label).toBe('Community OAuth credentials');
     expect(isFeatureServed('no-such-feature-registered')).toBe(true);
     expect(findUnservedFeature('constructor')).toBeUndefined();
   });
@@ -24,12 +24,12 @@ describe('unserved feature registry helpers', () => {
 
 describe('NotAvailableYet', () => {
   it('says the feature is unavailable (not broken) and lists the missing endpoints', () => {
-    render(<NotAvailableYet feature="linked-servers" />);
+    render(<NotAvailableYet feature="community-oauth-credentials" />);
     const state = screen.getByTestId('not-available-yet');
-    expect(state).toHaveAttribute('data-feature', 'linked-servers');
-    expect(within(state).getByRole('heading', { name: "Linked servers isn't available yet" })).toBeInTheDocument();
+    expect(state).toHaveAttribute('data-feature', 'community-oauth-credentials');
+    expect(within(state).getByRole('heading', { name: "Community OAuth credentials isn't available yet" })).toBeInTheDocument();
     expect(within(state).getByText(/Nothing is wrong on your side/i)).toBeInTheDocument();
-    expect(within(state).getByText('GET /api/v1/admin/:communityId/servers')).toBeInTheDocument();
+    expect(within(state).getByText('GET /api/v1/admin/:communityId/oauth/credentials')).toBeInTheDocument();
   });
 
   it('accepts a custom description and tolerates an unregistered key', () => {
@@ -40,7 +40,7 @@ describe('NotAvailableYet', () => {
   });
 
   it('has no axe violations', async () => {
-    const { container } = render(<NotAvailableYet feature="translation" />);
+    const { container } = render(<NotAvailableYet feature="user-oauth-credentials" />);
     expect(await axeViolations(container)).toEqual([]);
   });
 });
@@ -48,7 +48,7 @@ describe('NotAvailableYet', () => {
 describe('ServedFeature', () => {
   it('renders the placeholder instead of children while the feature is unserved', () => {
     render(
-      <ServedFeature feature="linked-servers">
+      <ServedFeature feature="community-oauth-credentials">
         <p>real page</p>
       </ServedFeature>,
     );
@@ -58,7 +58,7 @@ describe('ServedFeature', () => {
 
   it('applies fallbackClassName to the placeholder only', () => {
     render(
-      <ServedFeature feature="linked-servers" fallbackClassName="py-3">
+      <ServedFeature feature="community-oauth-credentials" fallbackClassName="py-3">
         <p>real page</p>
       </ServedFeature>,
     );

@@ -27,6 +27,7 @@ Contract highlights:
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass
 from typing import Any, cast
@@ -69,6 +70,8 @@ from services.stream_relay_policy import (
     FLAG_STREAMING_RELAY,
     validate_relay_url,
 )
+
+logger = logging.getLogger(__name__)
 
 streaming_bp = Blueprint("v1_streaming", __name__, url_prefix="/api/v1/admin")
 streaming_oauth_callback_bp = Blueprint(
@@ -605,7 +608,10 @@ async def destination_oauth_callback(platform: str) -> tuple[Response, int] | Re
     platform_key = platform.lower()
     try:
         cookie_name = autofill_svc.binding_cookie(platform_key)
-    except ValueError:
+    except ValueError as exc:
+        logger.warning(
+            "stream oauth callback rejected unsupported platform (%s)", type(exc).__name__
+        )
         return (
             _oauth_callback_html(platform=platform_key, ok=False, error=autofill_svc.ERR_STATE),
             400,

@@ -459,6 +459,7 @@ async def list_vendor_connections() -> (
         user_id = get_current_user_id(request)
         items = await svc.list_vendor_repo_connections(async_dal, dal, vendor_id=user_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return VendorRepoConnectionListResponse(
         success=True,
@@ -489,6 +490,7 @@ async def create_vendor_connection() -> tuple[Response, int] | tuple[dict[str, o
             ),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         VendorRepoConnectionResponse(success=True, connection=VendorRepoConnectionDTO(**item)),
@@ -514,6 +516,7 @@ async def update_vendor_connection(
             async_dal, dal, vendor_id=user_id, connection_id=cid, payload=payload
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         VendorRepoConnectionResponse(success=True, connection=VendorRepoConnectionDTO(**item))
@@ -537,6 +540,7 @@ async def delete_vendor_connection(
             async_dal, dal, vendor_id=user_id, connection_id=cid
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(VendorMessageResponse(success=True, message="Connection deleted"))
 
@@ -558,6 +562,7 @@ async def test_vendor_connection(
             async_dal, dal, vendor_id=user_id, connection_id=cid
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(VendorRepoConnectionTestResponse(success=True, **result))
 

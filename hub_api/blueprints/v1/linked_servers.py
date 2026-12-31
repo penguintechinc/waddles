@@ -8,6 +8,7 @@ validated tenant.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -21,6 +22,8 @@ from services.current_user import get_current_user_id
 from services.dto_response import jsonify_dto
 from services.errors import ApiError, unauthorized
 from services.route_guards import community_admin_guard
+
+logger = logging.getLogger(__name__)
 
 linked_servers_admin_bp = Blueprint("v1_linked_servers_admin", __name__, url_prefix="/api/v1/admin")
 linked_servers_member_bp = Blueprint(
@@ -155,6 +158,7 @@ async def update_server(
             async_dal, dal, community_id=community_id, server_id=server_id, payload=payload
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(LinkedServerResponse(success=True, server=LinkedServerDTO(**item)))
 
@@ -172,6 +176,7 @@ async def delete_server(
             async_dal, dal, community_id=community_id, server_id=server_id
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Server removed"))
 
@@ -190,6 +195,7 @@ async def list_link_requests(
             async_dal, dal, community_id=community_id, status=request.args.get("status")
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ServerLinkRequestsResponse(
         success=True, requests=[ServerLinkRequestDTO(**r) for r in items]
@@ -214,6 +220,7 @@ async def create_link_request(
             payload=payload,
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         ServerLinkRequestResponse(success=True, request=ServerLinkRequestDTO(**item)), 201
@@ -241,6 +248,7 @@ async def approve_link_request(
             note=payload.get("note"),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         ServerLinkRequestResponse(success=True, request=ServerLinkRequestDTO(**item))
@@ -268,6 +276,7 @@ async def reject_link_request(
             note=payload.get("note"),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         ServerLinkRequestResponse(success=True, request=ServerLinkRequestDTO(**item))
@@ -291,6 +300,7 @@ async def list_my_link_requests() -> ServerLinkRequestsResponse | tuple[dict[str
             async_dal, dal, user_id=get_current_user_id(request), tenant_id=_tenant_id()
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ServerLinkRequestsResponse(
         success=True, requests=[ServerLinkRequestDTO(**r) for r in items]
@@ -313,6 +323,7 @@ async def create_my_link_request() -> tuple[Response, int] | tuple[dict[str, obj
             payload=payload,
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(
         ServerLinkRequestResponse(success=True, request=ServerLinkRequestDTO(**item)), 201
@@ -336,6 +347,7 @@ async def cancel_my_link_request(
             request_id=request_id,
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Request cancelled"))
 

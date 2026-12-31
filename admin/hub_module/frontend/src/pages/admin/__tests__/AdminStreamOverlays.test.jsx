@@ -79,7 +79,7 @@ beforeEach(() => {
       widgets: [
         {
           widget_id: 'alert_box',
-          bundle_app_id: 'waddles.core.presentation',
+          bundle_app_id: 'penguintechinc.waddles.presentation',
           display_name: 'Alert Box',
           description: 'Stream alerts',
           category: 'alerts',

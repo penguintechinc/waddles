@@ -334,6 +334,7 @@ async def list_workflows(
             status=request.args.get("status"),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return WorkflowListResponse(
         success=True,
@@ -370,6 +371,7 @@ async def create_workflow(
             created_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(WorkflowDetailResponse(success=True, workflow=_wf_dto(row)), 201)
 
@@ -390,6 +392,7 @@ async def get_workflow(
             async_dal, dal, community_id=guard, workflow_id=workflow_id
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return WorkflowDetailResponse(success=True, workflow=_wf_dto(row))
 
@@ -407,6 +410,7 @@ async def update_workflow(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -424,6 +428,7 @@ async def update_workflow(
             updated_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(WorkflowDetailResponse(success=True, workflow=_wf_dto(row)))
 
@@ -447,6 +452,7 @@ async def delete_workflow(
             deleted_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Workflow deleted successfully"))
 
@@ -469,6 +475,7 @@ async def publish_workflow(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -481,6 +488,7 @@ async def publish_workflow(
             published_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(WorkflowDetailResponse(success=True, workflow=_wf_dto(row)))
 
@@ -498,6 +506,7 @@ async def unpublish_workflow(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -510,6 +519,7 @@ async def unpublish_workflow(
             unpublished_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(WorkflowDetailResponse(success=True, workflow=_wf_dto(row)))
 
@@ -553,6 +563,7 @@ async def validate_saved_workflow(
             async_dal, dal, community_id=guard, workflow_id=workflow_id
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     payload = await request.get_json(silent=True) or {}
     definition = payload.get("definition") if "definition" in payload else detail["definition"]
@@ -583,6 +594,7 @@ async def execute_workflow(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -599,6 +611,7 @@ async def execute_workflow(
             executed_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(ExecutionResponse(success=True, execution=_exec_dto(execution)))
 
@@ -616,6 +629,7 @@ async def test_workflow(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -632,6 +646,7 @@ async def test_workflow(
             executed_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(TestExecutionResponse(success=True, result=_exec_dto(execution)))
 
@@ -659,6 +674,7 @@ async def list_executions(
             status=request.args.get("status"),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ExecutionListResponse(
         success=True,
@@ -689,6 +705,7 @@ async def get_execution(
             execution_id=execution_id,
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ExecutionResponse(success=True, execution=_exec_dto(row))
 
@@ -716,6 +733,7 @@ async def cancel_execution(
             cancelled_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Execution cancelled successfully"))
 
@@ -739,6 +757,7 @@ async def list_webhooks(
     try:
         rows = await svc.list_webhooks(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return WebhookListResponse(success=True, webhooks=[_wh_dto(r) for r in rows])
 
@@ -756,6 +775,7 @@ async def create_webhook(
     try:
         await svc.get_workflow_or_403(async_dal, dal, community_id=guard, workflow_id=workflow_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     if (denied := await _tier_gate(guard)) is not None:
         return denied
@@ -775,8 +795,10 @@ async def create_webhook(
             created_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(bad_request("Invalid rateLimitPerMinute"))
     return jsonify_dto(WebhookResponse(success=True, webhook=_wh_dto(row)), 201)
 
@@ -803,6 +825,7 @@ async def delete_webhook(
             deleted_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(MessageResponse(success=True, message="Webhook deleted successfully"))
 
@@ -830,6 +853,7 @@ async def regenerate_webhook_secret(
             rotated_by=get_current_user_id(request),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return jsonify_dto(WebhookResponse(success=True, webhook=_wh_dto(row)))
 

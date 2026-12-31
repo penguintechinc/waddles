@@ -159,7 +159,10 @@ async def is_platform_oauth_configured(dal: Any, *, tenant_id: int, platform: st
     """Return True if the tenant (or global env for default tenant) has OAuth app credentials."""
     try:
         await resolve_oauth_credentials(dal, tenant_id=tenant_id, platform=platform)
-    except TransportUnavailable:
+    except TransportUnavailable as exc:
+        logger.debug(
+            "stream oauth not configured for platform=%s: %s", platform, type(exc).__name__
+        )
         return False
     return True
 

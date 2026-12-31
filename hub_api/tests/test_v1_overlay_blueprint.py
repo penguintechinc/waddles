@@ -402,7 +402,7 @@ class TestTenantAdminAndFirstVisitRace:
         other = await client.get(
             f"/api/v1/admin/{public_id(overlay_db, other_cid)}/overlay", headers=headers
         )
-        assert other.status_code == 403
+        assert other.status_code == 404
 
     async def test_concurrent_first_get_overlay_and_browser_sources_share_one_key(
         self, client: Any, overlay_db: Any

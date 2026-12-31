@@ -93,7 +93,7 @@ describe('CommunityHeader', () => {
 
 describe('AnnouncementsPanel', () => {
   const item = (over: Record<string, unknown> = {}) => ({
-    id: 1,
+    id: '00000001-0000-4000-8000-000000000001',
     title: 'Hello',
     content: 'Body',
     announcement_type: 'event',
@@ -104,7 +104,19 @@ describe('AnnouncementsPanel', () => {
   });
 
   it('renders types, pinned marker, fallbacks and the manage link for admins', async () => {
-    mockApiGet(() => ({ data: [item(), item({ id: 2, title: 'Pinned', announcement_type: 'update', is_pinned: true, created_by_name: 'Ann', created_at: '2026-10-01T00:00:00Z' })] }));
+    mockApiGet(() => ({
+      data: [
+        item(),
+        item({
+          id: '00000002-0000-4000-8000-000000000002',
+          title: 'Pinned',
+          announcement_type: 'update',
+          is_pinned: true,
+          created_by_name: 'Ann',
+          created_at: '2026-10-01T00:00:00Z',
+        }),
+      ],
+    }));
     renderWithProviders(<AnnouncementsPanel communityId={'00000007-0000-4000-8000-000000000000'} canManage />);
     expect(await screen.findByText('Hello')).toBeInTheDocument();
     expect(screen.getByLabelText('Pinned')).toBeInTheDocument();
@@ -114,20 +126,19 @@ describe('AnnouncementsPanel', () => {
     expect(screen.getByRole('link', { name: 'Manage' })).toHaveAttribute('href', '/admin/00000007-0000-4000-8000-000000000000/announcements');
   });
 
-  it('renders nothing and makes no request for non-managers', async () => {
-    const get = mockApiGet(() => ({ data: [] }));
-    get.mockClear();
-    const view = renderWithProviders(<AnnouncementsPanel communityId={'00000007-0000-4000-8000-000000000000'} canManage={false} />);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(view.container).toBeEmptyDOMElement();
-    expect(get.mock.calls.some(([url]) => String(url).includes('announcements'))).toBe(false);
+  it('renders published announcements without manage controls for non-managers', async () => {
+    mockApiGet(() => ({ data: [item()] }));
+    renderWithProviders(<AnnouncementsPanel communityId={'00000007-0000-4000-8000-000000000000'} canManage={false} />);
+    expect(await screen.findByText('Hello')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Manage' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Create announcement' })).not.toBeInTheDocument();
   });
 
-  it('shows an empty state with a connections CTA for an empty feed', async () => {
+  it('shows an empty state with a create CTA for an empty feed', async () => {
     mockApiGet(() => ({ data: [] }));
     renderWithProviders(<AnnouncementsPanel communityId={'00000007-0000-4000-8000-000000000000'} canManage />);
     expect(await screen.findByText('No announcements yet')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Connect Discord or Twitch' })).toHaveAttribute('href', '/admin/00000007-0000-4000-8000-000000000000/connections');
+    expect(screen.getByRole('link', { name: 'Create announcement' })).toHaveAttribute('href', '/admin/00000007-0000-4000-8000-000000000000/announcements');
   });
 
   it('shows a visible error with retry on a non-HTTP failure', async () => {

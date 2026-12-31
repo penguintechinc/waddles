@@ -30,7 +30,8 @@ def _limit_param(default: int = 50) -> int:
         return default
     try:
         return max(1, min(200, int(raw)))
-    except ValueError:
+    except ValueError as exc:
+        logger.debug("invalid integer query param, using default: %s", type(exc).__name__)
         return default
 
 

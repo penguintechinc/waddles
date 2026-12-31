@@ -27,6 +27,7 @@ every other ApiError-raising blueprint in this port (see
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass
 from typing import Any, cast
 from uuid import UUID
@@ -47,6 +48,8 @@ from services.db_routing import get_read_dals, reads_from_replica
 from services.errors import ApiError, bad_request, feature_disabled, not_found
 from services.pagination import parse_limit
 from services.route_guards import community_admin_guard, community_admin_scope
+
+logger = logging.getLogger(__name__)
 
 loyalty_bp = Blueprint("v1_community_loyalty", __name__, url_prefix="/api/v1/admin")
 
@@ -438,6 +441,7 @@ async def create_shop_item(
             requires_mod_approval=bool(body.get("requires_mod_approval", False)),
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     public_id = await lookup_public_id(community_id)
     return ShopItemResponse(success=True, item=_shop_item_dto(item, public_id)), 201
@@ -491,6 +495,7 @@ async def update_shop_item(
             requires_mod_approval=requires_mod_approval,
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     public_id = await lookup_public_id(community_id)
     return ShopItemResponse(success=True, item=_shop_item_dto(item, public_id))
@@ -510,6 +515,7 @@ async def delete_shop_item(
     try:
         await loyalty_svc.delete_item(async_dal, dal, community_id=community_id, item_id=item_id)
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     return ShopDeleteResponse(success=True, deleted_id=item_id)
 
@@ -533,6 +539,7 @@ async def list_shop_redemptions(
             async_dal, dal, community_id=community_id, status=status, limit=limit
         )
     except ApiError as exc:
+        logger.debug("handled %s: %s", type(exc).__name__, exc)
         return _err(exc)
     public_id = await lookup_public_id(community_id)
     return ShopRedemptionsResponse(

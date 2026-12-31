@@ -27,7 +27,8 @@ def _int_param(name: str, default: int, *, minimum: int, maximum: int) -> int:
         return default
     try:
         value = int(raw)
-    except ValueError:
+    except ValueError as exc:
+        logger.debug("invalid integer query param, using default: %s", type(exc).__name__)
         return default
     return max(minimum, min(maximum, value))
 
